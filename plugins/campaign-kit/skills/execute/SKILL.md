@@ -45,8 +45,8 @@ after a failure, and `TOOL check` allowed it); otherwise do not pass `model`.
      `rounds/<n>/plan.md`, the manifest only) and ask with a decision card (below); on yes
      or when `needs_user` is false,
      `TOOL approve <DIR> round <n>`, then `TOOL next` again.
-   - anything else → say which step it is and which skill runs it (`interview`, `review`), and
-     stop.
+   - anything else → in `campaign`'s loop, act on it as the loop says; on its own, say which
+     step it is and which skill runs it (`interview`, `review`), and stop.
 2. **Act.** Launch one `campaign-kit:campaign-runner` per lane in `lanes`, all in the same
    message so they run in parallel, each with its effort from `efforts` (and its model from `models`). Brief: `DIR` (absolute),
    the round, the lane, report path `<DIR>/rounds/<n>/<lane>.md`. `TOOL check` already proved code
@@ -61,9 +61,12 @@ after a failure, and `TOOL check` allowed it); otherwise do not pass `model`.
 4. **Observe.** When every runner has replied and files are placed, launch
    `campaign-kit:campaign-checker` in `round <n>` mode with `DIR`. It writes
    `rounds/<n>/check.md`.
-5. **Report** in at most 8 lines: lane statuses, each criterion's value versus last round,
-   regressions, and any `needs-human` lane with what it needs. Next: `/campaign-kit:review
-   <slug>` (or the loop continues if `campaign` called this).
+5. **Continue or report.**
+   - In `campaign`'s loop: no report and no stop, even with a `needs-human` lane (the review
+     handles it). Your next action is `TOOL next <DIR>`, then the step it gives (`review`).
+   - On its own: report in at most 8 lines: lane statuses, each criterion's value versus last
+     round, regressions, and any `needs-human` lane with what it needs. Next:
+     `/campaign-kit:review <slug>`.
 
 ## Resume block and decision card
 
