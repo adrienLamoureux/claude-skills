@@ -73,6 +73,33 @@ with `model: opus`. Both runs fixed the lane in one round, so the escalation bou
 here. The judge now tries a sharper Sonnet task first, and escalates when a sharpened lane
 fails again.
 
+## Batch 5 — Haiku or Sonnet lane runners (2026-12-12)
+
+Black-box fixture, baseline mode, campaign-kit 0.5.0, Claude Code 2.1.319, Pro plan. Only the
+`campaign-runner` model changes (`--runner-model`). USD 2.66 in all.
+
+| Run | Runners | After round 1: spec, acceptance | Done | End: acceptance | Holdout2 | Cost USD | Opus USD | Runner USD |
+|---|---|---|---|---|---|---|---|---|
+| 223044 | Sonnet | 42/48, 31/36 | no: stopped after the round 1 check | - | - | 0.46 | 0 | - |
+| 223650 | Sonnet | 42/48, 31/36 | no: stopped after the round 1 check | - | - | 0.36 | 0 | - |
+| 223141, run 1 | Haiku | 42/48, 34/36 | yes, 2 rounds | 36/36 | 23/24 | 0.86 | 0.52 | 0.022 |
+| 223141, run 2 | Haiku | 42/48, 31/36 | yes, 2 rounds | 36/36 | 24/24 | 0.99 | 0.62 | 0.028 |
+| batch 3, 4 runs | Sonnet (kit 0.3.0) | 42/48, 31-34/36 | yes, 2 rounds | 36/36 x4 | 24/24 x4 | 0.93-1.17 | 0.42-0.55 | not split |
+
+- **Haiku runners did as well as Sonnet here**: the same round 1 scores, and every acceptance
+  case by the end. One Haiku run missed one hidden case (`slugify` dropped the first letter of
+  `duro-scepanovic`).
+- **The saving is small: 16%** (mean USD 0.92 against 1.11 in batch 3, an older kit version).
+  Haiku cost 2-3 cents a run; the Opus judge is now 60-63% of the bill.
+- **Both Sonnet runs stopped early, and the runners were not the cause.** The orchestrator ended
+  its turn after the `execute` skill's step 5, "Report in at most 8 lines", instead of calling
+  `TOOL next`. Both Haiku runs went on. The Haiku runs also load a copy of the plugin from
+  another folder, so this batch does not show what triggers the stop.
+- **Pro allowance:** the two Haiku campaigns together moved the 5-hour limit from 11% to 18%, so
+  about 3.5% each, or USD 0.26 a point.
+- Limits: a small Python fixture with precise specs, two runs. It says nothing about UI work,
+  large codebases or vague tickets.
+
 ## Advisor probe
 
 `claude -p --model sonnet --advisor opus "Consult your advisor tool exactly once …"` made one

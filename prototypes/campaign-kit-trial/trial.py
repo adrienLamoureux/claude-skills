@@ -9,6 +9,7 @@ Runs one fixed campaign (campaign/ here) on a fresh copy of the textkit fixture,
   python3 prototypes/campaign-kit-trial/trial.py                  all four modes, in parallel
   python3 prototypes/campaign-kit-trial/trial.py --modes baseline,goal --runs 2 --budget 4
   python3 prototypes/campaign-kit-trial/trial.py --fixture blackbox --budget 5
+  python3 prototypes/campaign-kit-trial/trial.py --modes baseline --runner-model haiku --runs 2
 
 Modes: baseline, advisor (`--advisor opus`), goal (`/goal` prompt), advisor-goal (both).
 Fixtures: spec (campaign/: the spec is all there is), blackbox (blackbox/: a criterion runs an
@@ -171,17 +172,31 @@ def setup(run: Path, variant: str = "spec") -> dict:
             "baseline_tests": base["tests"]["passed"], "baseline_accept": accept}
 
 
-def command(mode: str, budget: float) -> list[str]:
+def plugin_for(run: Path, runner_model: str) -> Path:
+    """The plugin as it is, or a copy of it whose campaign-runner uses another model."""
+    if runner_model == "sonnet":
+        return PLUGIN
+    copy = run / "plugin" / "campaign-kit"
+    shutil.copytree(PLUGIN, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    agent = copy / "agents" / "campaign-runner.md"
+    text, n = re.subn(r"(?m)^model: \w+$", f"model: {runner_model}", agent.read_text(encoding="utf-8"), count=1)
+    if n != 1:
+        raise SystemExit("campaign-runner.md has no model: line to change")
+    agent.write_text(text, encoding="utf-8")
+    return copy
+
+
+def command(mode: str, budget: float, plugin: Path = PLUGIN) -> list[str]:
     opts = MODES[mode]
     if opts["goal"]:
         prompt = (f'/goal Run /campaign-kit:campaign {SLUG} until a "campaign {SLUG}:" status '
                   f"line says done, waiting for you, or blocked. {HEADLESS}")
     else:
         prompt = f"/campaign-kit:campaign {SLUG}\n\n{HEADLESS}"
-    args = ["claude", "-p", prompt, "--plugin-dir", str(PLUGIN), "--setting-sources", "project,local",
+    args = ["claude", "-p", prompt, "--plugin-dir", str(plugin), "--setting-sources", "project,local",
             "--model", "sonnet", "--strict-mcp-config", "--output-format", "stream-json", "--verbose",
             "--no-session-persistence", "--max-budget-usd", str(budget),
-            "--permission-mode", "dontAsk", "--allowedTools", TOOLS]
+            "--permission-mode", "dontAsk", "--allowedTools", TOOLS.replace(str(TOOL), str(plugin / TOOL.relative_to(PLUGIN)))]
     if opts["advisor"]:
         args += ["--advisor", "opus"]
     return args
@@ -422,6 +437,8 @@ def main() -> int:
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--fixture", choices=list(VARIANTS), default="spec")
     ap.add_argument("--budget", type=float, default=4.0, help="USD cap per run (--max-budget-usd)")
+    ap.add_argument("--runner-model", choices=["sonnet", "haiku"], default="sonnet",
+                    help="model of the campaign-runner agent; the other agents keep theirs")
     ap.add_argument("--timeout-min", type=float, default=50)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--self-test", action="store_true")
@@ -442,7 +459,7 @@ def main() -> int:
     for mode, i in runs:
         run = work / f"{mode}-{i}"
         info = setup(run, a.fixture)
-        args = command(mode, a.budget)
+        args = command(mode, a.budget, plugin_for(run, a.runner_model))
         (run / "logs" / "command.json").write_text(json.dumps(args, indent=2), encoding="utf-8")
         if a.dry_run:
             print(f"[dry] {run.name}: {' '.join(args[:3])[:160]} ...")
@@ -460,7 +477,7 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
             rc = "timeout"
-        row = {"run": f"{mode}-{i}", "mode": mode, "exit": rc, "setup": info,
+        row = {"run": f"{mode}-{i}", "mode": mode, "runner_model": a.runner_model, "exit": rc, "setup": info,
                "stream": parse_stream(run / "logs" / "stream.jsonl"), "score": score_run(run)}
         (run / "result.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
         keep = out / run.name
