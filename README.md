@@ -8,6 +8,7 @@ claude-skills/
 ├─ plugins/
 │  ├─ dev-kit/       developer family: plan → implement → review, investigate, pick-model
 │  ├─ campaign-kit/  campaign family: interview → execute lanes → review and iterate (ReAct)
+│  ├─ factory-kit/   dispatcher: one fresh headless session per campaign step, paced and restartable
 │  ├─ docs-kit/      skills/archon-document   twin HTML + MD engineering docs
 │  ├─ focus-kit/     attention: reader-first style, inbox, explain, runs page
 │  └─ career-kit/    skills/tailor-resume     truthful job-tailored résumés (resume-forge)
@@ -130,6 +131,7 @@ claude plugin marketplace add adrienLamoureux/claude-skills   # from GitHub
 claude plugin marketplace add ./claude-skills                 # or a local checkout, for editing
 claude plugin install dev-kit@adrien-skills
 claude plugin install campaign-kit@adrien-skills
+claude plugin install factory-kit@adrien-skills
 claude plugin install focus-kit@adrien-skills
 ```
 

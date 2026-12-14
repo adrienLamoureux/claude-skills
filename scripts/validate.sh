@@ -15,3 +15,4 @@ done
 python3 "$ROOT/plugins/dev-kit/hooks/test_route.py" > /dev/null
 python3 -I "$ROOT/scripts/check_plugins.py" "$ROOT"
 python3 -I "$ROOT/scripts/test_check_plugins.py"
+python3 -I -m unittest discover -s "$ROOT/plugins/factory-kit/skills/dispatch/scripts" -p 'test_*.py' > /dev/null

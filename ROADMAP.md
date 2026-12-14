@@ -155,6 +155,24 @@ Research, ranked mechanisms and measurements: `prototypes/dev-kit-routing/RESULT
 - [ ] Probe plan → approve → implement with the hold on and Agent available, `--runs 3` per
       route; re-run both kits' eval suites and check whether `claude plugin eval` runs hooks.
 
+## Factory — factory-kit 0.1.0
+
+**Goal:** a plain dispatcher keeps the campaign loop going (campaign-kit's LLM orchestrator
+stopped early in 2 of 4 trials). Design: `prototypes/software-factory/DESIGN.md`, phase 1.
+
+- [x] `dispatch` skill and `scripts/dispatcher.py`: one fresh `claude -p` session per step from
+      `campaign_tool.py next`, lock, heartbeat, `state.json`, `notify.log`, `runs.jsonl`.
+- [x] Pacing per backend: waits when a usage window passes its limit; stops a step that waits
+      silently after a `rejected` event.
+- [x] Survives kill -9 and restart: orphan killed, unclean step quarantined and re-run, no
+      duplicate step, no half-written report counted as done.
+- [x] Backend seam with a routing `config.json`; `codex` is a stub that fails clearly.
+- [x] Tests with a fake `claude` (no spend), run by `scripts/validate.sh`; launchd plist template.
+- [ ] Real e2e run on textkit: `e2e_textkit.py --confirm-spend` (about USD 1; run by hand).
+- [ ] Codex backend.
+- [ ] Worker identities and per-step routing.
+- [ ] Phases 2-4: spend gate and charter, hidden scenarios, steward and retro, worktrees and merges.
+
 ## Marketplace
 
 - [x] Pinned listings of Anthropic plugins: `skill-creator`, `plugin-dev`, `commit-commands`,
