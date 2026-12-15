@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Adrien's Claude Code skills: developer (plan-and-execute) and campaign (ReAct) families, attention and cognitive-load tools, engineering docs, résumé tailoring, plus pinned picks from Anthropic.",
-    "version": "1.5.0"
+    "version": "1.6.0"
   },
   "plugins": [
     {
@@ -18,6 +18,12 @@
       "name": "campaign-kit",
       "source": "./plugins/campaign-kit",
       "description": "Campaign family, ReAct: interview, run parallel lanes in rounds, review and iterate until measurable done criteria are met, with Opus judging and Sonnet executing and checking.",
+      "category": "development"
+    },
+    {
+      "name": "factory-kit",
+      "source": "./plugins/factory-kit",
+      "description": "Factory family: a plain Python loop that builds tickets one fresh headless session at a time, with script gates, a judge after two failures, paced on plan usage and safe to kill and restart.",
       "category": "development"
     },
     {

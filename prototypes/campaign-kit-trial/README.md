@@ -10,6 +10,7 @@ python3 -I prototypes/campaign-kit-trial/trial.py --dry-run                   # 
 python3 -I prototypes/campaign-kit-trial/trial.py                             # spec fixture, 4 modes x 1 run
 python3 -I prototypes/campaign-kit-trial/trial.py --fixture blackbox --budget 5
 python3 -I prototypes/campaign-kit-trial/trial.py --modes baseline,advisor --runs 3
+python3 -I prototypes/campaign-kit-trial/trial.py --fixture blackbox --modes baseline --runner-model haiku   # lane runners on Haiku
 ```
 
 The fixture repos run in `<tmp>/campaign-kit-trial/<stamp>/`, outside this repository, so the
