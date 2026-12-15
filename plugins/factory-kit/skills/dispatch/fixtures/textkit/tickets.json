@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "tickets": [
+    {
+      "id": "slugify",
+      "title": "Implement slugify in textkit/slug.py",
+      "body": "Replace the stub in textkit/slug.py with a working slugify. The docstring of spec/test_slug.py states the rules.",
+      "owns": ["textkit/slug.py"],
+      "test": "python3 -m unittest spec.test_slug tests.test_basic",
+      "max_lines": 60
+    },
+    {
+      "id": "durations",
+      "title": "Implement parse_duration and format_duration in textkit/durations.py",
+      "body": "Replace the stubs in textkit/durations.py with working parse_duration and format_duration. The docstring of spec/test_durations.py states the rules.",
+      "owns": ["textkit/durations.py"],
+      "test": "python3 -m unittest spec.test_durations tests.test_basic",
+      "max_lines": 120
+    },
+    {
+      "id": "cells",
+      "title": "Implement escape_cell in textkit/cells.py",
+      "body": "Replace the stub in textkit/cells.py with a working escape_cell. The docstring of spec/test_cells.py states the rules.",
+      "owns": ["textkit/cells.py"],
+      "test": "python3 -m unittest spec.test_cells tests.test_basic",
+      "max_lines": 60
+    }
+  ]
+}

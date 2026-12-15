@@ -23,7 +23,7 @@
     {
       "name": "factory-kit",
       "source": "./plugins/factory-kit",
-      "description": "Factory family, phase 1: a plain Python dispatcher that keeps a campaign loop going, one fresh headless session per step, paced on plan usage and safe to kill and restart.",
+      "description": "Factory family: a plain Python loop that builds tickets one fresh headless session at a time, with script gates, a judge after two failures, paced on plan usage and safe to kill and restart.",
       "category": "development"
     },
     {

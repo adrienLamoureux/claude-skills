@@ -1,15 +1,17 @@
-"""factory-kit dispatcher: keeps a campaign loop going, one fresh session per step (contract C5).
+"""factory-kit dispatcher: runs the ticket loop, one fresh session per step (contract C5).
 
-A plain loop, no LLM. It derives each step from the campaign driver, runs it on the routed
-backend, waits when that backend's allowance is high, survives kill -9 and restart, and
-notifies the user when it needs them. State lives in <state-dir> (default <repo>/.factory/).
+A plain loop, no LLM. The driver's ticket state picks each step: a builder session, a script
+gate (free, no session) or a judge session. The dispatcher runs a session on the backend routed
+for its role, waits when that backend's allowance is high, survives kill -9 and restart, and
+notifies the user when it needs them. State lives in <state-dir> (default <repo>/.factory/):
+lock, state.json, tickets.json, runs.jsonl, gates.jsonl, notify.log, steps/, quarantine/.
 
-    python3 -I dispatcher.py run <repo> --slug <slug> [--claude PATH] [--state-dir DIR] ...
+    python3 -I dispatcher.py run <repo> --slug <slug> [--tickets FILE] [--claude PATH] [--state-dir DIR] ...
     python3 -I dispatcher.py status <repo> [--state-dir DIR]
-    python3 -I dispatcher.py reset <repo> [--state-dir DIR]
+    python3 -I dispatcher.py reset <repo> [--state-dir DIR]   # clear failures, reopen blocked tickets
 
 Exit codes: 0 done / needs the user / stopped, 1 unexpected error, 2 usage or config
-error, 75 another dispatcher holds the lock.
+error (message `factory: ...` on stderr), 75 another dispatcher holds the lock.
 Run the tests: python3 -I plugins/factory-kit/skills/dispatch/scripts/test_dispatcher.py
 """
 from __future__ import annotations
@@ -28,10 +30,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from backends import BackendError, StepRequest, get_backend, load_config, route  # noqa: E402
-from driver_campaign import DEFAULT_PLUGIN_DIR, CampaignDriver, DriverError  # noqa: E402
+from backends import BackendError, get_backend, load_config, route  # noqa: E402
+from driver import DriverError, FactoryDriver, UsageError, check_repo  # noqa: E402
+from identities import IDENTITIES_DIR  # noqa: E402
 from pacing import usage_from_json, usage_to_json, wait_until  # noqa: E402
 from runner import kill_group, orphan_alive, run_step  # noqa: E402
+from store import Store, StoreError  # noqa: E402
 
 EXIT_LOCKED = 75
 FALLBACK_WAIT_S = 900  # rate limited, but no usable reset time
@@ -86,9 +90,10 @@ class Dispatcher:
         self.a, self.config, self.slug = a, config, a.slug
         self.repo = Path(a.repo).resolve()
         self.dir = state_dir(a)
-        plugin = Path(a.campaign_plugin) if a.campaign_plugin else DEFAULT_PLUGIN_DIR
-        self.driver = CampaignDriver(self.repo, a.slug, plugin, budget_usd=a.max_budget_usd,
-                                     timeout_s=a.step_timeout_s)
+        self.driver = FactoryDriver(
+            self.repo, self.dir, tickets=Path(a.tickets) if a.tickets else None,
+            identities=Path(a.identities) if a.identities else IDENTITIES_DIR,
+            budget_usd=a.max_budget_usd, timeout_s=a.step_timeout_s, gate_timeout_s=a.gate_timeout_s)
         self.st = load_state(self.dir, a.slug)
         self.stopping = False
         self.seq = max([r.get("seq", 0) for r in self.runs()], default=0)
@@ -124,7 +129,8 @@ class Dispatcher:
         return 0
 
     def record(self, rec: dict, out: dict) -> None:
-        line = {"seq": rec["seq"], "key": rec["key"], "backend": rec["backend"], "attempt": rec["attempt"], **out}
+        line = {"seq": rec["seq"], "key": rec["key"], "ticket": rec["ticket"], "role": rec["role"],
+                "backend": rec["backend"], "model": rec["model"], "attempt": rec["attempt"], **out}
         with open(self.dir / "runs.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
         self.st["step"] = None
@@ -141,7 +147,7 @@ class Dispatcher:
             return
         if orphan_alive(rec.get("child_pid", 0), rec.get("child_pgid", 0), rec.get("binary", "")):
             kill_group(rec["child_pgid"])
-        moved = self.driver.quarantine(rec.get("before", []), self.qdir(rec["seq"]))
+        moved = self.driver.quarantine(self.qdir(rec["seq"]))
         self.record(rec, {"start": rec.get("started", 0), "end": time.time(), "exit": None, "killed": None,
                           "clean": False, "cost_usd": None, "quarantined": moved, "outcome": "interrupted"})
         self.seq = max(self.seq, rec["seq"])  # keep every run's seq unique: logs and quarantine are keyed by it
@@ -157,7 +163,14 @@ class Dispatcher:
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.on_signal)
         signal.signal(signal.SIGINT, self.on_signal)
-        self.recover()
+        try:
+            self.recover()
+            self.driver.require_clean()
+        except UsageError as exc:
+            print(f"factory: {exc}", file=sys.stderr)
+            return 2
+        except DriverError as exc:
+            return self.finish("needs-user", "driver-error", str(exc))
         sessions = 0
         while sessions < self.a.max_steps:
             if self.stopping:
@@ -189,39 +202,46 @@ class Dispatcher:
             step = self.driver.next_step()
         except DriverError as exc:
             return self.finish("needs-user", "driver-error", str(exc))
-        if step.final:
-            return self.finish("done", "done", "campaign complete")
-        if step.needs_user:
-            return self.finish("needs-user", "needs-user", str(step.raw.get("status") or step.name))
+        if step.kind == "final":
+            return self.finish("done", "done", step.message)
+        if step.kind == "needs-user":
+            return self.finish("needs-user", "needs-user", step.message)
+        if step.kind == "gate":  # a free script check: no session, no pacing
+            self.set_status("running", f"{step.key} gate")
+            try:
+                self.driver.run_gate(step)
+            except DriverError as exc:
+                return self.finish("needs-user", "driver-error", str(exc))
+            return None
         failed = self.st["failures"].get(step.key, 0)
         if failed >= a.max_failures:
             return self.finish("needs-user", "step-failed",
                                f"{step.key} failed {failed} times; fix the cause, then run reset")
-        name = route(self.config, step.name)
+        name = route(self.config, step.role)
         try:
             backend = get_backend(name)
             binary = backend.resolve_binary(a.claude if name == "claude" else None)
             cfg = self.config["backends"].get(name, {})
-            cmd = backend.command(binary, StepRequest(step.prompt, step.model, step.budget_usd,
-                                                      self.driver.extra_args(name)))
+            req, timeout_s = self.driver.request(step, name)
+            cmd = backend.command(binary, req)
             env = backend.env(os.environ, cfg)
-        except BackendError as exc:
+        except (BackendError, DriverError) as exc:
             return self.finish("needs-user", "backend-error", str(exc))
         limits = cfg.get("limits", backend.default_limits)
         until = wait_until(usage_from_json(self.st["usage"].get(name)), limits, int(time.time()))
         if until is not None:
             self.sleep_to(until + a.reset_slack_s, name, f"{name} allowance used up")
             return None
-        return self.session(step, name, backend, binary, cmd, env, limits)
+        return self.session(step, name, backend, binary, cmd, env, limits, req.model, timeout_s)
 
-    def session(self, step, name, backend, binary, cmd, env, limits) -> int | None:
+    def session(self, step, name, backend, binary, cmd, env, limits, model, timeout_s) -> int | None:
         a = self.a
         self.seq += 1
         seq, attempt = self.seq, self.st["failures"].get(step.key, 0) + 1
         log = self.dir / "steps" / f"{seq:03d}-{step.key.replace(':', '-')}-a{attempt}.jsonl"
-        rec = {"key": step.key, "name": step.name, "backend": name, "attempt": attempt, "seq": seq,
-               "child_pid": 0, "child_pgid": 0, "binary": binary, "started": time.time(), "log": str(log),
-               "before": self.driver.snapshot()}
+        rec = {"key": step.key, "ticket": step.ticket, "role": step.role, "kind": step.kind, "backend": name,
+               "model": model, "attempt": attempt, "seq": seq, "child_pid": 0, "child_pgid": 0,
+               "binary": binary, "started": time.time(), "log": str(log)}
         self.st["step"] = rec
         self.st["status"], self.st["message"] = "running", f"{step.key} on {name} (attempt {attempt})"
         self.beat()
@@ -240,13 +260,17 @@ class Dispatcher:
                 return "rate-limited"
             return None
 
-        out = run_step(cmd, self.repo, env, log, on_start, parser.feed, on_tick, step.timeout_s,
+        out = run_step(cmd, self.repo, env, log, on_start, parser.feed, on_tick, timeout_s,
                        tick_s=min(1.0, a.heartbeat_s))
         res = parser.result(out.exit_code)
         if res.usage is not None:
             self.st["usage"][name] = usage_to_json(res.usage)
         clean = out.exit_code == 0 and out.killed is None and not res.is_error
-        moved = [] if clean else self.driver.quarantine(rec["before"], self.qdir(seq))
+        fault = None
+        try:
+            moved = [] if clean else self.driver.quarantine(self.qdir(seq))
+        except DriverError as exc:
+            moved, fault = [], exc
 
         def done(outcome: str) -> None:
             self.record(rec, {"start": out.started, "end": out.ended, "exit": out.exit_code,
@@ -256,10 +280,10 @@ class Dispatcher:
         if self.stopping:
             done("interrupted")
             return self.finish_stopped()
-        try:
-            progressed = self.driver.next_step().token != step.token
-        except DriverError:
-            progressed = False
+        if fault is not None:
+            done("failed")
+            return self.finish("needs-user", "driver-error", str(fault))
+        progressed = self.driver.after_session(step, clean, res.final_text)
         if res.auth_expired and not clean:
             done("auth-expired")
             return self.finish("needs-user", "auth-expired",
@@ -295,6 +319,11 @@ def apply_overrides(config: dict, a: argparse.Namespace) -> None:
 
 
 def cmd_run(a: argparse.Namespace) -> int:
+    try:
+        check_repo(Path(a.repo))  # before the lock, so nothing is created in a wrong directory
+    except DriverError as exc:
+        print(f"factory: {exc}", file=sys.stderr)
+        return 2
     d = state_dir(a)
     lock = acquire_lock(d)  # noqa: F841 (held for the process lifetime)
     if lock is None:
@@ -302,10 +331,11 @@ def cmd_run(a: argparse.Namespace) -> int:
     try:
         config = load_config(Path(a.config) if a.config else d / "config.json")
         apply_overrides(config, a)
-    except BackendError as exc:
+        dispatcher = Dispatcher(a, config)
+    except (BackendError, DriverError) as exc:
         print(f"factory: {exc}", file=sys.stderr)
         return 2
-    return Dispatcher(a, config).run()
+    return dispatcher.run()
 
 
 def cmd_status(a: argparse.Namespace) -> int:
@@ -322,8 +352,17 @@ def cmd_reset(a: argparse.Namespace) -> int:
     lock = acquire_lock(d)  # noqa: F841
     if lock is None:
         return EXIT_LOCKED
+    reopened: list[str] = []
+    if (d / "tickets.json").exists():
+        try:
+            store = Store(d / "tickets.json")
+            reopened = store.reopen()
+        except StoreError as exc:
+            print(f"factory: {exc}", file=sys.stderr)
+            return 2
     st = load_state(d, None)
-    st.update(failures={}, status="stopped", message="reset: failures cleared")
+    st.update(failures={}, status="stopped",
+              message=f"reset: failures cleared, reopened {', '.join(reopened) or 'nothing'}")
     save_state(d, st)
     return 0
 
@@ -337,14 +376,16 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--state-dir")
     r = sub.choices["run"]
     r.add_argument("--slug", required=True)
+    r.add_argument("--tickets")
+    r.add_argument("--identities")
     r.add_argument("--claude")
     r.add_argument("--config")
-    r.add_argument("--campaign-plugin")
     r.add_argument("--five-hour-max", type=float)
     r.add_argument("--weekly-max", type=float)
     r.add_argument("--limit-wait-ms", type=int)
     r.add_argument("--reset-slack-s", type=float, default=60)
-    r.add_argument("--step-timeout-s", type=int, default=1800)
+    r.add_argument("--step-timeout-s", type=int)
+    r.add_argument("--gate-timeout-s", type=float, default=600)
     r.add_argument("--limit-grace-s", type=float, default=120)
     r.add_argument("--max-budget-usd", type=float)
     r.add_argument("--max-failures", type=int, default=3)

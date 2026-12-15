@@ -209,13 +209,22 @@ class ClaudeBackendTests(unittest.TestCase):
         self.backend = backends.get_backend("claude")
 
     def test_command(self) -> None:
-        req = StepRequest("do it", "sonnet", 2.0, ["--plugin-dir", "/p"])
+        req = StepRequest("do it", "sonnet", 2.0, "be brief", "replace",
+                          ["Read", "Edit", "Bash"], ["Read", "Edit(a.py)", "Bash(t:*)"])
         self.assertEqual(self.backend.command("/bin/claude", req), [
             "/bin/claude", "-p", "do it", "--model", "sonnet", "--output-format", "stream-json",
-            "--verbose", "--strict-mcp-config", "--no-session-persistence",
-            "--max-budget-usd", "2.00", "--plugin-dir", "/p"])
-        req = StepRequest("x", "sonnet", 0.5, [])
-        self.assertEqual(self.backend.command("c", req)[-2:], ["--max-budget-usd", "0.50"])
+            "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
+            "--disable-slash-commands", "--setting-sources", "project,local",
+            "--permission-mode", "dontAsk", "--system-prompt", "be brief",
+            "--tools", "Read,Edit,Bash", "--allowedTools", "Read,Edit(a.py),Bash(t:*)",
+            "--max-budget-usd", "2.00"])
+        req = StepRequest("x", "haiku", 0.5, "p", "append", ["Read"], ["Read"])
+        argv = self.backend.command("c", req)
+        self.assertEqual(argv[-2:], ["--max-budget-usd", "0.50"])
+        self.assertNotIn("--system-prompt", argv)
+        i = argv.index("--append-system-prompt")
+        self.assertEqual(argv[i:i + 2], ["--append-system-prompt", "p"])
+        self.assertEqual(argv[:3], ["c", "-p", "x"])
 
     def test_env(self) -> None:
         base = {"PATH": "/usr/bin", "KIT_ROUTING": "on"}
@@ -266,7 +275,7 @@ class CodexBackendTests(unittest.TestCase):
         codex = backends.get_backend("codex")
         self.assertEqual(codex.name, "codex")
         self.assertEqual(codex.default_limits, {})
-        req = StepRequest("p", "m", 1.0, [])
+        req = StepRequest("p", "m", 1.0, "s", "replace", [], [])
         calls = [
             lambda: codex.resolve_binary(None),
             lambda: codex.command("codex", req),
@@ -293,7 +302,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), config)
             self.assertEqual(config, {
                 "version": 1,
-                "routing": {"default": "claude", "steps": {}},
+                "routing": {"default": "claude", "roles": {}},
                 "backends": {"claude": {"limits": {"five_hour": 0.85, "seven_day": 0.70},
                                         "limit_wait_ms": 60000}}})
             self.assertEqual(backends.load_config(path), config)
@@ -302,10 +311,10 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = backends.load_config(Path(tmp) / "c.json")
             config["backends"]["claude"]["limits"]["five_hour"] = 0.1
-            config["routing"]["steps"]["x"] = "codex"
+            config["routing"]["roles"]["x"] = "codex"
             again = backends.load_config(Path(tmp) / "d.json")
             self.assertEqual(again["backends"]["claude"]["limits"]["five_hour"], 0.85)
-            self.assertEqual(again["routing"]["steps"], {})
+            self.assertEqual(again["routing"]["roles"], {})
 
     def write(self, tmp: str, data: object) -> Path:
         path = Path(tmp) / "config.json"
@@ -318,13 +327,13 @@ class ConfigTests(unittest.TestCase):
             config = backends.load_config(path)
             self.assertEqual(config["backends"]["claude"]["limits"], {"five_hour": 0.5, "seven_day": 0.70})
             self.assertEqual(config["backends"]["claude"]["limit_wait_ms"], 60000)
-            self.assertEqual(config["routing"], {"default": "claude", "steps": {}})
+            self.assertEqual(config["routing"], {"default": "claude", "roles": {}})
             path = self.write(tmp, {})
             self.assertEqual(backends.load_config(path)["backends"]["claude"]["limits"]["seven_day"], 0.70)
 
     def test_rejects_unknown_routed_backend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = self.write(tmp, {"routing": {"steps": {"execute": "gpt"}}})
+            path = self.write(tmp, {"routing": {"roles": {"builder": "gpt"}}})
             with self.assertRaises(BackendError) as ctx:
                 backends.load_config(path)
             self.assertIn("gpt", str(ctx.exception))
@@ -335,9 +344,9 @@ class ConfigTests(unittest.TestCase):
     def test_accepts_codex_route(self) -> None:
         # codex is a known (stub) backend: loading succeeds, spawning fails later
         with tempfile.TemporaryDirectory() as tmp:
-            path = self.write(tmp, {"routing": {"steps": {"execute": "codex"}}})
+            path = self.write(tmp, {"routing": {"roles": {"builder": "codex"}}})
             config = backends.load_config(path)
-            self.assertEqual(backends.route(config, "execute"), "codex")
+            self.assertEqual(backends.route(config, "builder"), "codex")
 
     def test_rejects_limits_outside_range(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -355,11 +364,20 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(BackendError, msg=text):
                     backends.load_config(self.write(tmp, text))
 
+    def test_rejects_old_routing_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, {"routing": {"steps": {"execute": "claude"}}})
+            with self.assertRaises(BackendError) as ctx:
+                backends.load_config(path)
+            self.assertEqual(str(ctx.exception), "config: routing.steps is now routing.roles")
+            with self.assertRaises(BackendError):
+                backends.load_config(self.write(tmp, {"routing": {"roles": []}}))
+
     def test_route(self) -> None:
-        config = {"routing": {"default": "claude", "steps": {"review": "codex"}}}
-        self.assertEqual(backends.route(config, "review"), "codex")
-        self.assertEqual(backends.route(config, "execute"), "claude")
-        self.assertEqual(backends.route({"routing": {"default": "claude", "steps": {}}}, "x"), "claude")
+        config = {"routing": {"default": "claude", "roles": {"judge": "codex"}}}
+        self.assertEqual(backends.route(config, "judge"), "codex")
+        self.assertEqual(backends.route(config, "builder"), "claude")
+        self.assertEqual(backends.route({"routing": {"default": "claude", "roles": {}}}, "x"), "claude")
 
 
 if __name__ == "__main__":

@@ -31,10 +31,13 @@ class BackendError(Exception):
 
 @dataclass
 class StepRequest:
-    prompt: str
+    prompt: str  # C10, the ticket
     model: str
     budget_usd: float
-    extra_args: list[str]  # driver.extra_args(backend)
+    system_prompt: str  # the identity's role prompt
+    system_mode: str  # "replace" | "append"
+    tools: list[str]  # built-in tools, e.g. ["Read", "Edit", "Bash"]
+    allowed: list[str]  # permission rules, e.g. ["Edit(textkit/slug.py)"]
 
 
 class Backend(Protocol):
@@ -73,15 +76,23 @@ class ClaudeBackend:
         return candidate
 
     def command(self, binary: str, req: StepRequest) -> list[str]:
+        # The prompt stays right after -p: --tools and --allowedTools are variadic.
         return [
             binary, "-p", req.prompt,
             "--model", req.model,
             "--output-format", "stream-json",
             "--verbose",
+            "--safe-mode",
             "--strict-mcp-config",
             "--no-session-persistence",
+            "--disable-slash-commands",
+            "--setting-sources", "project,local",
+            "--permission-mode", "dontAsk",
+            "--system-prompt" if req.system_mode == "replace" else "--append-system-prompt",
+            req.system_prompt,
+            "--tools", ",".join(req.tools),
+            "--allowedTools", ",".join(req.allowed),
             "--max-budget-usd", f"{req.budget_usd:.2f}",
-            *req.extra_args,
         ]
 
     def env(self, base: Mapping[str, str], cfg: dict) -> dict[str, str]:
@@ -141,7 +152,7 @@ def get_backend(name: str) -> Backend:
 
 DEFAULT_CONFIG: dict = {
     "version": 1,
-    "routing": {"default": "claude", "steps": {}},
+    "routing": {"default": "claude", "roles": {}},
     "backends": {
         "claude": {
             "limits": dict(ClaudeBackend.default_limits),
@@ -188,10 +199,12 @@ def load_config(path: Path) -> dict:
         raise BackendError("config: routing must be an object")
     if "default" in routing:
         config["routing"]["default"] = routing["default"]
-    steps = routing.get("steps", {})
-    if not isinstance(steps, dict):
-        raise BackendError("config: routing.steps must be an object")
-    config["routing"]["steps"] = dict(steps)
+    if "steps" in routing:
+        raise BackendError("config: routing.steps is now routing.roles")
+    roles = routing.get("roles", {})
+    if not isinstance(roles, dict):
+        raise BackendError("config: routing.roles must be an object")
+    config["routing"]["roles"] = dict(roles)
 
     backends = raw.get("backends", {})
     if not isinstance(backends, dict):
@@ -215,13 +228,13 @@ def load_config(path: Path) -> dict:
         if name == "claude" and (isinstance(wait, bool) or not isinstance(wait, int) or wait < 0):
             raise BackendError("config: backends.claude.limit_wait_ms must be a non-negative integer")
 
-    routed = [config["routing"]["default"], *config["routing"]["steps"].values()]
+    routed = [config["routing"]["default"], *config["routing"]["roles"].values()]
     for name in routed:
         if not isinstance(name, str) or name not in BACKENDS:
             raise BackendError(f"backend {name}: unknown; known: claude, codex")
     return config
 
 
-def route(config: dict, step_name: str) -> str:
+def route(config: dict, role: str) -> str:
     routing = config["routing"]
-    return routing["steps"].get(step_name, routing["default"])
+    return routing["roles"].get(role, routing["default"])
