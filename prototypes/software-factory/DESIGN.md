@@ -1,6 +1,7 @@
 # factory-kit: a product from one idea, running on this Mac
 
-Status: proposal, 2026-12-12. Nothing here is built. Facts are marked **measured** (from this
+Status: proposal, 2026-12-12. factory-kit 0.2.0 builds the dispatcher and the build → gate →
+done loop; the rest is not built yet (see "First real run"). Facts are marked **measured** (from this
 repo's logs or this machine), **documented** (a source is linked) or **estimate**.
 
 ## The shape in one paragraph
@@ -238,6 +239,32 @@ None of these projects was installed or run for this comparison.
 | 4 | Steward, retro, weekly digest | one retro change is applied because its evals passed |
 
 It touches several areas of the repo, so it goes through `/dev-kit:plan`.
+
+## First real run, 2026-12-15
+
+factory-kit 0.2.0, `e2e_textkit.py --confirm-spend`, run twice on its own textkit fixture
+(3 tickets). Claude Code 2.1.319, Pro plan. All figures **measured**.
+
+| | Run 1 | Run 2 | campaign-kit, same task (`RESULTS.md`) |
+|---|---|---|---|
+| Cost per run, USD | 0.0071 | 0.0055 | 0.92-1.11 (batches 3 and 5) |
+| Sessions | 3 Haiku builders; no retry, no judge | the same | orchestrator, runners, checker, Opus judge |
+| Spec, guard | 48/48, 7/7 | 48/48, 7/7 | |
+| Hidden suite (36 cases) | 30/36 | 31/36 | 31-33/36 with only the spec visible; 36/36 when runners could run the acceptance suite |
+
+- **Each ticket took one session:** 5-7 turns, 7-13 s, USD 0.0015-0.0031. Each session read
+  17-27k tokens from cache and 3-8k new ones.
+- **The slim session works with a real model.** The role file replaced the default system
+  prompt, tools were limited and permissions set to `dontAsk`. No step failed on a permission.
+- **Both runs missed the same 5 hidden cases.** Haiku followed the spec's examples, not its rule:
+  - slugify spelled out only the listed letters (Æ, Ø, ß), so Ł, Œ, Þ and Đ were dropped;
+  - escape_cell quoted the number forms "-1.5e3" and "-.5" as if they were formulas.
+  Run 1 also had one error in `durations`. Hidden scenarios (phase 3) are meant to catch this
+  class of miss. Whether a Sonnet builder avoids it is untested.
+- **Allowance:** too small to isolate. After both runs the 5-hour window read 19% and the
+  weekly one 2%.
+- **Not exercised with a real model:** a failed gate, the retry on a stronger model, the judge,
+  a real usage-limit pause, a reboot.
 
 ## Not verified
 

@@ -173,8 +173,9 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
       duplicate step, no half-written report counted as done.
 - [x] Backend seam with a routing `config.json`; `codex` is a stub that fails clearly.
 - [x] Tests with a fake `claude` (no spend), run by `scripts/validate.sh`; launchd plist template.
-- [ ] Real e2e on the native fixture (`e2e_textkit.py --confirm-spend`, about USD 1, cost per
-      ticket; run by hand).
+- [x] Real e2e on the native fixture (`e2e_textkit.py --confirm-spend`, run by hand): two runs on
+      2026-12-15, 3 of 3 tickets done in 3 Haiku sessions, USD 0.0055-0.0071 a run; spec 48/48,
+      guard 7/7, hidden 30-31/36. Results: `prototypes/software-factory/DESIGN.md`.
 - [ ] Codex backend.
 - [ ] PM and architect identities.
 - [ ] Phases 2-4: spend gate and charter, hidden scenarios, steward and retro, worktrees and merges.

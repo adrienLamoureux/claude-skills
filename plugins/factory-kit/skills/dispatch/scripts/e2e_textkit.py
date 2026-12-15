@@ -77,12 +77,12 @@ def main() -> int:
     tickets = json.loads(store_file.read_text())["tickets"] if store_file.exists() else []
     cost = sum(r.get("cost_usd") or 0 for r in runs)
     done_twice = [k for k, n in Counter(r["key"] for r in runs if r["outcome"] == "progressed").items() if n > 1]
-    print(f"e2e: {status} in {len(runs)} sessions, USD {cost:.2f}")
+    print(f"e2e: {status} in {len(runs)} sessions, USD {cost:.4f}")
     for t in tickets:
         mine = [r for r in runs if r["ticket"] == t["id"]]
         models = [r["model"] for r in mine]
         usd = sum(r.get("cost_usd") or 0 for r in mine)
-        print(f"e2e: {t['id']}: {t['state']}, {len(mine)} sessions, models {models}, USD {usd:.2f}")
+        print(f"e2e: {t['id']}: {t['state']}, {len(mine)} sessions, models {models}, USD {usd:.4f}")
     spec = passed("spec", repo)
     guard = passed("tests", repo)
     hid = passed(str(hidden), work, pythonpath=repo)
