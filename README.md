@@ -8,7 +8,7 @@ claude-skills/
 ├─ plugins/
 │  ├─ dev-kit/       developer family: plan → implement → review, investigate, pick-model
 │  ├─ campaign-kit/  campaign family: interview → execute lanes → review and iterate (ReAct)
-│  ├─ factory-kit/   ticket loop: script gates, judge after two failures, paced and restartable
+│  ├─ factory-kit/   charter to milestones, hidden scenarios, script gates, judge, paced and restartable
 │  ├─ docs-kit/      skills/archon-document   twin HTML + MD engineering docs
 │  ├─ focus-kit/     attention: reader-first style, inbox, explain, runs page
 │  └─ career-kit/    skills/tailor-resume     truthful job-tailored résumés (resume-forge)

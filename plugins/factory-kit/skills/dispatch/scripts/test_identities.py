@@ -167,5 +167,72 @@ class RequestTests(unittest.TestCase):
             identities.request(judge, ticket(), "judge", "codex", CWD)
 
 
+class DeniedTests(unittest.TestCase):
+    def test_optional_denied_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "x.md").write_text(LoadTests.GOOD)
+            self.assertEqual(identities.load_identity("x", Path(tmp)).denied, [])
+            (Path(tmp) / "x.md").write_text(LoadTests.GOOD.replace('"tools": []', '"denied": ["Bash(rm:*)"], "tools": []'))
+            self.assertEqual(identities.load_identity("x", Path(tmp)).denied, ["Bash(rm:*)"])
+
+    def test_non_list_denied_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ('"Bash"', '[1]'):
+                (Path(tmp) / "x.md").write_text(LoadTests.GOOD.replace('"tools": []', f'"denied": {bad}, "tools": []'))
+                with self.assertRaises(IdentityError):
+                    identities.load_identity("x", Path(tmp))
+
+    def test_place_rules(self) -> None:
+        places = {"scenarios": Path("/abs/x")}
+        self.assertEqual(identities.place_rules(["Read({scenarios}/**)", "Read({repo}/docs/**)", "Read"], places),
+                         ["Read(//abs/x/**)", "Read"])
+        both = {"repo": Path("/r"), "scenarios": Path("/s")}
+        self.assertEqual(identities.place_rules(["Read({repo}/docs/**)"], both), ["Read(//r/docs/**)"])
+
+    def test_denied_for_builder(self) -> None:
+        builder = identities.load_identity("builder")
+        self.assertNotIn("Read({scenarios}/**)", identities.denied_for(builder))
+        self.assertIn("Read(//abs/x/**)", identities.denied_for(builder, {"scenarios": Path("/abs/x")}))
+        self.assertIn("Bash(curl:*)", identities.denied_for(builder))
+        req = identities.request(builder, ticket(), "build", "claude", CWD, places={"scenarios": Path("/abs/x")})
+        self.assertIn("Read(//abs/x/**)", req.denied)
+
+
+class SessionTests(unittest.TestCase):
+    def test_session_request(self) -> None:
+        scen = identities.load_identity("scenario-writer")
+        places = {"repo": Path("/r"), "scenarios": Path("/s")}
+        req = identities.session_request(scen, "go", "claude", places=places)
+        self.assertEqual((req.prompt, req.model, req.budget_usd), ("go", "sonnet", 1.0))
+        self.assertEqual(req.allowed, ["Read(//r/docs/**)", "Read(//s/**)", "Edit(//s/**)", "Write(//s/**)"])
+        planner = identities.load_identity("planner")
+        req = identities.session_request(planner, "p", "claude", places={"scenarios": Path("/s")})
+        self.assertEqual(req.denied, ["Read(//s/**)", "Edit(//s/**)", "Write(//s/**)"])
+        self.assertEqual(req.model, "opus")
+
+    def test_ticket_rule_raises(self) -> None:
+        with self.assertRaises(IdentityError):
+            identities.session_request(identities.load_identity("builder"), "p", "claude")
+
+    def test_render_with_docs(self) -> None:
+        text = identities.render("build", ticket(), CWD, ["/r/docs/spec.md", "/r/docs/architecture.md"])
+        self.assertIn("Size limit: 60 changed lines\nRead first: /r/docs/spec.md, /r/docs/architecture.md\n", text)
+        self.assertEqual(identities.render("build", ticket(), CWD, []), identities.render("build", ticket(), CWD))
+        self.assertIn("Read first: /d\n", identities.render("judge", ticket(), CWD, ["/d"]))
+
+
+class ShippedRolesTests(unittest.TestCase):
+    def test_all_five_load(self) -> None:
+        for role in ("builder", "judge", "planner", "scenario-writer", "verifier"):
+            ident = identities.load_identity(role)
+            self.assertLessEqual(len(ident.prompt.splitlines()), 25, role)
+        self.assertIn("```json tickets", identities.load_identity("planner").prompt)
+        self.assertIn("```json tickets", identities.load_identity("verifier").prompt)
+        writer = identities.load_identity("scenario-writer").prompt
+        self.assertIn("SCENARIO:", writer)
+        self.assertIn("scenarios.json", writer)
+        self.assertEqual(identities.load_identity("judge").denied, ["Read({scenarios}/**)"])
+
+
 if __name__ == "__main__":
     unittest.main()

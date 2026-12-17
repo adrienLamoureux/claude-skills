@@ -2,6 +2,7 @@
 
 ```json identity
 {"role": "judge", "tools": ["Read", "Glob", "Grep"], "allowed": ["Read", "Glob", "Grep"],
+ "denied": ["Read({scenarios}/**)"],
  "owns": [], "models": {"claude": ["opus"]}, "budget_usd": 1.0, "timeout_s": 900, "system": "replace"}
 ```
 

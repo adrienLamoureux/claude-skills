@@ -8,6 +8,10 @@ or default past the end. Action keys, all optional:
   events (list of objects printed as JSON lines), partial (relpath -> content,
   written before the sleep), sleep_s, write (relpath -> content, written after
   the sleep), result (merged into the result event), exit (exit code).
+Optional "roles": {"<role>": {"calls": [Action], "default": Action}}: when env
+FACTORY_ROLE names a listed role, that role's own counter (<scenario>.count.<role>)
+picks calls[k], past the end default, else {}. Otherwise the global counter
+decides; it advances on every call. The start record holds "role".
 Calls are logged to <scenario>.calls.jsonl (start and end lines).
 
 Run command (self-check is in test_runner.py):
@@ -84,13 +88,23 @@ def main() -> int:
         fh.truncate()
         fh.write(str(n + 1))
         fh.flush()
-        _append(calls_path, {"i": n, "pid": pid, "event": "start", "t": time.time(),
+        role = os.environ.get("FACTORY_ROLE", "")
+        spec = scenario.get("roles", {}).get(role) if role else None
+        k = 0
+        if spec is not None:
+            role_path = Path(str(scen_path) + ".count." + role)
+            k = int(role_path.read_text().strip() or 0) if role_path.exists() else 0
+            role_path.write_text(str(k + 1))
+        _append(calls_path, {"i": n, "pid": pid, "event": "start", "t": time.time(), "role": role,
                              "argv": sys.argv[1:],
                              "stdin_devnull": os.path.samestat(os.fstat(0), os.stat(os.devnull)),
                              "env": {k: os.environ.get(k) for k in ENV_KEYS},
                              "overlap": _overlap(calls_path, pid)})
-    calls = scenario.get("calls", [])
-    action = calls[n] if n < len(calls) else scenario.get("default", {})
+    if spec is not None:
+        calls, default, n_pick = spec.get("calls", []), spec.get("default", {}), k
+    else:
+        calls, default, n_pick = scenario.get("calls", []), scenario.get("default", {}), n
+    action = calls[n_pick] if n_pick < len(calls) else default
 
     for event in action.get("events", []):
         print(json.dumps(event), flush=True)

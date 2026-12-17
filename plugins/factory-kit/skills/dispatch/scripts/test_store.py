@@ -253,6 +253,25 @@ class VerdictTests(Base):
         self.assertEqual(json.dumps(store.tickets), before)
 
 
+class AddTests(Base):
+    def test_add_appends_and_skips_present(self) -> None:
+        store = self.make(ticket("alpha"))
+        self.assertEqual(store.add([ticket("alpha"), ticket("beta"), ticket("gamma")]), ["beta", "gamma"])
+        self.assertEqual(self.states(store), ["alpha=todo", "beta=todo", "gamma=todo"])
+        self.assertEqual(store.get("beta")["round"], 1)
+        self.assertEqual(Store(store.path).get("gamma")["max_lines"], 200)
+        self.assertEqual(store.add([ticket("beta")]), [])
+
+    def test_add_rejects_before_any_change(self) -> None:
+        store = self.make(ticket("alpha"))
+        with self.assertRaises(StoreError):
+            store.add([ticket("beta"), ticket("beta")])
+        with self.assertRaises(StoreError):
+            store.add([ticket("beta"), ticket("Bad Id")])
+        self.assertEqual(self.states(store), ["alpha=todo"])
+        self.assertEqual(self.states(Store(store.path)), ["alpha=todo"])
+
+
 class ParseVerdictTests(unittest.TestCase):
     def test_last_block_wins(self) -> None:
         text = ('Thinking.\n```json verdict\n{"action": "drop", "reason": "a"}\n```\nOn reflection:\n'
