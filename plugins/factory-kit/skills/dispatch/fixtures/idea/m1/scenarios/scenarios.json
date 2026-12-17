@@ -1,0 +1,1 @@
+{"version": 1, "scenarios": [{"id": "counts-words", "title": "a 4-word file with a double space counts 4", "run": "python3 counts_words.py"}]}

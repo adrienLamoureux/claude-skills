@@ -226,6 +226,18 @@ class ClaudeBackendTests(unittest.TestCase):
         self.assertEqual(argv[i:i + 2], ["--append-system-prompt", "p"])
         self.assertEqual(argv[:3], ["c", "-p", "x"])
 
+    def test_command_denied(self) -> None:
+        plain = StepRequest("p", "m", 1.0, "s", "replace", ["Read"], ["Read"])
+        denied = StepRequest("p", "m", 1.0, "s", "replace", ["Read"], ["Read"], ["Read(//x/**)", "Bash(curl:*)"])
+        base = self.backend.command("c", plain)
+        self.assertNotIn("--disallowedTools", base)
+        argv = self.backend.command("c", denied)
+        i = argv.index("--allowedTools")
+        self.assertEqual(argv[i + 2:i + 4], ["--disallowedTools", "Read(//x/**),Bash(curl:*)"])
+        argv.pop(i + 2)
+        argv.pop(i + 2)
+        self.assertEqual(argv, base)
+
     def test_env(self) -> None:
         base = {"PATH": "/usr/bin", "KIT_ROUTING": "on"}
         env = self.backend.env(base, {"limit_wait_ms": 60000})

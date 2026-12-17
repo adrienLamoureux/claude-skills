@@ -198,5 +198,44 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((first.exit_code, second.exit_code), (7, 0))
 
 
+class FakeRolesTests(unittest.TestCase):
+    def setUp(self):
+        os.chmod(FAKE, 0o755)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.scenario = self.tmp / "s.json"
+
+    def call(self, role=None):
+        env = dict(os.environ, FAKE_CLAUDE_SCENARIO=str(self.scenario))
+        env.pop("FACTORY_ROLE", None)
+        if role:
+            env["FACTORY_ROLE"] = role
+        out = subprocess.run([str(FAKE), "-p", "x"], cwd=self.tmp, env=env, capture_output=True, text=True)
+        return json.loads(out.stdout.splitlines()[-1])["result"]
+
+    def starts(self):
+        lines = Path(str(self.scenario) + ".calls.jsonl").read_text().splitlines()
+        return [json.loads(x) for x in lines if '"start"' in x]
+
+    def test_roles_interleave(self):
+        act = lambda r: {"result": {"result": r}}
+        self.scenario.write_text(json.dumps({"calls": [act("g0")], "default": act("g"), "roles": {
+            "planner": {"calls": [act("p0"), act("p1")], "default": act("pd")},
+            "builder": {"default": act("bd")}}}))
+        got = [self.call("planner"), self.call("builder"), self.call("planner"),
+               self.call("planner"), self.call("other"), self.call()]
+        self.assertEqual(got, ["p0", "bd", "p1", "pd", "g", "g"])
+        self.assertEqual([r["role"] for r in self.starts()],
+                         ["planner", "builder", "planner", "planner", "other", ""])
+        self.assertEqual([r["i"] for r in self.starts()], [0, 1, 2, 3, 4, 5])
+
+    def test_no_roles_unchanged(self):
+        self.scenario.write_text(json.dumps({"calls": [{"result": {"result": "a"}}],
+                                             "default": {"result": {"result": "d"}}}))
+        self.assertEqual([self.call("planner"), self.call("planner")], ["a", "d"])
+        self.assertEqual(self.starts()[0]["role"], "planner")
+
+
 if __name__ == "__main__":
     unittest.main()

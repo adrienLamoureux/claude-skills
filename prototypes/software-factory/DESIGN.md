@@ -1,7 +1,7 @@
 # factory-kit: a product from one idea, running on this Mac
 
-Status: proposal, 2026-12-12. factory-kit 0.2.0 builds the dispatcher and the build → gate →
-done loop; the rest is not built yet (see "First real run"). Facts are marked **measured** (from this
+Status: proposal, 2026-12-12; phase 3 built 2026-12-16. factory-kit 0.3.0 adds the charter, milestones and hidden scenarios on top of the 0.2.0 build → gate →
+done loop; the 0.3.0 parts passed fake-claude tests only and have no real run yet (see "First real run"). Phases 2 and 4 are not built. Facts are marked **measured** (from this
 repo's logs or this machine), **documented** (a source is linked) or **estimate**.
 
 ## The shape in one paragraph
@@ -213,13 +213,13 @@ GitHub figures read 2026-12-12.
 
 | Option | What it is | Fits your goal? |
 |---|---|---|
-| [clodfarm](https://github.com/matank001/clodfarm) | Docker farm of Claude Code agents, paced on real 5-hour and weekly usage, leaves 20%; MIT, 227 stars, last push 2026-10-23 | Closest on pacing. No spend reports or hidden scenarios seen in its README |
-| [Fresnel](https://github.com/felipearos/fresnel) | Claude Code crew that works a GitHub backlog and merges; claims nearly 1,300 merged tickets in 3 codebases; MIT, 0 stars | Closest on autonomy. Needs Linux, and a person decides what to build |
+| [clodfarm](https://github.com/matank001/clodfarm) | Docker farm of Claude Code agents, paced on real 5-hour and weekly usage, leaves 20%; MIT, 198 stars on 2026-12-17 (227 recorded 2026-12-12; the page gives no history), last push 2026-10-23 | Closest on pacing. No spend reports or hidden scenarios seen in its README |
+| [Fresnel](https://github.com/felipearos/fresnel) | Claude Code crew that works a GitHub backlog and merges; claimed nearly 1,300 merged tickets in 3 codebases (unverifiable now: the page returned 404 on 2026-12-17); MIT, 0 stars | Closest on autonomy. Needs Linux, and a person decides what to build |
 | [Gas City](https://github.com/gastownhall/gascity) | toolkit for building your own agent factory; MIT, 1,654 stars | Built for many parallel agents: too heavy for Pro |
 | [paperclip](https://github.com/paperclipai/paperclip) | org charts, budgets and approval gates for agents; MIT, 121,329 stars | Good governance ideas; a large platform to adopt |
 | [Ralph](https://github.com/frankbria/ralph-claude-code) | one agent in a loop until tests pass; MIT, 9,751 stars | Simple and proven for one task; no product planning |
 | [Attractor](https://github.com/strongdm/attractor) | StrongDM's written spec for a factory agent; Apache-2.0, last push 2026-03-17 | A specification to borrow from |
-| [Factory Missions](https://docs.factory.com/missions/overview) | commercial: orchestrator, workers, validators | Same roles as here; a separate paid product |
+| [Factory Missions](https://docs.factory.com/missions/overview) | commercial: orchestrator, workers, validators; its docs page is marked deprecated | Same roles as here; a separate paid product |
 | `/goal`, Ultracode, scheduled tasks | built into Claude Code | `/goal` inside a step; Ultracode is too costly; scheduled tasks are a fallback timer |
 
 **Recommendation: build a thin `factory-kit` that stands on its own,** with no other kit at
@@ -234,11 +234,21 @@ None of these projects was installed or run for this comparison.
 |---|---|---|
 | 0, done | Haiku versus Sonnet builder trial | results: `prototypes/campaign-kit-trial/RESULTS.md`, batch 5 |
 | 1 | Dispatcher: lock, pacing, sleep and resume, on the textkit fixture | it survives a forced limit, a kill and a reboot with no duplicate run |
-| 2 | Spend gate and report | a ticket that needs a paid API yields a report, spends nothing, and other tickets continue |
-| 3 | Charter, milestones, hidden scenarios | a one-line idea becomes a working local app with no other input |
+| 2, skipped 2026-12-16 | Spend gate and report | a ticket that needs a paid API yields a report, spends nothing, and other tickets continue |
+| 3, built in 0.3.0; real run pending | Charter, milestones, hidden scenarios | a one-line idea becomes a working local app with no other input |
+| 3.x, follow-ups | Stall alarm, visible-versus-hidden gap, requirement ledger, one replan, browser check | listed with effort in `ROADMAP.md`, "Later (from prior-art research, 2026-12-17)" |
 | 4 | Steward, retro, weekly digest | one retro change is applied because its evals passed |
 
 It touches several areas of the repo, so it goes through `/dev-kit:plan`.
+
+**Product stack (user decision, 2026-12-16):** Python stdlib, Node, React, HTML/CSS and popular
+npm UI libraries (MUI, Tailwind and others). AWS only through CDK in TypeScript. No deploy
+(`cdk deploy`, `cdk bootstrap`, any AWS hosting) runs until the phase 2 spend gate exists, and then
+each one needs human approval.
+
+**Known limits of phase 3 (not proven):** hidden scenarios are held by permission rules that no
+real run has tested; builders are not network-isolated; run the dispatcher without AWS or other
+cloud credentials in its environment.
 
 ## First real run, 2026-12-15
 

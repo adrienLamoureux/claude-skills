@@ -155,10 +155,10 @@ Research, ranked mechanisms and measurements: `prototypes/dev-kit-routing/RESULT
 - [ ] Probe plan → approve → implement with the hold on and Agent available, `--runs 3` per
       route; re-run both kits' eval suites and check whether `claude plugin eval` runs hooks.
 
-## Factory — factory-kit 0.2.0
+## Factory — factory-kit 0.3.0
 
 **Goal:** a plain dispatcher with its own loop: the ticket's state picks each step, scripts gate
-it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.md`, phase 1.
+it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.md`, phases 1 and 3.
 
 - [x] Own loop: ticket store and step machine (todo, build, gate, done), retry on a stronger
       model, judge after two failed gates, one `Factory-Ticket` commit per passing gate.
@@ -176,9 +176,65 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
 - [x] Real e2e on the native fixture (`e2e_textkit.py --confirm-spend`, run by hand): two runs on
       2026-12-15, 3 of 3 tickets done in 3 Haiku sessions, USD 0.0055-0.0071 a run; spec 48/48,
       guard 7/7, hidden 30-31/36. Results: `prototypes/software-factory/DESIGN.md`.
+- [x] Phase 3 (0.3.0, tested with a fake `claude` only; real run pending): `/factory-kit:charter`
+      skill and `init_product.py`; milestone steps plan, scenarios, build, verify, fix with caps;
+      planner, scenario-writer and verifier identities; hidden scenarios outside the repo behind
+      deny rules; npm lock and `npm ci` pre-step; `e2e_idea.py` (exits 2 without `--confirm-spend`).
+- [ ] Prove the scenario deny rules, and `--restricted`, in the first real `e2e_idea.py` run.
 - [ ] Codex backend.
-- [ ] PM and architect identities.
-- [ ] Phases 2-4: spend gate and charter, hidden scenarios, steward and retro, worktrees and merges.
+- [ ] Phase 2 (skipped for now): spend gate and report; no deploy runs until it exists.
+- [ ] Phase 4: steward and retro, worktrees and merges.
+
+Later (from prior-art research, 2026-12-17). Effort: S under a day, M a few days, L a week or more.
+
+Phase 3 follow-ups (next):
+
+- [ ] S: stall alarm and circuit breaker. Stop after N steps with no merge, kill a step silent for
+      N minutes, notify. Check what `--max-failures` and the heartbeat already cover first. Why:
+      the factory must notice "stuck" itself ([coco-workflow](https://github.com/skullninja/coco-workflow),
+      [OpenAI Symphony](https://openai.com/index/open-source-codex-orchestration-symphony/); users of
+      [Gas Town](https://dev.to/mike_lady_d0e50f634af72dd/10-hours-with-gas-town-out-of-a-possible-48-2272)
+      found agents stuck for 30 minutes).
+- [ ] S: measure the visible-versus-hidden pass gap per milestone, and hash test files before and
+      after each builder step. Why: the only way to learn whether hiding scenarios helps
+      ([SpecBench](https://arxiv.org/abs/2605.21384), [EvilGenie](https://arxiv.org/html/2511.21654v1)).
+- [ ] S: requirement ledger. Numbered charter requirements, each needs a scenario and a ticket,
+      only verify marks one passed. Why: stops "declared done early"
+      ([Anthropic harness](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)).
+- [ ] M: replan once before `needs-user`. After the verify cap, one planner call with the failure
+      evidence. Why: fewer interruptions; capped at one extra call per milestone
+      ([SWE-AF](https://github.com/Agent-Field/SWE-AF)).
+- [ ] M: browser check in verify with a small-output browser CLI and a port block per worker. Why:
+      an HTTP 200 says nothing about a React UI
+      ([Pulumi on agent-browser](https://www.pulumi.com/blog/self-verifying-ai-agents-vercels-agent-browser-in-the-ralph-wiggum-loop),
+      one app, six tests).
+
+Phase 2 (spend gate):
+
+- [ ] M: credential-injecting proxy outside the builder sandbox plus a hard budget stop. Why: real
+      keys never enter the builder
+      ([Anthropic secure deployment](https://code.claude.com/docs/en/agent-sdk/secure-deployment)).
+- [ ] S: the sandbox replaces the deploy, `npx -y` and protected-path spelling checks; they are stopgaps.
+- [ ] M: builders under Anthropic's sandbox-runtime with a host allowlist, and a probe of whether
+      planted project settings load under `--safe-mode`. Why: closes the "not network-isolated"
+      limit; the probe alone is S.
+- [ ] S: optional risk tiers in the charter (off by default). Why: sign-off for auth, secrets and
+      CI changes, without breaking "only runtime cost needs approval"
+      ([Endor Labs, vendor blog](https://www.endorlabs.com/learn/software-factory-examples)).
+
+Phase 4:
+
+- [ ] M: weekly digest with proof per feature (screenshot or recording, cost, first-try pass rate,
+      the visible-hidden gap). Why: replaces reading diffs
+      ([Amplitude](https://www.amplitude.com/blog/ralph-loop)).
+- [ ] S: one cleanup ticket per milestone as the steward's first step. Why: cheapest start of the
+      steward ([Osmani](https://addyosmani.com/blog/software-factories/)).
+- [ ] M: retro proposes only until evals exist. Why: self-evolving prompts gain little
+      ([GRASP](https://arxiv.org/abs/2605.29668),
+      [intervention study](https://arxiv.org/abs/2611.29290)).
+
+Deliberately not borrowed: a `StopFailure` hook (unless a real run misses a limit), swarm
+platforms (cost scales with agent count), human-stepped spec kits.
 
 ## Marketplace
 

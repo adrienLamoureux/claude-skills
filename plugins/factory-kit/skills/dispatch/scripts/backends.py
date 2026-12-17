@@ -12,7 +12,7 @@ import json
 import os
 import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Protocol
 
@@ -38,6 +38,7 @@ class StepRequest:
     system_mode: str  # "replace" | "append"
     tools: list[str]  # built-in tools, e.g. ["Read", "Edit", "Bash"]
     allowed: list[str]  # permission rules, e.g. ["Edit(textkit/slug.py)"]
+    denied: list[str] = field(default_factory=list)  # deny rules, e.g. ["Read(//abs/x/**)"]
 
 
 class Backend(Protocol):
@@ -77,7 +78,7 @@ class ClaudeBackend:
 
     def command(self, binary: str, req: StepRequest) -> list[str]:
         # The prompt stays right after -p: --tools and --allowedTools are variadic.
-        return [
+        argv = [
             binary, "-p", req.prompt,
             "--model", req.model,
             "--output-format", "stream-json",
@@ -94,6 +95,10 @@ class ClaudeBackend:
             "--allowedTools", ",".join(req.allowed),
             "--max-budget-usd", f"{req.budget_usd:.2f}",
         ]
+        if req.denied:
+            at = argv.index("--allowedTools") + 2
+            argv[at:at] = ["--disallowedTools", ",".join(req.denied)]
+        return argv
 
     def env(self, base: Mapping[str, str], cfg: dict) -> dict[str, str]:
         env = dict(base)

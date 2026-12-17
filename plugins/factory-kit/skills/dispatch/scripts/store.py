@@ -122,6 +122,19 @@ class Store:
         store.save()
         return store
 
+    def add(self, raw: list[dict]) -> list[str]:
+        """Append the valid tickets whose id is new, with DEFAULTS; save once; return the ids added."""
+        cleaned = [_check_input(t, f"tickets[{i}]") for i, t in enumerate(raw)]
+        _unique([t["id"] for t in cleaned])
+        known = {t["id"] for t in self.tickets}
+        fresh = [t for t in cleaned if t["id"] not in known]
+        for t in fresh:
+            t.update({k: list(v) if isinstance(v, list) else v for k, v in DEFAULTS.items()})
+        self.tickets.extend(fresh)
+        if fresh:
+            self.save()
+        return [t["id"] for t in fresh]
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")

@@ -1,0 +1,1 @@
+[{"id": "split-on-any-whitespace", "title": "Count words split on any run of whitespace", "body": "A file holding 'alpha  beta gamma delta' (two spaces after alpha) has 4 words but the tool prints 5. Split on any run of whitespace, not on single spaces.", "owns": ["tally/*.py", "tests/*.py"], "test": "python3 -m unittest discover -s tests -t .", "max_lines": 60}]

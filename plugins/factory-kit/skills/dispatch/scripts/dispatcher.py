@@ -1,12 +1,15 @@
 """factory-kit dispatcher: runs the ticket loop, one fresh session per step (contract C5).
 
 A plain loop, no LLM. The driver's ticket state picks each step: a builder session, a script
-gate (free, no session) or a judge session. The dispatcher runs a session on the backend routed
-for its role, waits when that backend's allowance is high, survives kill -9 and restart, and
-notifies the user when it needs them. State lives in <state-dir> (default <repo>/.factory/):
-lock, state.json, tickets.json, runs.jsonl, gates.jsonl, notify.log, steps/, quarantine/.
+gate (free, no session) or a judge session. With docs/charter.md in the repo and no --tickets,
+milestone mode adds plan, scenarios and fix sessions and a script verify around that loop. The
+dispatcher runs a session on the backend routed for its role, waits when that backend's allowance
+is high, survives kill -9 and restart, and notifies the user when it needs them. State lives in
+<state-dir> (default <repo>/.factory/): lock, state.json, tickets.json, milestones.json,
+runs.jsonl, gates.jsonl, verify.jsonl, notify.log, steps/, quarantine/.
 
-    python3 -I dispatcher.py run <repo> --slug <slug> [--tickets FILE] [--claude PATH] [--state-dir DIR] ...
+    python3 -I dispatcher.py run <repo> --slug <slug> [--tickets FILE] [--claude PATH] [--state-dir DIR]
+        [--scenarios-dir DIR] [--max-tickets N] [--max-fix-tickets N] [--max-verify-rounds N] ...
     python3 -I dispatcher.py status <repo> [--state-dir DIR]
     python3 -I dispatcher.py reset <repo> [--state-dir DIR]   # clear failures, reopen blocked tickets
 
@@ -33,8 +36,10 @@ sys.path.insert(0, str(HERE))
 from backends import BackendError, get_backend, load_config, route  # noqa: E402
 from driver import DriverError, FactoryDriver, UsageError, check_repo  # noqa: E402
 from identities import IDENTITIES_DIR  # noqa: E402
+from milestones import MAX_FIX_TICKETS, MAX_TICKETS, MAX_VERIFY_ROUNDS, MilestoneError, Milestones  # noqa: E402
 from pacing import usage_from_json, usage_to_json, wait_until  # noqa: E402
 from runner import kill_group, orphan_alive, run_step  # noqa: E402
+from steps import SCRIPT_KINDS  # noqa: E402
 from store import Store, StoreError  # noqa: E402
 
 EXIT_LOCKED = 75
@@ -88,12 +93,17 @@ def save_state(d: Path, st: dict) -> None:
 class Dispatcher:
     def __init__(self, a: argparse.Namespace, config: dict) -> None:
         self.a, self.config, self.slug = a, config, a.slug
+        # npx without a TTY assumes --yes and downloads a missing package; gates, verify, install
+        # and every session inherit this environment, so refuse that for all of them
+        os.environ["npm_config_yes"] = "false"
         self.repo = Path(a.repo).resolve()
         self.dir = state_dir(a)
         self.driver = FactoryDriver(
             self.repo, self.dir, tickets=Path(a.tickets) if a.tickets else None,
             identities=Path(a.identities) if a.identities else IDENTITIES_DIR,
-            budget_usd=a.max_budget_usd, timeout_s=a.step_timeout_s, gate_timeout_s=a.gate_timeout_s)
+            budget_usd=a.max_budget_usd, timeout_s=a.step_timeout_s, gate_timeout_s=a.gate_timeout_s,
+            scenarios_dir=Path(a.scenarios_dir) if a.scenarios_dir else None, max_tickets=a.max_tickets,
+            max_fix_tickets=a.max_fix_tickets, max_verify_rounds=a.max_verify_rounds)
         self.st = load_state(self.dir, a.slug)
         self.stopping = False
         self.seq = max([r.get("seq", 0) for r in self.runs()], default=0)
@@ -206,10 +216,10 @@ class Dispatcher:
             return self.finish("done", "done", step.message)
         if step.kind == "needs-user":
             return self.finish("needs-user", "needs-user", step.message)
-        if step.kind == "gate":  # a free script check: no session, no pacing
-            self.set_status("running", f"{step.key} gate")
+        if step.kind in SCRIPT_KINDS:  # a free script check: no session, no pacing
+            self.set_status("running", f"{step.key} {step.kind}")
             try:
-                self.driver.run_gate(step)
+                self.driver.run_script(step)
             except DriverError as exc:
                 return self.finish("needs-user", "driver-error", str(exc))
             return None
@@ -225,6 +235,7 @@ class Dispatcher:
             req, timeout_s = self.driver.request(step, name)
             cmd = backend.command(binary, req)
             env = backend.env(os.environ, cfg)
+            env["FACTORY_ROLE"] = step.role  # real claude ignores it; fake claude picks the role's script
         except (BackendError, DriverError) as exc:
             return self.finish("needs-user", "backend-error", str(exc))
         limits = cfg.get("limits", backend.default_limits)
@@ -238,10 +249,14 @@ class Dispatcher:
         a = self.a
         self.seq += 1
         seq, attempt = self.seq, self.st["failures"].get(step.key, 0) + 1
-        log = self.dir / "steps" / f"{seq:03d}-{step.key.replace(':', '-')}-a{attempt}.jsonl"
+        fname = f"{seq:03d}-{step.key.replace(':', '-')}-a{attempt}.jsonl"
+        hidden = step.kind == "scenarios" and self.driver.flow is not None
+        # the scenario writer's stream holds the scenarios' source: it goes beside them, outside
+        # the repo, and its path is not recorded in state.json (which sits in the repo)
+        log = self.driver.flow.sessions_dir() / fname if hidden else self.dir / "steps" / fname
         rec = {"key": step.key, "ticket": step.ticket, "role": step.role, "kind": step.kind, "backend": name,
                "model": model, "attempt": attempt, "seq": seq, "child_pid": 0, "child_pgid": 0,
-               "binary": binary, "started": time.time(), "log": str(log)}
+               "binary": binary, "started": time.time(), "log": "" if hidden else str(log)}
         self.st["step"] = rec
         self.st["status"], self.st["message"] = "running", f"{step.key} on {name} (attempt {attempt})"
         self.beat()
@@ -260,7 +275,7 @@ class Dispatcher:
                 return "rate-limited"
             return None
 
-        out = run_step(cmd, self.repo, env, log, on_start, parser.feed, on_tick, timeout_s,
+        out = run_step(cmd, Path(step.cwd) if step.cwd else self.repo, env, log, on_start, parser.feed, on_tick, timeout_s,
                        tick_s=min(1.0, a.heartbeat_s))
         res = parser.result(out.exit_code)
         if res.usage is not None:
@@ -283,7 +298,11 @@ class Dispatcher:
         if fault is not None:
             done("failed")
             return self.finish("needs-user", "driver-error", str(fault))
-        progressed = self.driver.after_session(step, clean, res.final_text)
+        try:
+            progressed = self.driver.after_session(step, clean, res.final_text)
+        except DriverError as exc:
+            done("failed")
+            return self.finish("needs-user", "driver-error", str(exc))
         if res.auth_expired and not clean:
             done("auth-expired")
             return self.finish("needs-user", "auth-expired",
@@ -353,13 +372,14 @@ def cmd_reset(a: argparse.Namespace) -> int:
     if lock is None:
         return EXIT_LOCKED
     reopened: list[str] = []
-    if (d / "tickets.json").exists():
-        try:
-            store = Store(d / "tickets.json")
-            reopened = store.reopen()
-        except StoreError as exc:
-            print(f"factory: {exc}", file=sys.stderr)
-            return 2
+    try:
+        if (d / "tickets.json").exists():
+            reopened = Store(d / "tickets.json").reopen()
+        if (d / "milestones.json").exists():
+            reopened += Milestones(d / "milestones.json").reopen()
+    except (StoreError, MilestoneError) as exc:
+        print(f"factory: {exc}", file=sys.stderr)
+        return 2
     st = load_state(d, None)
     st.update(failures={}, status="stopped",
               message=f"reset: failures cleared, reopened {', '.join(reopened) or 'nothing'}")
@@ -391,6 +411,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-failures", type=int, default=3)
     r.add_argument("--heartbeat-s", type=float, default=30)
     r.add_argument("--max-steps", type=int, default=50)
+    r.add_argument("--scenarios-dir")
+    r.add_argument("--max-tickets", type=int, default=MAX_TICKETS)
+    r.add_argument("--max-fix-tickets", type=int, default=MAX_FIX_TICKETS)
+    r.add_argument("--max-verify-rounds", type=int, default=MAX_VERIFY_ROUNDS)
     return p
 
 
