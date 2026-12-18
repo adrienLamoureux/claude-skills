@@ -1,0 +1,26 @@
+<g class="c-purple"><rect x="40" y="40" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="60" text-anchor="middle" dominant-baseline="central">Your Claude session</text><text class="ts" x="125" y="78" text-anchor="middle" dominant-baseline="central">Hands off the run</text></g>
+<line x1="125" y1="96" x2="125" y2="128" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="40" y="130" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="150" text-anchor="middle" dominant-baseline="central">launchd.py install</text><text class="ts" x="125" y="168" text-anchor="middle" dominant-baseline="central">Copy, plist, load</text></g>
+<line x1="125" y1="186" x2="125" y2="218" class="arr" marker-end="url(#arrow)"/>
+<g class="c-amber"><rect x="40" y="220" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="240" text-anchor="middle" dominant-baseline="central">launchd agent</text><text class="ts" x="125" y="258" text-anchor="middle" dominant-baseline="central">com.factory-kit.&lt;slug&gt;</text></g>
+<line x1="125" y1="276" x2="125" y2="308" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="40" y="310" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="330" text-anchor="middle" dominant-baseline="central">Wrapper</text><text class="ts" x="125" y="348" text-anchor="middle" dominant-baseline="central">caffeinate, signals</text></g>
+<path d="M210 140 L232 140 L232 68 L253 68" class="arr" marker-end="url(#arrow)"/>
+<line x1="210" y1="158" x2="253" y2="158" class="arr" marker-end="url(#arrow)"/>
+<path d="M210 322 L232 322 L232 176 L253 176" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="262" y="206">done: rm plist, bootout</text>
+<line x1="210" y1="338" x2="253" y2="338" class="arr" marker-end="url(#arrow)"/>
+<g class="c-teal"><rect x="255" y="40" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="340" y="60" text-anchor="middle" dominant-baseline="central">Skill copy</text><text class="ts" x="340" y="78" text-anchor="middle" dominant-baseline="central">~/.factory-kit/copies</text></g>
+<g class="c-teal"><rect x="255" y="130" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="340" y="150" text-anchor="middle" dominant-baseline="central">Agent plist</text><text class="ts" x="340" y="168" text-anchor="middle" dominant-baseline="central">~/Library/LaunchAgents</text></g>
+<g class="c-gray"><rect x="255" y="310" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="340" y="330" text-anchor="middle" dominant-baseline="central">Dispatcher</text><text class="ts" x="340" y="348" text-anchor="middle" dominant-baseline="central">Loop, no model</text></g>
+<path d="M340 310 L340 248 L468 248" class="arr" marker-end="url(#arrow)"/>
+<line x1="425" y1="338" x2="468" y2="338" class="arr" marker-end="url(#arrow)"/>
+<path d="M125 40 L125 22 L555 22 L555 38" class="arr" marker-end="url(#arrow)"/>
+<g class="c-purple"><rect x="470" y="40" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="555" y="60" text-anchor="middle" dominant-baseline="central">Tracker session</text><text class="ts" x="555" y="78" text-anchor="middle" dominant-baseline="central">Haiku, read-only</text></g>
+<line x1="555" y1="96" x2="555" y2="128" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="470" y="130" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="555" y="150" text-anchor="middle" dominant-baseline="central">track.py wait</text><text class="ts" x="555" y="168" text-anchor="middle" dominant-baseline="central">Blocks until an event</text></g>
+<line x1="555" y1="186" x2="555" y2="218" class="arr" marker-end="url(#arrow)"/>
+<g class="c-teal"><rect x="470" y="220" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="555" y="240" text-anchor="middle" dominant-baseline="central">.factory files</text><text class="ts" x="555" y="258" text-anchor="middle" dominant-baseline="central">State, alerts, steps</text></g>
+<g class="c-teal"><rect x="470" y="310" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="555" y="330" text-anchor="middle" dominant-baseline="central">&lt;repo&gt;.logs</text><text class="ts" x="555" y="348" text-anchor="middle" dominant-baseline="central">timeline.md, track.json</text></g>
+<path d="M640 158 L662 158 L662 338 L642 338" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="340" y="428" text-anchor="middle">Gray: scripts and processes · Purple: model sessions · Teal: files · Amber: launchd</text>

@@ -1,0 +1,16 @@
+<g class="c-purple"><rect x="50" y="40" width="150" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="60" text-anchor="middle" dominant-baseline="central">Build</text><text class="ts" x="125" y="78" text-anchor="middle" dominant-baseline="central">Haiku, then Sonnet</text></g>
+<line x1="200" y1="68" x2="258" y2="68" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="260" y="40" width="150" height="56" rx="8" stroke-width="0.5"/><text class="th" x="335" y="60" text-anchor="middle" dominant-baseline="central">Gate</text><text class="ts" x="335" y="78" text-anchor="middle" dominant-baseline="central">Paths, size, test</text></g>
+<line x1="410" y1="68" x2="468" y2="68" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="439" y="52" text-anchor="middle" dominant-baseline="central">pass</text>
+<g class="c-teal"><rect x="470" y="40" width="160" height="56" rx="8" stroke-width="0.5"/><text class="th" x="550" y="60" text-anchor="middle" dominant-baseline="central">Commit</text><text class="ts" x="550" y="78" text-anchor="middle" dominant-baseline="central">One per ticket</text></g>
+<path d="M 300 96 L 300 130 L 140 130 L 140 98" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="220" y="146" text-anchor="middle" dominant-baseline="central">fail 1: stronger model</text>
+<line x1="355" y1="96" x2="355" y2="168" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="364" y="132" dominant-baseline="central">fail 2</text>
+<g class="c-purple"><rect x="260" y="170" width="160" height="56" rx="8" stroke-width="0.5"/><text class="th" x="340" y="190" text-anchor="middle" dominant-baseline="central">Judge</text><text class="ts" x="340" y="208" text-anchor="middle" dominant-baseline="central">Opus: sharpen, split</text></g>
+<path d="M 260 198 L 100 198 L 100 98" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="180" y="214" text-anchor="middle" dominant-baseline="central">retry</text>
+<line x1="420" y1="198" x2="468" y2="198" class="arr" marker-end="url(#arrow)"/>
+<g class="c-amber"><rect x="470" y="170" width="160" height="56" rx="8" stroke-width="0.5"/><text class="th" x="550" y="190" text-anchor="middle" dominant-baseline="central">Needs you</text><text class="ts" x="550" y="208" text-anchor="middle" dominant-baseline="central">After judged fail</text></g>
+<text class="ts" x="340" y="258" text-anchor="middle">Purple: model · Gray: script, free · Teal: done · Amber: waits for you</text>

@@ -1,7 +1,7 @@
 {
   "name": "factory-kit",
   "description": "Factory family: a plain Python loop that turns an approved charter into milestones, builds tickets one fresh headless session at a time, with script gates, hidden scenarios outside the repo, a judge after two failures, paced on plan usage and safe to kill and restart.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": { "name": "Adrien Lamoureux" },
   "repository": "https://github.com/adrienLamoureux/claude-skills",
   "license": "MIT",

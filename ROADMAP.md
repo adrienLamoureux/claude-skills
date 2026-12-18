@@ -155,7 +155,7 @@ Research, ranked mechanisms and measurements: `prototypes/dev-kit-routing/RESULT
 - [ ] Probe plan → approve → implement with the hold on and Agent available, `--runs 3` per
       route; re-run both kits' eval suites and check whether `claude plugin eval` runs hooks.
 
-## Factory — factory-kit 0.3.0
+## Factory — factory-kit 0.4.0
 
 **Goal:** a plain dispatcher with its own loop: the ticket's state picks each step, scripts gate
 it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.md`, phases 1 and 3.
@@ -172,7 +172,7 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
 - [x] Survives kill -9 and restart: orphan killed, unclean step quarantined and re-run, no
       duplicate step, no half-written report counted as done.
 - [x] Backend seam with a routing `config.json`; `codex` is a stub that fails clearly.
-- [x] Tests with a fake `claude` (no spend), run by `scripts/validate.sh`; launchd plist template.
+- [x] Tests with a fake `claude` (no spend), run by `scripts/validate.sh`; launchd plist template (replaced by `launchd.py` in 0.4.0).
 - [x] Real e2e on the native fixture (`e2e_textkit.py --confirm-spend`, run by hand): two runs on
       2026-12-15, 3 of 3 tickets done in 3 Haiku sessions, USD 0.0055-0.0071 a run; spec 48/48,
       guard 7/7, hidden 30-31/36. Results: `prototypes/software-factory/DESIGN.md`.
@@ -180,6 +180,10 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
       skill and `init_product.py`; milestone steps plan, scenarios, build, verify, fix with caps;
       planner, scenario-writer and verifier identities; hidden scenarios outside the repo behind
       deny rules; npm lock and `npm ci` pre-step; `e2e_idea.py` (exits 2 without `--confirm-spend`).
+- [x] 0.4.0 (tested with a fake `launchctl` only): `track.py` (summary, wait) with a read-only
+      `tracker-brief.md`; `launchd.py` (install, uninstall, status, swap at a step boundary);
+      `launchd_wrap.py` (signals, exit code, agent removed when done); launchd diagram in the guide.
+- [ ] First real `launchd.py install` and tracker run.
 - [ ] Prove the scenario deny rules, and `--restricted`, in the first real `e2e_idea.py` run.
 - [ ] Codex backend.
 - [ ] Phase 2 (skipped for now): spend gate and report; no deploy runs until it exists.
