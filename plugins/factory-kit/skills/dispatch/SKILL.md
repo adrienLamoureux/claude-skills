@@ -1,6 +1,6 @@
 ---
 name: dispatch
-description: Start, read or reset the factory-kit dispatcher that builds a ticket list, or a charter's milestones, one fresh headless session at a time, gates each with a script, checks each milestone with hidden scenarios, waits when plan usage is high, and survives kills and restarts. Use when a ticket list or an approved charter must run unattended or stopped halfway.
+description: Start, read or reset the factory-kit dispatcher that builds a ticket list, or a charter's milestones, one fresh headless session at a time, gates each with a script, checks each milestone with hidden scenarios, waits when plan usage is high, and survives kills and restarts; hands a run to launchd (launchd.py) and follows it with a read-only tracker (track.py). Use when a ticket list or an approved charter must run unattended or stopped halfway.
 argument-hint: run|status|reset <repo> [--slug <slug>] [--tickets FILE]
 effort: low
 ---
@@ -101,20 +101,45 @@ State dir: `<repo>/.factory/` (holds a `.gitignore` of `*`).
 - `gates.jsonl`: one line per gate (t, key, ticket, ok, size, changed, discarded (paths only), first 10 lines, commit).
 - `steps/`: raw stream and stderr per session, except scenario-writer sessions, whose logs go to `<scenarios dir>/sessions/`; `quarantine/`: files an unclean session or a failed gate left.
 
+Beside the repo, in `<repo parent>/<repo name>.logs/` (launchd and tracker only): `dispatcher.out.log` and `dispatcher.err.log` (the agent's stdout and stderr), `timeline.md` (one line per tracker event) and `track.json` (the tracker's cursor).
+
 Ticket step keys are `<ticket>:<kind>:<round>`. A commit with a `Factory-Ticket` trailer that the store has not recorded is reconciled to done at start, so a crash between commit and save loses nothing.
 
 On `auth-expired`, run `claude setup-token` once for a long-lived login, then start again. On `step-failed` (3 failures), look at the step log, fix the cause, then `reset` and `run`. On `needs-user`, read the note, fix or reword the ticket in `tickets.json`, then `reset` and `run`.
 
 ## launchd
 
-Template: `<skill-dir>/references/com.factory-kit.dispatcher.plist`. Copy it to `~/Library/LaunchAgents/`, replace `__PYTHON__ __DISPATCHER__ __REPO__ __SLUG__ __CLAUDE__ __LOG_DIR__ __PATH__`, then:
+```
+python3 -I <skill-dir>/scripts/launchd.py install <repo> --slug <slug> [--claude PATH] [--python PATH] [--path STR]
+    [--now] [--swap-poll-s 5] [--swap-timeout-s 3600] [--dry-run] [-- <dispatcher run flags, e.g. --max-steps 300>]
+python3 -I <skill-dir>/scripts/launchd.py uninstall --slug <slug> [--now] [--swap-poll-s 5] [--swap-timeout-s 3600]
+python3 -I <skill-dir>/scripts/launchd.py status --slug <slug>      # one JSON line
+```
+
+Exit 0 ok; 1 launchctl failed, the agent did not load or unload, or the swap timed out (nothing changed); 2 usage error (`launchd: <message>` on stderr). After `--` go only dispatcher `run` flags, never `--slug` or `--state-dir` (launchd runs assume `<repo>/.factory`).
+
+`install` refuses a repo, python or `~/.factory-kit` under `~/Documents`, `~/Desktop`, `~/Downloads` or iCloud (launchd jobs cannot read them). It then:
+
+- copies this skill to `~/.factory-kit/copies/<slug>-<version>` (old copies are kept) and writes `~/Library/LaunchAgents/com.factory-kit.<slug>.plist`; the label is per product;
+- sets HOME, a PATH that holds `claude`, node and python, and AWS variables that point at `/dev/null`; the job runs `caffeinate -is` in front (awake on mains power; closing the lid still stops work);
+- logs to `<repo parent>/<repo name>.logs/`;
+- starts the job through `launchd_wrap.py`, which runs the dispatcher, forwards stop signals to it, keeps its exit code (launchd restarts it after a failure, at most every 300 s, not after a clean exit) and, when the run ends `done`, removes the plist and the agent;
+- if the agent is already loaded, swaps at a step boundary: it waits until the step in flight ends, then stops the old agent and loads the new one. It also ends the wait early if the agent's pid goes away. `--now` skips the wait; past `--swap-timeout-s` nothing changes (exit 1). Because the wait can last as long as one step, run `install` in the background.
+
+`--dry-run` prints the plist and writes nothing. Output ends with `installed <label>`, `plist:`, `copy:`, `logs:` and a `track:` line with the wait command. `uninstall` waits the same way, removes the agent and the plist and keeps the copy.
+
+To resume after `needs-user` or `stopped`: fix the cause, run `dispatcher.py reset`, then `launchctl kickstart gui/$(id -u)/com.factory-kit.<slug>`.
+
+### Following a run
 
 ```
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.factory-kit.dispatcher.plist
-launchctl kickstart gui/$(id -u)/com.factory-kit.dispatcher
+python3 -I <skill-dir>/scripts/track.py summary <repo> [--label L]
+python3 -I <skill-dir>/scripts/track.py wait <repo> [--label L] [--interval 30] [--stall-s 900]
 ```
 
-`caffeinate -is` keeps the Mac awake on mains power. Closing the lid still stops work. launchd restarts the dispatcher after a failure (not after a clean exit), at most every 300 s.
+`summary` prints the state now. `wait` blocks until something new happens and prints one line per event: tracking started, alerts from `notify.log`, verify results, milestone changes (with a digest when done), status changes, `stalled:` (no heartbeat for `--stall-s`), and launchd changes (`agent loaded`, `agent unloaded`, `plist removed`, `started the job again`). Exit 0 events printed; 3 `end: run done and no launchd agent left` (stop); 2 no `.factory` in the repo. It writes only `timeline.md` and `track.json` in the logs folder. `--label` defaults to the label from the state's slug.
+
+From a session that can start sub-sessions (the Claude desktop app), start one on `haiku` with `<skill-dir>/references/tracker-brief.md`, giving the repo, the slug and the skill dir. One tracker per run: two share one cursor and split the events. From anywhere else, tell the user to run `track.py summary`.
 
 ## Fixture and manual end-to-end run
 

@@ -1,0 +1,19 @@
+<g class="c-gray"><rect x="40" y="60" width="155" height="56" rx="8" stroke-width="0.5"/><text class="th" x="117" y="80" text-anchor="middle" dominant-baseline="central">launchd agent</text><text class="ts" x="117" y="98" text-anchor="middle" dominant-baseline="central">Optional, restarts</text></g>
+<line x1="117" y1="116" x2="117" y2="168" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="40" y="170" width="155" height="56" rx="8" stroke-width="0.5"/><text class="th" x="117" y="190" text-anchor="middle" dominant-baseline="central">Dispatcher</text><text class="ts" x="117" y="208" text-anchor="middle" dominant-baseline="central">Loop, no model</text></g>
+<line x1="117" y1="226" x2="117" y2="278" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="40" y="280" width="155" height="56" rx="8" stroke-width="0.5"/><text class="th" x="117" y="300" text-anchor="middle" dominant-baseline="central">Gate and verify</text><text class="ts" x="117" y="318" text-anchor="middle" dominant-baseline="central">Scripts, no cost</text></g>
+<line x1="195" y1="198" x2="223" y2="198" class="arr" marker-end="url(#arrow)"/>
+<rect class="frame" x="225" y="40" width="220" height="300" rx="12"/>
+<text class="th" x="240" y="64" dominant-baseline="central">Claude sessions</text>
+<g class="c-purple"><rect x="240" y="84" width="190" height="40" rx="6" stroke-width="0.5"/><text class="t" x="335" y="104" text-anchor="middle" dominant-baseline="central">Planner (opus)</text></g>
+<g class="c-purple"><rect x="240" y="132" width="190" height="40" rx="6" stroke-width="0.5"/><text class="t" x="335" y="152" text-anchor="middle" dominant-baseline="central">Scenario writer (sonnet)</text></g>
+<g class="c-purple"><rect x="240" y="180" width="190" height="40" rx="6" stroke-width="0.5"/><text class="t" x="335" y="200" text-anchor="middle" dominant-baseline="central">Builder (haiku, sonnet)</text></g>
+<g class="c-purple"><rect x="240" y="228" width="190" height="40" rx="6" stroke-width="0.5"/><text class="t" x="335" y="248" text-anchor="middle" dominant-baseline="central">Judge (opus)</text></g>
+<g class="c-purple"><rect x="240" y="276" width="190" height="40" rx="6" stroke-width="0.5"/><text class="t" x="335" y="296" text-anchor="middle" dominant-baseline="central">Verifier (sonnet)</text></g>
+<line x1="445" y1="88" x2="473" y2="88" class="arr" marker-end="url(#arrow)"/>
+<line x1="445" y1="308" x2="473" y2="308" class="arr" marker-end="url(#arrow)"/>
+<g class="c-teal"><rect x="475" y="60" width="165" height="56" rx="8" stroke-width="0.5"/><text class="th" x="557" y="80" text-anchor="middle" dominant-baseline="central">Product repo</text><text class="ts" x="557" y="98" text-anchor="middle" dominant-baseline="central">Code, docs, commits</text></g>
+<g class="c-teal"><rect x="475" y="170" width="165" height="56" rx="8" stroke-width="0.5"/><text class="th" x="557" y="190" text-anchor="middle" dominant-baseline="central">.factory state</text><text class="ts" x="557" y="208" text-anchor="middle" dominant-baseline="central">Dispatcher's memory</text></g>
+<g class="c-teal"><rect x="475" y="280" width="165" height="56" rx="8" stroke-width="0.5"/><text class="th" x="557" y="300" text-anchor="middle" dominant-baseline="central">Scenarios dir</text><text class="ts" x="557" y="318" text-anchor="middle" dominant-baseline="central">Hidden from builders</text></g>
+<text class="ts" x="340" y="372" text-anchor="middle">Gray: scripts and processes · Purple: model sessions · Teal: files</text>

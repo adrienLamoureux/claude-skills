@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="290" viewBox="0 0 680 290" role="img">
+<title>One milestone in factory-kit</title>
+<desc>Plan, then hidden scenarios, then build the tickets, then verify with the hidden checks. A pass moves to the next milestone; a fail makes fix tickets that go back to build, up to three rounds, then it waits for you.</desc>
+<style>
+.bg{fill:#ffffff}
+.t,.th,.ts{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.t{font-size:14px;fill:#3d3d3a}.th{font-size:14px;font-weight:500;fill:#3d3d3a}.ts{font-size:12px;fill:#5f5e5a}
+.arr{fill:none;stroke:#73726c;stroke-width:1.5}.head{fill:none;stroke:#73726c;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.frame{fill:none;stroke:#b3b3b3;stroke-width:0.5;stroke-dasharray:4 4}
+.c-purple>rect{fill:#EEEDFE;stroke:#534AB7}.c-purple>.t,.c-purple>.th{fill:#3C3489}.c-purple>.ts{fill:#534AB7}
+.c-gray>rect{fill:#EFEFEF;stroke:#5E5E5E}.c-gray>.t,.c-gray>.th{fill:#444444}.c-gray>.ts{fill:#5E5E5E}
+.c-teal>rect{fill:#E1F5EE;stroke:#0F6E56}.c-teal>.t,.c-teal>.th{fill:#085041}.c-teal>.ts{fill:#0F6E56}
+.c-amber>rect{fill:#FAEEDA;stroke:#854F0B}.c-amber>.t,.c-amber>.th{fill:#633806}.c-amber>.ts{fill:#854F0B}
+@media (prefers-color-scheme: dark){
+.bg{fill:#1f1e1d}.t,.th{fill:#e8e6dc}.ts{fill:#b0aea5}.arr,.head{stroke:#9c9a92}.frame{stroke:#5E5E5E}
+.c-purple>rect{fill:#3C3489;stroke:#AFA9EC}.c-purple>.t,.c-purple>.th{fill:#EEEDFE}.c-purple>.ts{fill:#CECBF6}
+.c-gray>rect{fill:#444444;stroke:#B3B3B3}.c-gray>.t,.c-gray>.th{fill:#EFEFEF}.c-gray>.ts{fill:#D1D1D1}
+.c-teal>rect{fill:#085041;stroke:#5DCAA5}.c-teal>.t,.c-teal>.th{fill:#E1F5EE}.c-teal>.ts{fill:#9FE1CB}
+.c-amber>rect{fill:#633806;stroke:#EF9F27}.c-amber>.t,.c-amber>.th{fill:#FAEEDA}.c-amber>.ts{fill:#FAC775}
+}
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="head" d="M2 1L8 5L2 9"/></marker></defs>
+<rect class="bg" x="0" y="0" width="680" height="290" rx="12"/>
+<g class="c-purple"><rect x="50" y="60" width="130" height="56" rx="8" stroke-width="0.5"/><text class="th" x="115" y="80" text-anchor="middle" dominant-baseline="central">Plan</text><text class="ts" x="115" y="98" text-anchor="middle" dominant-baseline="central">Opus writes spec</text></g>
+<line x1="180" y1="88" x2="198" y2="88" class="arr" marker-end="url(#arrow)"/>
+<g class="c-purple"><rect x="200" y="60" width="130" height="56" rx="8" stroke-width="0.5"/><text class="th" x="265" y="80" text-anchor="middle" dominant-baseline="central">Scenarios</text><text class="ts" x="265" y="98" text-anchor="middle" dominant-baseline="central">Sonnet, hidden</text></g>
+<line x1="330" y1="88" x2="348" y2="88" class="arr" marker-end="url(#arrow)"/>
+<g class="c-purple"><rect x="350" y="60" width="130" height="56" rx="8" stroke-width="0.5"/><text class="th" x="415" y="80" text-anchor="middle" dominant-baseline="central">Build</text><text class="ts" x="415" y="98" text-anchor="middle" dominant-baseline="central">Ticket loop</text></g>
+<line x1="480" y1="88" x2="498" y2="88" class="arr" marker-end="url(#arrow)"/>
+<g class="c-gray"><rect x="500" y="60" width="130" height="56" rx="8" stroke-width="0.5"/><text class="th" x="565" y="80" text-anchor="middle" dominant-baseline="central">Verify</text><text class="ts" x="565" y="98" text-anchor="middle" dominant-baseline="central">Hidden checks run</text></g>
+<line x1="565" y1="116" x2="565" y2="168" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="574" y="146" dominant-baseline="central">pass</text>
+<path d="M 530 116 L 530 140 L 415 140 L 415 168" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="472" y="154" dominant-baseline="central">fail</text>
+<g class="c-purple"><rect x="350" y="170" width="130" height="56" rx="8" stroke-width="0.5"/><text class="th" x="415" y="190" text-anchor="middle" dominant-baseline="central">Fix tickets</text><text class="ts" x="415" y="208" text-anchor="middle" dominant-baseline="central">Verifier, sonnet</text></g>
+<line x1="372" y1="168" x2="372" y2="118" class="arr" marker-end="url(#arrow)"/>
+<g class="c-teal"><rect x="500" y="170" width="130" height="56" rx="8" stroke-width="0.5"/><text class="th" x="565" y="190" text-anchor="middle" dominant-baseline="central">Done</text><text class="ts" x="565" y="208" text-anchor="middle" dominant-baseline="central">Next milestone</text></g>
+<text class="ts" x="340" y="256" text-anchor="middle">Purple: model sessions · Gray: script · Teal: outcome · after 3 failed verifies it waits for you</text>
+</svg>

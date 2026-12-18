@@ -11,7 +11,8 @@ Claude Code stays the assistant you talk to. The `dispatch` skill starts, reads 
 - identities are short files (`skills/dispatch/identities/`), routed by role through `config.json`;
 - waits when a plan-usage window is above its limit, and stops a step that waits silently at the limit;
 - survives kill -9 and restart: a half-run step is killed, quarantined and re-run, never counted as done;
-- notifies you (`.factory/notify.log`) on auth expiry, three failures, a needed decision, or done.
+- notifies you (`.factory/notify.log`) on auth expiry, three failures, a needed decision, or done;
+- 0.4.0: `launchd.py install|uninstall|status` hands a run to a per-product launchd agent (skill copy outside protected folders, swap at a step boundary, agent removed when the run is done); `track.py summary|wait` reports each important event, and a cheap read-only tracker sub-session follows a run from `references/tracker-brief.md`.
 
 Stack: Python stdlib, Node, React, HTML/CSS and popular npm UI libraries; AWS only as CDK in TypeScript, synth only. Nothing is deployed until the phase 2 spend gate exists, and then only with human approval. Run the dispatcher without AWS or other cloud credentials in its environment.
 
@@ -21,7 +22,9 @@ Honest limits: the hidden scenarios are held by permission rules that no real ru
 
 Tests use a fake `claude` and spend nothing: `python3 -I -m unittest discover -s plugins/factory-kit/skills/dispatch/scripts -p 'test_*.py'`.
 
-Usage, step machine, state files and launchd install: `skills/dispatch/SKILL.md`. The textkit fixture is `skills/dispatch/fixtures/textkit/tickets.json`. The manual real runs: `skills/dispatch/scripts/e2e_textkit.py --confirm-spend` (tickets, about USD 1) and `skills/dispatch/scripts/e2e_idea.py --confirm-spend` (charter to milestones; not run yet).
+How it works, with diagrams, for people: [`docs/how-it-works.md`](docs/how-it-works.md).
+
+Usage, step machine, state files, launchd installer and tracker: `skills/dispatch/SKILL.md`. The textkit fixture is `skills/dispatch/fixtures/textkit/tickets.json`. The manual real runs: `skills/dispatch/scripts/e2e_textkit.py --confirm-spend` (tickets, about USD 1) and `skills/dispatch/scripts/e2e_idea.py --confirm-spend` (charter to milestones; not run yet).
 
 ```bash
 claude plugin install factory-kit@adrien-skills
