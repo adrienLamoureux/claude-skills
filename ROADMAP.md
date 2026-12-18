@@ -233,6 +233,26 @@ Phase 4:
       ([GRASP](https://arxiv.org/abs/2605.29668),
       [intervention study](https://arxiv.org/abs/2611.29290)).
 
+Claude Projects (research 2026-12-17; not planned soon). A Project on claude.ai/code is no worker
+and at best a partial control room. Nothing documented lets a script post into a Project or read
+an answer back: `/send-to-project` is typed by the user. Cloud threads use the same Pro allowance,
+skip repo hooks and permission rules, and would show the hidden scenarios to every thread
+([Claude Projects](https://code.claude.com/docs/en/claude-projects),
+[cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web)).
+
+- [ ] M: answer needs-user questions and spend reports from the phone through
+      [Remote Control](https://code.claude.com/docs/en/remote-control). Why: the only documented
+      phone path, and scenarios and the spend gate stay on the Mac. Needs a full claude.ai login
+      besides the dispatcher's `claude setup-token`, and an interactive session to re-ask in.
+- [ ] S: spike a Projects control room: a [routine](https://code.claude.com/docs/en/routines)
+      `/fire` trigger plus a private GitHub repo as the message bus. Why: shows whether a Project
+      routine accepts `/fire` and reaches the phone. Needs Projects access (Pro waitlist) and web
+      setup; with no read-back, the dispatcher must check approvals itself.
+- [ ] Watch: at each factory-kit release, re-read the Projects docs for an API to post or read
+      messages. Why: it would remove both blockers.
+- Not now: cloud threads as overflow builders, only if Mac uptime, not the allowance, becomes the
+  limit.
+
 Deliberately not borrowed: a `StopFailure` hook (unless a real run misses a limit), swarm
 platforms (cost scales with agent count), human-stepped spec kits.
 
