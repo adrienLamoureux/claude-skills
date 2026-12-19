@@ -11,6 +11,13 @@ claude plugin validate --strict "$ROOT"
 for plugin in "$ROOT"/plugins/*/; do
   claude plugin validate --strict "$plugin"
 done
+# factory-kit's run panel has tests of its own; older CLIs have no `plugin test`.
+# grep without -q: with pipefail, -q can close the pipe early and fail the pipeline.
+if claude plugin --help | grep '^  test' > /dev/null; then
+  claude plugin test "$ROOT/plugins/factory-kit"
+else
+  echo "claude plugin test: not available in this CLI, skipped"
+fi
 # Kit routing hooks: unit tests, and dev-kit's and campaign-kit's route.py must stay identical.
 python3 "$ROOT/plugins/dev-kit/hooks/test_route.py" > /dev/null
 python3 -I "$ROOT/scripts/check_plugins.py" "$ROOT"

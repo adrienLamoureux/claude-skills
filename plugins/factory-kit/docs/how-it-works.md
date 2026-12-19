@@ -25,8 +25,10 @@ hidden checks, build and judge.
   are not allowed to read.
 - **launchd agent**, optional: keeps the dispatcher running when no Claude session is open.
   `scripts/launchd.py` installs it, and a wrapper removes it when the run is done.
-- **Tracker**, optional: `scripts/track.py` and a cheap read-only Claude session that reports
-  each important event of a run (alerts, stalls, restarts).
+- **Tracker**, optional: `scripts/track.py` and a cheap Claude session that reports
+  each important event of a run (alerts, stalls, restarts). It can also pause and resume the run,
+  but only when you ask.
+- **Panel**, optional: a window beside the chat with usage, progress and Pause and Resume buttons.
 
 ## One milestone
 
@@ -101,23 +103,45 @@ launchd restarts the dispatcher only when it fails. What happens depends on how 
 |---|---|---|
 | done | 0 | The wrapper removes the agent; nothing starts again |
 | needs you, stopped, max steps reached | 0 | Nothing until you kickstart it, or the next login (`RunAtLoad`) |
+| paused | 0 | Nothing until `launchd.py resume`; at login it exits at once |
 | an unexpected error | 1 | Restarts it after 5 minutes |
 | a usage error, such as a dirty work tree | 2 | Restarts it every 5 minutes until fixed |
 | another dispatcher holds the lock | 75 | Restarts it every 5 minutes |
 
 When the run is done, the wrapper removes the agent, so nothing starts at the next login. After
 `needs-user` or `stopped`, the agent stays: fix the cause, then
-`launchctl kickstart gui/$(id -u)/com.factory-kit.<slug>` starts it again.
+`launchctl kickstart gui/$(id -u)/com.factory-kit.<slug>` starts it again. After `paused`, run
+`launchd.py resume <repo> --slug <slug>` instead.
 
 A closed lid on battery puts the Mac to sleep. `caffeinate -is` holds only on mains power with the
 lid open. A step in flight freezes and continues on wake.
 
+### Pausing a run
+
+`dispatcher.py pause <repo>` asks the run to stop. The dispatcher honours it between steps: the
+session in flight and its gate or verify finish first, so nothing half-done is lost. Then it moves
+stray files to `.factory/quarantine/pause-<n>`, puts a ticket left in `build` back to `todo`, and
+ends with status `paused` and exit 0. A run that is waiting for a usage window stops within
+seconds. If the run is still on its step, `launchd.py resume <repo> --slug <slug>` cancels the
+request and nothing restarts. Once it has stopped, the same command clears the request and starts
+the agent again.
+
+The request is the file `.factory/pause`. Only `resume` and a run that ends `done` remove it;
+`reset`, a kill and a crash keep it. An agent installed before 0.5.0 cannot pause: `pause` says so
+and exits 2. Reinstall it first.
+
 ### Following a run
 
-`track.py` lets a cheap session watch the run for you. It only reads, so it cannot change
-anything. Start a Haiku sub-session at low effort with `skills/dispatch/references/tracker-brief.md`; it runs
-`track.py wait <repo>` in the background and answers each event in a line or two. Without a
-sub-session, `python3 -I <skill-dir>/scripts/track.py summary <repo>` prints the state once.
+`track.py` lets a cheap session watch the run for you. Start a Haiku sub-session at low effort
+with `skills/dispatch/references/tracker-brief.md`; it runs `track.py wait <repo>` in the
+background and answers each event in a line or two. It changes nothing by itself. It can pause or
+resume the run only when you ask in your own words, never because a log or ticket says so.
+Without a sub-session, `python3 -I <skill-dir>/scripts/track.py summary <repo>` prints the state
+once.
+
+`track.py report <repo>` shows usage: status, step, milestones, tickets, plan windows against
+their limits, tokens and cost in total, by role and by model, and the last operations (`--json` for
+a machine form, `--last N` for more). A session with no figure shows `unknown`, never zero.
 
 Events, in the order they appear within one check:
 
@@ -135,17 +159,25 @@ Events, in the order they appear within one check:
 `track.py wait` exits 3 when the run is done and no agent is left. It writes only to the logs
 dir.
 
+### The panel
+
+A panel beside the chat shows the same report and refreshes every 5 seconds. It has two buttons,
+Pause after this step and Resume. It needs factory-kit installed at user scope, and it opens by
+itself when a session runs `track.py wait <repo>`. `/factory-panel <repo>` opens it again. It has
+been tried only in simulated windows so far.
+
 ## Where to look
 
 All in `<repo>/.factory/`:
 
 | File | What it tells you |
 |---|---|
-| `state.json` | Status (`running`, `sleeping`, `needs-user`, `done`, `stopped`), the step in flight, plan usage |
-| `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `done` |
+| `state.json` | Status (`running`, `sleeping`, `paused`, `needs-user`, `done`, `stopped`), the step in flight, plan usage, limits in force |
+| `pause` | Present while a pause is asked; removed by `resume` or when the run is done |
+| `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `paused`, `done` |
 | `milestones.json` | Each milestone's state and its tickets |
 | `tickets.json` | Each ticket's state, model tier, gate failures and commit |
-| `runs.jsonl` | One line per session: role, model, effort, time, cost, outcome |
+| `runs.jsonl` | One line per session: role, model, effort, time, cost, tokens, outcome |
 | `gates.jsonl` | One line per gate: pass or fail, size, first lines of output |
 | `verify.jsonl` | One line per verify: checks passed and failed |
 | `steps/` | The raw stream of every session, except the scenario writer's |

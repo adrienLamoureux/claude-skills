@@ -311,6 +311,35 @@ class TrackCase(unittest.TestCase):
         self.assertIn(f"track: no .factory in {empty}", err.getvalue())
         self.assertFalse((self.root / "empty.logs").exists())
 
+    def test_paused_is_an_event_not_a_stall_and_not_an_end(self) -> None:
+        self.start(LABEL)
+        self.write_state(status="paused", message="paused: to go on: x", step=None, last_beat=time.time() - 7200)
+        rc, out = self.wait(LABEL, stall_s=60)
+        self.assertEqual((rc, out), (0, "status: running -> paused: paused: to go on: x\n"))
+        old = track.snapshot(self.repo, LABEL)
+        for _ in range(3):
+            new = track.snapshot(self.repo, LABEL)
+            self.assertEqual(track.events(self.repo, old, new, 60, time.time()), [])
+            old = new
+        self.assertFalse(track.run_ended(old, LABEL))
+
+    def test_report_prints_both_forms_and_never_calls_launchctl(self) -> None:
+        before, calls = tree_hash(self.root), self.log.read_text() if self.log.exists() else ""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(track.main(["report", str(self.repo), "--json", "--last", "2"]), 0)
+            self.assertEqual(track.main(["report", str(self.repo)]), 0)
+        first, text = out.getvalue().split("\n", 1)
+        self.assertEqual(json.loads(first)["status"], "running")
+        self.assertTrue(text.startswith("status: running"))
+        self.assertEqual(tree_hash(self.root), before)
+        self.assertFalse(self.logs.exists())
+        self.assertEqual(self.log.read_text() if self.log.exists() else "", calls)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(track.main(["report", str(self.root / "none")]), 2)
+        self.assertIn("track: no .factory in", err.getvalue())
+
     def test_source_never_signals(self) -> None:
         src = (HERE / "track.py").read_text(encoding="utf-8")
         for banned in ("os.kill", "send_signal", "killpg", "subprocess"):

@@ -28,7 +28,7 @@ SPECS = {
     "ticket": (290, "One ticket: build, gate and escalation",
                "A builder writes the ticket and a script gate checks owned paths, size and the test; a pass is one commit. A first fail retries with a stronger model, a second fail goes to an Opus judge who sharpens or splits it; a fail after that waits for you."),
     "launchd": (450, "launchd agent and tracker lifecycle",
-                "Your Claude session runs launchd.py install, which copies the skill, writes the plist and loads the launchd agent. The agent starts a wrapper that runs the dispatcher and, when the run is done, removes the plist and the agent. A read-only tracker session blocks on track.py wait, which reads .factory and writes timeline.md and track.json in the logs folder."),
+                "Your Claude session runs launchd.py install, which copies the skill, writes the plist and loads the launchd agent. The agent starts a wrapper that runs the dispatcher and, when the run is done, removes the plist and the agent. A tracker session that reports blocks on track.py wait, which reads .factory and writes timeline.md and track.json in the logs folder."),
 }
 HERE = Path(__file__).resolve().parent
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE

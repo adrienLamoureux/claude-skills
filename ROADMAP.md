@@ -185,6 +185,22 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
       `launchd_wrap.py` (signals, exit code, agent removed when done); launchd diagram in the guide.
 - [x] 0.4.1: each identity sets an effort per model, always passed as `--effort` and recorded in
       `runs.jsonl`; workers no longer inherit the effort of the session that started the run.
+
+## Factory run panel — factory-kit 0.5.0
+
+**Goal:** see what a factory run has used, and stop it cleanly instead of cutting a worker off
+mid-task.
+
+- [x] 0.5.0 (tested with fakes only: fake `claude` and fake `launchctl`, simulated panel windows):
+      `dispatcher.py pause` lets the current step and its gate finish, then stops the run as
+      `paused`; `launchd.py resume` is the one command to resume or cancel a pause; token counts
+      per session in `runs.jsonl`; `track.py report` (text and `--json`); a panel with Pause and
+      Resume buttons; the tracker brief allows exactly those two actions, on the user's own words.
+- [ ] Check the panel once in the real desktop app (manual check in the plan), and a real
+      `launchd.py resume` with the real `launchctl`.
+
+## Factory — still open (0.4.x and later)
+
 - [ ] First real `launchd.py install` and tracker run.
 - [ ] Prove the scenario deny rules, and `--restricted`, in the first real `e2e_idea.py` run.
 - [ ] Codex backend.

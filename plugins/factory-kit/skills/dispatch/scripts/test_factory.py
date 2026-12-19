@@ -766,6 +766,25 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.store()["count-words"]["state"], "done")
         self.assertEqual(self.milestones()["m1"]["state"], "done")
 
+    # ---- a pause lands before the verify, which is a step like any other
+    def test_pause_holds_before_verify(self):
+        slow = dict(build_call("m1"), sleep_s=4)
+        self.script(planner=[plan_call("m1"), plan_call("m2")],
+                    scenario_writer=[scenarios_call("m1"), scenarios_call("m2")], builder=[slow, build_call("m2")])
+        p = self.start()
+        self.wait_for(lambda: self.calls("start", "builder") and self.st()["step"])
+        asked = subprocess.run(self.argv("pause"), env=self.env(), capture_output=True, text=True)
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        self.assertEqual(p.wait(timeout=60), 0)
+        self.assertEqual((self.st()["status"], self.st()["step"]), ("paused", None))
+        self.assertEqual(self.store()["count-words"]["state"], "done")
+        self.assertFalse((self.state / "verify.jsonl").exists())
+        self.assertEqual(gates.git(self.repo, "status", "--porcelain").strip(), "")
+        self.assertEqual(subprocess.run(self.argv("resume"), env=self.env(), capture_output=True, text=True).returncode, 0)
+        self.finished(self.run_cli())
+        self.assertEqual([(v["milestone"], v["ok"]) for v in self.jsonl("verify.jsonl")], [("m1", True), ("m2", True)])
+        self.assertFalse((self.state / "pause").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

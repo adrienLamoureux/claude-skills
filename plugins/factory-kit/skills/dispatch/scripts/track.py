@@ -2,11 +2,14 @@
 
   python3 -I track.py summary <repo> [--label L]
   python3 -I track.py wait <repo> [--label L] [--interval 30] [--stall-s 900]
+  python3 -I track.py report <repo> [--json] [--last 10]
 
 `wait` blocks until something notable happens, prints one line per event, appends them with a
 UTC time to <repo>.logs/timeline.md, saves its cursor to <repo>.logs/track.json and exits 0.
 Exit 3: the run is done and the launchd agent is gone, so there is nothing left to track.
 Exit 2: no .factory in the repo.
+`report` prints usage, progress and the last operations (--json: the machine form, see report.py);
+it writes nothing, creates no .logs folder and never calls launchctl.
 --label defaults to com.factory-kit.<slug> from .factory/state.json; without a slug there are
 no launchd checks. It writes only under <repo>.logs and never signals any process.
 """
@@ -22,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import report  # noqa: E402
 from launchd_common import agent_info, label_for, logs_dir, read_state  # noqa: E402
 
 TERMINAL = "done"
@@ -216,16 +220,22 @@ def summary(repo: Path, label: str | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="track.py")
-    p.add_argument("cmd", choices=["summary", "wait"])
+    p.add_argument("cmd", choices=["summary", "wait", "report"])
     p.add_argument("repo")
     p.add_argument("--label")
     p.add_argument("--interval", type=float, default=30)
     p.add_argument("--stall-s", type=float, default=900)
+    p.add_argument("--json", action="store_true", help="report: print the JSON form")
+    p.add_argument("--last", type=int, default=10, help="report: last N operations, 0 to 50 (default 10)")
     a = p.parse_args(argv)
     repo = Path(a.repo).expanduser().resolve()
     if not (repo / ".factory").is_dir():
         print(f"track: no .factory in {repo}", file=sys.stderr)
         return 2
+    if a.cmd == "report":
+        rep = report.build(repo, min(50, max(0, a.last)))
+        print(json.dumps(rep) if a.json else report.render(rep))
+        return 0
     label = a.label
     if not label:
         slug = read_state(repo).get("slug")
