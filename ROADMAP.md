@@ -199,6 +199,18 @@ mid-task.
 - [ ] Check the panel once in the real desktop app (manual check in the plan), and a real
       `launchd.py resume` with the real `launchctl`.
 
+## Factory flow ladder — factory-kit 0.6.0
+
+**Goal:** stop giving up on finished work when the cause is a stale test elsewhere or a change a
+little too long.
+
+- [x] 0.6.0 (tested with fakes only): one trim session for a size-only failure; the judge verdict
+      `outside` with a repair ticket for one other file and a second gate for the blocked ticket;
+      a suite check after each commit with a script-written repair ticket (`--suite`, at most 2
+      per test, a repair never causes a repair); the contract rule in the prompts; `--blind-wait-s`
+      with 3 waits for a limit with no reset time; the suite in the report, the tracker and the panel.
+- [ ] First real run with the suite check and a repair ticket.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

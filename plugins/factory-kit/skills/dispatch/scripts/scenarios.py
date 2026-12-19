@@ -49,6 +49,7 @@ class App:
     url: str
     ready: str
     ready_timeout_s: float
+    suite: str = ""
 
 
 def scenarios_root(repo: Path, explicit: str | None) -> Path:
@@ -133,14 +134,15 @@ def parse_app(architecture_text: str) -> App:
     kind = data.get("kind")
     if kind not in APP_KINDS:
         raise ScenarioError(f'factory-app: "kind" must be one of {", ".join(APP_KINDS)}')
-    for key in ("cli", "start", "build", "url", "ready"):
+    for key in ("cli", "start", "build", "url", "ready", "suite"):
         if key in data and not isinstance(data[key], str):
             raise ScenarioError(f'factory-app: "{key}" must be a string')
+    suite = data.get("suite", "").strip()
     if kind == "cli":
         cli = data.get("cli", "").strip()
         if not cli:
             raise ScenarioError('factory-app: kind cli needs "cli"')
-        return App("cli", cli, "", "", "", "", 0.0)
+        return App("cli", cli, "", "", "", "", 0.0, suite)
     start, url = data.get("start", "").strip(), data.get("url", "").strip()
     if not start or not url:
         raise ScenarioError('factory-app: kind http needs "start" and "url"')
@@ -157,4 +159,4 @@ def parse_app(architecture_text: str) -> App:
     timeout = data.get("ready_timeout_s", DEFAULT_READY_TIMEOUT_S)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= MAX_READY_TIMEOUT_S:
         raise ScenarioError(f'factory-app: "ready_timeout_s" must be a number in (0, {MAX_READY_TIMEOUT_S}]')
-    return App("http", "", start, data.get("build", "").strip(), url.rstrip("/"), ready, float(timeout))
+    return App("http", "", start, data.get("build", "").strip(), url.rstrip("/"), ready, float(timeout), suite)

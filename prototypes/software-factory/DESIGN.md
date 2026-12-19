@@ -65,7 +65,8 @@ A free tier needs a report too, because free tiers end.
 | Gate: tests, lint, owned paths, size | **the script**, no model | none | pass or fail |
 | Scenarios against the running app | verifier | Sonnet | `verdict.json` |
 | Merge to local `main` | **the script** | none | a commit |
-| Judge | only after two failures | Opus | a sharper ticket, a split or a drop |
+| Suite: every test of the repo, after each commit (0.6.0) | **the script**, no model | none | green, or a repair ticket written by the script |
+| Judge | only after two failures | Opus | a sharper ticket, a split, a drop, or `outside`: one other file to repair first |
 | Steward: duplication, file size, drift from `architecture.md` | every 10 merges | Sonnet | refactor tickets |
 | Retro | once per milestone | Sonnet | proposed prompt changes |
 

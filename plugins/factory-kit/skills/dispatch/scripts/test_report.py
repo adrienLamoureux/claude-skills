@@ -178,6 +178,24 @@ class ReportCase(unittest.TestCase):
         self.assertTrue(ops["session"]["outcome"].startswith("x [31m<scenarios>/sessions"))
         self.assertEqual(len(report._clean("x" * 300, "zz")), 200)
 
+    def test_suite_operation_holds_counts_only(self) -> None:
+        secret = "SECRET-test-id"
+        self.put("suite.jsonl", json.dumps({"t": NOW - 3, "key": "suite:abc1234", "sha": "abc1234ffff", "after": "a",
+                                            "ok": False, "red": 2, "new": [secret, "x"], "repair": "repair-1",
+                                            "told": ["y"], "reason": secret}) + "\n" + "junk\n")
+        rep = self.build()
+        op = [o for o in rep["operations"] if o["kind"] == "suite"][0]
+        self.assertEqual(set(op), OP)
+        self.assertEqual((op["key"], op["ticket"], op["outcome"], op["detail"]),
+                         ("suite:abc1234", "a", "fail", "2 red, 2 new, 1 told"))
+        self.assertNotIn(secret, json.dumps(rep) + report.render(rep))
+        self.assertEqual(set(rep), TOP)
+
+    def test_suite_script_step(self) -> None:
+        self.state(script={"key": "suite:abc1234", "kind": "suite", "ticket": "", "started": NOW - 7})
+        self.assertEqual(self.build()["step"], {"key": "suite:abc1234", "kind": "suite", "ticket": None, "role": None,
+                                                "model": None, "effort": "", "attempt": 0, "age_s": 7.0})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

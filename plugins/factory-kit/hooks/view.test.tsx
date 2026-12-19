@@ -96,3 +96,9 @@ test('a plan window that has reset says so, and one still to reset says when', a
   const later = await texts($, variant({ windows: [{ ...window, resets_in_s: null }] }), 'terminal', 80, now)
   expect(later).toContain('claude five_hour 62%, limit 85%, resets in unknown')
 })
+
+test('a suite operation is drawn with its counts', async ($, on) => {
+  const now = world(on)
+  const found = await texts($, sample, 'terminal', 80, now)
+  expect(found.some(t => t.includes('suite:3f9a1c2') && t.includes('fail') && t.includes('2 red, 1 new, 0 told'))).toBe(true)
+})

@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,13 +21,22 @@ sys.path.insert(0, str(HERE))
 INPUT = ("id", "title", "body", "owns", "test")  # required; "max_lines" optional
 DEFAULT_MAX_LINES = 200
 DEFAULTS = {"state": "todo", "round": 1, "tier": 0, "gate_failures": 0, "judged": False,
-            "last_failure": [], "commit": "", "parent": "", "note": ""}
-STATES = ("todo", "build", "gate", "judge", "split", "done", "dropped", "needs-user")
+            "last_failure": [], "commit": "", "parent": "", "note": "",
+            "trimmed": False,    # the one trim was used; reset by sharpen and reopen
+            "kept": "",          # folder under <state>/quarantine with the files of the last failed gate
+            "restore": False,    # True: the next gate first puts the kept files back
+            "waits_for": "",     # repair ticket id, only in state "wait"
+            "repair_for": "",    # outside repair: the blocked ticket's id
+            "repairs": []}       # suite repair: the test ids that must turn green
+STATES = ("todo", "build", "trim", "gate", "judge", "wait", "split", "done", "dropped", "needs-user")
 TERMINAL = ("done", "dropped")
 ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 VERDICT_RE = re.compile(r"^```json verdict[ \t]*\r?\n(.*?)^```", re.S | re.M)
 MAX_FAILURE_LINES = 40
 SPLIT_RANGE = (2, 4)
+GLOB_CHARS = "*?[]{}"
+CONTRACT_RULE = ("Schemas, shared types and docs are the contract: never loosen them to make a test pass. "
+                 "When test data no longer matches them, the test data is stale and is what must change.")
 
 
 class StoreError(Exception):
@@ -60,6 +70,10 @@ def _check_input(t: object, where: str) -> dict:
     out["owns"] = list(owns)
     out["max_lines"] = max_lines
     return out
+
+
+def is_repair(t: dict) -> bool:
+    return bool(t.get("repairs") or t.get("repair_for"))
 
 
 def _read(path: Path) -> list[dict]:
@@ -166,9 +180,80 @@ class Store:
                     self.save()
                     return t
         for t in self.tickets:
-            if t["state"] in ("todo", "build", "judge"):
+            if t["state"] == "wait":
+                repair = next((r for r in self.tickets if r["id"] == t["waits_for"]), None)
+                if repair is not None and repair["state"] == "done":
+                    t.update(state="gate", restore=True, waits_for="")
+                    self.save()
+                    return t
+                if repair is None or repair["state"] == "dropped":
+                    t["state"], t["note"] = "needs-user", f"its repair {t['waits_for']} was dropped"
+                    self.save()
+                    return self.current()
+        for t in self.tickets:
+            if t["state"] in ("todo", "build", "trim", "judge"):
                 return t
         return None
+
+    def by_commit(self, sha: str) -> dict | None:
+        if not sha:
+            return None
+        for t in self.tickets:
+            c = t["commit"]
+            if c and (c.startswith(sha) or sha.startswith(c)):
+                return t
+        return None
+
+    def open_repairs(self) -> set[str]:
+        return {i for t in self.tickets if t["state"] not in TERMINAL for i in t["repairs"]}
+
+    def repair_tries(self) -> dict[str, int]:
+        tries: dict[str, int] = {}
+        for t in self.tickets:
+            for i in set(t["repairs"]):
+                tries[i] = tries.get(i, 0) + 1
+        return tries
+
+    def keep(self, tid: str, kept: str) -> None:
+        t = self.get(tid)
+        t["kept"], t["restore"] = kept, True
+        self.save()
+
+    def rebuild(self, tid: str) -> None:
+        """Kept work is unusable: build again. Not a failure; an open repair it waited for is dropped."""
+        t = self.get(tid)
+        for r in self.tickets:
+            if t["waits_for"] and r["id"] == t["waits_for"] and r["state"] not in TERMINAL:
+                r["state"], r["note"] = "dropped", "the blocked ticket is built again"
+        t.update(state="todo", kept="", restore=False, waits_for="")
+        t["round"] += 1
+        self.save()
+
+    def reject_verdict(self, tid: str, reason: str) -> None:
+        self.get(tid)["note"] = f"verdict rejected: {reason}"
+        self.save()
+
+    def _new_repair(self, *, title: str, body: str, owns: list[str], test: str, repairs: object,
+                    repair_for: str, taken: frozenset[str]) -> dict:
+        used = {t["id"] for t in self.tickets} | set(taken)
+        n = 1
+        while f"repair-{n}" in used:
+            n += 1
+        r = _check_input({"id": f"repair-{n}", "title": title, "body": body, "owns": owns, "test": test,
+                          "max_lines": DEFAULT_MAX_LINES}, "repair")
+        r.update({k: list(v) if isinstance(v, list) else v for k, v in DEFAULTS.items()})
+        r.update(repairs=[str(i) for i in repairs], repair_for=repair_for)
+        at = next((i for i, t in enumerate(self.tickets)
+                   if t["state"] in ("todo", "build", "trim", "judge", "wait")), len(self.tickets))
+        self.tickets.insert(at, r)
+        return r
+
+    def add_repair(self, *, title: str, body: str, owns: list[str], test: str, repairs: object = (),
+                   repair_for: str = "", taken: frozenset[str] = frozenset()) -> str:
+        r = self._new_repair(title=title, body=body, owns=owns, test=test, repairs=repairs,
+                             repair_for=repair_for, taken=taken)
+        self.save()
+        return r["id"]
 
     def blocked(self) -> list[dict]:
         return [t for t in self.tickets if t["state"] == "needs-user"]
@@ -187,13 +272,22 @@ class Store:
         t["state"], t["commit"], t["last_failure"] = "done", commit, []
         self.save()
 
-    def gate_failed(self, tid: str, lines: list[str]) -> str:
+    def gate_failed(self, tid: str, lines: list[str], *, only_size: bool = False) -> str:
         t = self.get(tid)
         t["last_failure"] = [str(x) for x in lines[:MAX_FAILURE_LINES]]
+        t["restore"] = False
+        if only_size and not t["trimmed"] and not t["repair_for"]:
+            t["state"], t["trimmed"] = "trim", True
+            t["round"] += 1
+            self.save()
+            return "trim"
         t["gate_failures"] += 1
         t["tier"] += 1
         if t["judged"]:
-            t["state"], t["note"] = "needs-user", "failed the gate after the judge"
+            if t["repair_for"]:
+                t["state"], t["note"] = "dropped", "failed the gate after the judge"
+            else:
+                t["state"], t["note"] = "needs-user", "failed the gate after the judge"
         elif t["gate_failures"] >= 2:
             t["state"] = "judge"
         else:
@@ -202,18 +296,47 @@ class Store:
         self.save()
         return t["state"]
 
-    def apply_verdict(self, tid: str, verdict: dict) -> str:
+    def apply_verdict(self, tid: str, verdict: dict, taken: frozenset[str] = frozenset()) -> str:
         t = self.get(tid)
         action = verdict.get("action") if isinstance(verdict, dict) else None
         if action == "sharpen":
             return self._sharpen(t, verdict)
         if action == "split":
             return self._split(t, verdict)
+        if action == "outside":
+            return self._outside(t, verdict, taken)
         if action == "drop":
             t["state"], t["note"] = "dropped", str(verdict.get("reason", ""))
             self.save()
             return "dropped"
         raise StoreError(f"unknown verdict action {action!r}")
+
+    def _outside(self, t: dict, v: dict, taken: frozenset[str]) -> str:
+        if is_repair(t):
+            raise StoreError("outside: a repair ticket may only be sharpened or dropped")
+        for key in ("file", "change", "reason"):
+            if not _text(v.get(key)):
+                raise StoreError(f"outside: {key} must be a non-empty string")
+        f = v["file"].strip()
+        while f.startswith("./"):
+            f = f[2:]
+        if not f or f.startswith("/") or ".." in f.split("/"):
+            raise StoreError(f"outside: bad file {v['file']!r}")
+        if any(c in f for c in GLOB_CHARS):
+            raise StoreError("outside: file must be one literal path, no glob")
+        if any(fnmatchcase(f, o) for o in t["owns"]):
+            raise StoreError(f"outside: {f} is owned by this ticket")
+        if not t["kept"]:
+            raise StoreError("outside: no kept work to gate again")
+        body = "\n\n".join([v["reason"].strip(), f"Change {f}: {v['change'].strip()}",
+                            "The blocked ticket's files are already in the working tree for the test; "
+                            "do not edit them.", CONTRACT_RULE])
+        r = self._new_repair(title=f"Repair {f} for {t['id']}", body=body, owns=[f], test=t["test"],
+                             repairs=(), repair_for=t["id"], taken=taken)
+        t.update(state="wait", judged=True, gate_failures=0, waits_for=r["id"])
+        t["round"] += 1
+        self.save()
+        return "wait"
 
     def _sharpen(self, t: dict, v: dict) -> str:
         if not _text(v.get("body")):
@@ -223,12 +346,14 @@ class Store:
         t["body"] = v["body"]
         if "title" in v:
             t["title"] = v["title"]
-        t.update(state="todo", judged=True, gate_failures=0, last_failure=[])
+        t.update(state="todo", judged=True, gate_failures=0, last_failure=[], trimmed=False, note="")
         t["round"] += 1
         self.save()
         return "todo"
 
     def _split(self, t: dict, v: dict) -> str:
+        if is_repair(t):
+            raise StoreError("split: a repair ticket may only be sharpened or dropped")
         kids = v.get("tickets")
         lo, hi = SPLIT_RANGE
         if not isinstance(kids, list) or not lo <= len(kids) <= hi:
@@ -257,7 +382,7 @@ class Store:
             made.append(child)
         at = self.tickets.index(t) + 1
         self.tickets[at:at] = made
-        t["state"] = "split"
+        t["state"], t["judged"] = "split", True
         self.save()
         return "split"
 
@@ -275,7 +400,8 @@ class Store:
         opened = []
         for t in self.tickets:
             if t["state"] == "needs-user":
-                t.update(state="todo", gate_failures=0, judged=False)
+                t.update(state="todo", gate_failures=0, judged=False, trimmed=False, restore=False,
+                         waits_for="", note="")
                 t["round"] += 1
                 opened.append(t["id"])
         if opened:

@@ -25,7 +25,7 @@ import install  # noqa: E402
 from backends import StepRequest  # noqa: E402
 from identities import IdentityError, load_identity, session_request  # noqa: E402
 from milestones import (DOCS, Milestones, MilestoneError, check_tickets, deploy_command, fix_prompt,  # noqa: E402
-                        npx_auto_yes, parse_tickets, plan_prompt, scenarios_prompt)
+                        forbidden_test, npx_auto_yes, parse_tickets, plan_prompt, scenarios_prompt)
 from scenarios import MAX_SCENARIOS, ScenarioError, load_manifest, parse_app  # noqa: E402
 from steps import DriverError, Step  # noqa: E402
 from store import StoreError  # noqa: E402
@@ -172,6 +172,9 @@ class MilestoneFlow:
             app = parse_app((self.repo / "docs/architecture.md").read_text(encoding="utf-8"))
         except ScenarioError as exc:
             return f"docs/architecture.md: {exc}"
+        reason = forbidden_test(app.suite) if app.suite else None  # the dispatcher runs it after every commit
+        if reason:
+            return f"app.suite: {reason}"
         # the dispatcher runs these itself (verify, npm ci) with its own environment and credentials
         commands = {f"app.{k}": getattr(app, k) for k in ("build", "start", "cli")}
         try:

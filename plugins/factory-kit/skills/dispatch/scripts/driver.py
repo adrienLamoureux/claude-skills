@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -27,10 +28,11 @@ from charter import CHARTER_PATH, CharterError, load_charter  # noqa: E402
 from flow import MilestoneFlow  # noqa: E402
 from identities import IDENTITIES_DIR, IdentityError, load_identity, request as identity_request  # noqa: E402
 from milestones import (MAX_FIX_TICKETS, MAX_TICKETS, MAX_VERIFY_ROUNDS, Milestones,  # noqa: E402
-                        MilestoneError, is_protected_path)
-from scenarios import scenarios_root  # noqa: E402
+                        MilestoneError, _owns_problem, forbidden_test, is_protected_path)
+from scenarios import ScenarioError, parse_app, scenarios_root  # noqa: E402
 from steps import LIST_STATES, ROLES, SCRIPT_KINDS, DriverError, Step, UsageError  # noqa: E402,F401
-from store import Store, StoreError, parse_verdict  # noqa: E402
+from store import CONTRACT_RULE, Store, StoreError, is_repair, parse_verdict  # noqa: E402
+from suite import SuiteState, files_of, log as suite_log, run as suite_run  # noqa: E402
 
 GATE_LINES_LOGGED = 10
 GLOB_CHARS = "*?["
@@ -54,9 +56,15 @@ class FactoryDriver:
                  identities: Path = IDENTITIES_DIR, budget_usd: float | None = None,
                  timeout_s: int | None = None, gate_timeout_s: float = 600,
                  scenarios_dir: Path | None = None, max_tickets: int = MAX_TICKETS,
-                 max_fix_tickets: int = MAX_FIX_TICKETS, max_verify_rounds: int = MAX_VERIFY_ROUNDS) -> None:
+                 max_fix_tickets: int = MAX_FIX_TICKETS, max_verify_rounds: int = MAX_VERIFY_ROUNDS,
+                 suite: str | None = None) -> None:
         self.repo = check_repo(repo)
         self.dir = Path(state_dir)
+        self.suite_arg = None if suite is None else suite.strip()  # None: the factory-app key; "": off
+        if self.suite_arg and forbidden_test(self.suite_arg):
+            raise UsageError(f"--suite: {forbidden_test(self.suite_arg)}")
+        self.suite_state = SuiteState(self.dir)
+        self.alerts: list[str] = []  # texts the dispatcher sends as `suite-red`, then clears
         self.identities, self.budget_usd = Path(identities), budget_usd
         self.timeout_s, self.gate_timeout_s = timeout_s, gate_timeout_s
         self.flow: MilestoneFlow | None = None
@@ -92,8 +100,8 @@ class FactoryDriver:
             raise DriverError(str(exc)) from None
 
     def _in_flight(self) -> bool:
-        """A ticket is between its build and its gate, or a session step is recorded in state.json."""
-        if any(t["state"] in ("build", "gate") for t in self.store.tickets):
+        """A ticket is between its build and its gate (or waits for its trim), or a session step is recorded."""
+        if any(t["state"] in ("build", "trim", "gate") for t in self.store.tickets):
             return True
         try:
             st = json.loads((self.dir / "state.json").read_text(encoding="utf-8"))
@@ -114,11 +122,22 @@ class FactoryDriver:
             except (OSError, ValueError):
                 pass  # no usable snapshot (a run from before it was saved): take one now
         found = self._ignored_protected()
+        self._save_ignored(found)
+        return found
+
+    def _save_ignored(self, found: set[str]) -> None:
+        saved = self.dir / "ignored-protected.json"
         saved.parent.mkdir(parents=True, exist_ok=True)
         tmp = saved.with_name(saved.name + ".tmp")
         tmp.write_text(json.dumps(sorted(found)), encoding="utf-8")
         os.replace(tmp, saved)
-        return found
+
+    def keep_snapshot(self) -> None:
+        """Write the snapshot from memory again: a pause was cancelled after park() deleted it."""
+        try:
+            self._save_ignored(self._ignored_start)
+        except OSError as exc:
+            raise DriverError(str(exc)) from None
 
     @staticmethod
     def _write_empty_store(path: Path) -> None:
@@ -127,10 +146,33 @@ class FactoryDriver:
         tmp.write_text(json.dumps({"version": 1, "tickets": []}), encoding="utf-8")
         os.replace(tmp, path)
 
+    def _kept_dir(self, t: dict) -> Path:
+        return self.dir / "quarantine" / t["kept"]
+
+    def _kept_owner(self, t: dict) -> dict | None:
+        """The ticket whose kept files t's next step puts back in the tree, or None."""
+        if t["state"] == "trim" or t["restore"]:
+            return t
+        if t["repair_for"] and t["state"] != "gate":  # the repair's build and test see the blocked files
+            b = next((x for x in self.store.tickets if x["id"] == t["repair_for"]), None)
+            if b is not None and b["state"] == "wait" and b["waits_for"] == t["id"]:
+                return b
+        return None
+
+    def _current(self) -> dict | None:
+        """store.current(), once kept work that cannot be put back (gone, or a later commit touched
+        it) was sent to a rebuild. Each rebuild clears `kept`, so the loop ends."""
+        while True:
+            t = self.store.current()
+            owner = self._kept_owner(t) if t is not None else None
+            if owner is None or not gates.kept_problem(self.repo, self._kept_dir(owner), owner["owns"]):
+                return t
+            self.store.rebuild(owner["id"])
+
     def require_clean(self) -> None:
         """UsageError when the tree is dirty and no ticket waits at its gate."""
         try:
-            cur = self.store.current()
+            cur = self._current()
             dirty = gates.changed(self.repo)
         except (StoreError, gates.GateError) as exc:
             raise DriverError(str(exc)) from None
@@ -144,17 +186,46 @@ class FactoryDriver:
                 step = self.flow.before_tickets()
                 if step is not None:
                     return step
-            t = self.store.current()
+            t = self._current()
+            step = self._suite_step(t)  # waits for any gate; runs before verify, final and needs-user
+            if step is not None:
+                self._install()
+                return step
             if t is None:
                 return self._idle()
             kind = LIST_STATES[t["state"]]
-            if kind in ("build", "gate"):
+            if kind in ("build", "trim", "gate"):
                 self._install()
             if t["state"] == "todo":
                 self.store.mark(t["id"], "build")
-        except (StoreError, MilestoneError) as exc:
+        except (StoreError, MilestoneError, gates.GateError) as exc:
             raise DriverError(str(exc)) from None
         return Step(f"{t['id']}:{kind}:{t['round']}", kind, ROLES[kind], t["id"])
+
+    def _head(self) -> str:
+        proc = gates._run(self.repo, ("rev-parse", "--verify", "-q", "HEAD"))
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    def _suite_cmd(self) -> str:
+        """The whole-suite command, or "" when the check is off: `--suite`, else the factory-app key
+        `suite` (milestone mode only), unless it is missing or refused."""
+        if self.suite_arg is not None:
+            return self.suite_arg
+        if self.flow is None:
+            return ""
+        try:
+            cmd = parse_app((self.repo / "docs/architecture.md").read_text(encoding="utf-8")).suite
+        except (ScenarioError, OSError, ValueError):
+            return ""
+        return "" if not cmd or forbidden_test(cmd) else cmd
+
+    def _suite_step(self, t: dict | None) -> Step | None:
+        """The suite step when the check is on, HEAD or the command changed since the last check and no
+        ticket waits at its gate."""
+        if t is not None and t["state"] == "gate":
+            return None
+        cmd, sha = self._suite_cmd(), self._head()
+        return Step(f"suite:{sha[:7]}", "suite", ROLES["suite"], "") if self.suite_state.due(cmd, sha) else None
 
     def before_work(self) -> bool:
         """True when the next step is a session or a verify, not a gate, the end or a stop for the
@@ -164,24 +235,43 @@ class FactoryDriver:
                 step = self.flow.before_tickets()
                 if step is not None:
                     return step.kind not in ("final", "needs-user")
-            t = self.store.current()
+            t = self._current()
+            if self._suite_step(t) is not None:  # a ticket's own commit: the check runs; any other HEAD waits for resume
+                return self.store.by_commit(self._head()) is None
             if t is None:
                 return self._idle().kind not in ("final", "needs-user")
             return t["state"] != "gate"
-        except (StoreError, MilestoneError) as exc:
+        except (StoreError, MilestoneError, gates.GateError) as exc:
             raise DriverError(str(exc)) from None
 
     def park(self, dest: Path) -> list[str]:
         """Leave the product repo ready for a stop that can last days: a ticket left in `build` goes
-        back to `todo` (same round, so the same step key) and its stray ignored agent config goes,
-        so the next start takes a fresh snapshot of the user's own; then any changed file is
-        quarantined in dest. Returns those paths."""
+        back to `todo` (same round, so the same step key), a `trim` stays and finds its files in
+        `<state>/quarantine`, and the stray ignored agent config of both goes; then any changed file
+        is quarantined in dest. The ignored-file snapshot is deleted last, so config the user adds
+        during the pause counts as theirs. Returns the quarantined paths."""
         try:
-            t = self.store.current()
-            if t is not None and t["state"] == "build":
-                self._discard_ignored(t["owns"])
-                self.store.mark(t["id"], "todo")
-            return self.quarantine(dest) if gates.changed(self.repo) else []
+            self._current()
+            for t in self.store.tickets:
+                if t["state"] in ("build", "trim"):
+                    self._discard_ignored(t["owns"])
+                if t["state"] == "build":
+                    self.store.mark(t["id"], "todo")
+            moved = self.quarantine(dest) if gates.changed(self.repo) else []
+            (self.dir / "ignored-protected.json").unlink(missing_ok=True)
+            return moved
+        except (StoreError, gates.GateError, OSError) as exc:
+            raise DriverError(str(exc)) from None
+
+    def prepare(self, step: Step) -> None:
+        """Put the files a step starts from in the tree: a trim its own kept files, a repair build
+        the blocked ticket's. Called once state.json holds the step; a kill in between is cleaned up
+        by the restart, and restoring twice gives the same tree."""
+        try:
+            t = self.store.get(step.ticket) if step.kind in ("build", "trim") else None
+            owner = self._kept_owner(t) if t is not None and (step.kind == "trim" or t["repair_for"]) else None
+            if owner is not None:
+                gates.restore(self.repo, self._kept_dir(owner), owner["owns"])
         except (StoreError, gates.GateError, OSError) as exc:
             raise DriverError(str(exc)) from None
 
@@ -217,14 +307,89 @@ class FactoryDriver:
         """A free script step: the gate of a ticket or the verify of a milestone."""
         if step.kind == "verify" and self.flow is not None:
             self.flow.run_verify(step)
+        elif step.kind == "suite":
+            self.run_suite(step)
         else:
             self.run_gate(step)
 
+    def run_suite(self, step: Step) -> None:
+        """Run every test of the product. New red tests become one repair ticket, or an alert when they
+        may not be repaired (see suite.MAX_TRIES). Order: add_repair, checked, log, alerts: a kill
+        in between runs the check again, and open_repairs() stops a second ticket."""
+        cmd, sha = self._suite_cmd(), self._head()
+        if not cmd or not sha:
+            return
+        try:
+            res = suite_run(self.repo, cmd, self.gate_timeout_s)
+            if gates.changed(self.repo):  # a test run must not leave files for the next gate
+                self.quarantine(self.dir / "quarantine" / f"suite-{sha[:7]}")
+            self._discard_ignored([])
+            source = self.store.by_commit(sha)
+            # a new product has no tests yet: that exit is logged, not told, repaired or saved as red. It stays
+            # quiet until the suite was green once or named a test (`seen`), so a first ticket that adds no test is
+            # no cause. After that, such an exit with no ticket to blame is told once and the run goes on
+            quiet = not self.suite_state.seen
+            red = [i for i in res.failing if not (quiet and i.startswith("suite: exited "))]
+            repair, tell = self.suite_state.split(red, self.store.open_repairs(), self.store.repair_tries())
+            # a name with a glob character would be read as a pattern that does not match itself
+            named = [f for f in files_of(self.repo, repair) if not any(c in f for c in GLOB_CHARS)]
+            owns = [o for o in dict.fromkeys(named + (source["owns"] if source else []))
+                    if _owns_problem(o) is None]
+            if source is not None and is_repair(source) or not owns:  # a repair never causes a repair
+                repair, tell = [], tell + repair
+            made = ""
+            if repair:
+                ids = "\n".join(f"- {i}" for i in repair[:20]) + (f"\n- and {len(repair) - 20} more" if len(repair) > 20 else "")
+                after = source["id"] if source else "start"
+                made = self.store.add_repair(
+                    title=f"Repair the suite after {after}", owns=owns, test=cmd, repairs=repair,
+                    taken=frozenset(gates.done_ids(self.repo)),
+                    body="\n\n".join([f"These tests are red at commit {sha[:7]}:\n{ids}",
+                                      "Last output:\n" + "\n".join(res.lines),
+                                      "If the behaviour is right and the test data is stale, change the test. "
+                                      "If the last ticket broke the behaviour, fix the code.", CONTRACT_RULE]))
+            self.suite_state.checked(cmd, sha, res.ok, red)
+            suite_log(self.dir, {"t": time.time(), "key": step.key, "sha": sha, "after": source["id"] if source else "",
+                                 "ok": res.ok, "red": len(red), "new": [*repair, *tell], "repair": made, "told": tell})
+            if tell:
+                self.alerts.append(f"{len(tell)} red test(s) after {source['id'] if source else 'start'} will not be "
+                                   f"repaired by the factory: {', '.join(tell[:5])}")
+        except (StoreError, gates.GateError, OSError) as exc:
+            raise DriverError(str(exc)) from None
+
+    def _test_lines(self, t: dict, seen: list[str]):
+        """What replaces a repair ticket's test in its gate: an outside repair runs the blocked ticket's
+        test on the blocked files, a suite repair runs the whole suite (the ids it finds go in `seen`)."""
+        if t["repair_for"]:
+            return lambda: self._blocked_test(t)
+        if t["repairs"]:
+            return lambda: self._suite_test(t, seen)
+        return None
+
+    def _suite_test(self, t: dict, seen: list[str]) -> list[str]:
+        res = suite_run(self.repo, t["test"], self.gate_timeout_s)
+        seen.extend(res.failing)
+        # a result with no finished run (timed out, could not start) is never a pass, red before or not
+        bad = [i for i in res.failing
+               if i in t["repairs"] or i not in self.suite_state.red or i.startswith("suite: ")]
+        return [f"suite: still red: {i}" for i in bad] + res.lines if bad else []
+
     def run_gate(self, step: Step) -> None:
         t = self.store.get(step.ticket)
+        seen: list[str] = []
+        saved = ""
+        safe = False  # true once an edit of the user's is copied, or there is none: only then may it be discarded
         try:
+            if t["restore"]:  # a kill after its files were kept, or the repair is done: put them back
+                saved = self._save_before_restore(t)
+                gates.restore(self.repo, self._kept_dir(t), t["owns"])
+            if t["repair_for"]:  # only the repair's own file is checked and committed
+                saved = saved or self._save_before_discard(t)
+                safe = True
+                gates.discard_outside(self.repo, t["owns"])
             dropped = self._discard_protected(t["owns"])
-            res = gates.run_gate(self.repo, t["owns"], t["test"], t["max_lines"], self.gate_timeout_s)
+            res = gates.run_gate(self.repo, t["owns"], t["test"], t["max_lines"], self.gate_timeout_s,
+                                 test_lines=self._test_lines(t, seen))
             if res.ok:
                 gates.discard_outside(self.repo, t["owns"])  # files the test wrote never reach the commit
                 dropped = sorted({*dropped, *self._discard_protected(t["owns"])})  # nor agent config it wrote
@@ -237,16 +402,78 @@ class FactoryDriver:
                 res.lines.insert(0, "protected paths discarded: " + ", ".join(dropped[:GATE_LINES_LOGGED])
                                  + (f" and {len(dropped) - GATE_LINES_LOGGED} more"
                                     if len(dropped) > GATE_LINES_LOGGED else ""))
+            if saved:
+                res.lines.insert(0, saved)
             sha = gates.commit(self.repo, t["id"], t["title"]) if res.ok else ""
             if not res.ok:
-                gates.quarantine(self.repo, self.dir / "quarantine" / f"{t['id']}-r{t['round']}-gate")
+                if t["repair_for"]:
+                    gates.discard_outside(self.repo, t["owns"])  # the blocked files stay in their own folder
+                dest = self.dir / "quarantine" / f"{t['id']}-r{t['round']}-gate"
+                gates.quarantine(self.repo, dest, on_saved=lambda: self.store.keep(t["id"], dest.name))
             self._log_gate(step, res, sha, dropped)
             if res.ok:
                 self.store.gate_passed(t["id"], sha)
+                if t["repairs"]:  # its commit starts no new check
+                    self.suite_state.checked(t["test"], sha, not seen, seen)
             else:
-                self.store.gate_failed(t["id"], res.lines)
+                self.store.gate_failed(t["id"], res.lines, only_size=res.only_size)
         except (gates.GateError, StoreError, OSError) as exc:
+            if t["repair_for"] and safe:  # the blocked files the test needed must not wait in the tree for a commit
+                try:
+                    gates.discard_outside(self.repo, t["owns"])
+                except (gates.GateError, OSError):
+                    pass
             raise DriverError(str(exc)) from None
+
+    def _before_dir(self, t: dict) -> Path:
+        """The next free `quarantine/<id>-r<round>-before[-n]`: a folder is never reused."""
+        n, name = 1, f"{t['id']}-r{t['round']}-before"
+        while (self.dir / "quarantine" / name).exists():
+            n += 1
+            name = f"{t['id']}-r{t['round']}-before-{n}"
+        return self.dir / "quarantine" / name
+
+    def _save_before_restore(self, t: dict) -> str:
+        """Files in the tree before a restore (an edit made while the run was stopped) go to quarantine
+        first, so the restore cannot overwrite them. Returns the line that says where, or "" if none."""
+        if not gates.changed(self.repo):
+            return ""
+        dest = self._before_dir(t)
+        moved = gates.quarantine(self.repo, dest)
+        return (f"uncommitted changes saved in quarantine/{dest.name} of the state folder before the kept files "
+                f"were put back: {', '.join(moved[:GATE_LINES_LOGGED])}")
+
+    def _save_before_discard(self, t: dict) -> str:
+        """An outside repair's gate discards every changed file it does not own. Copy those that are not the
+        blocked ticket's own kept copy (an edit made while the run was stopped) to quarantine first. Returns
+        the line that says where, or "" when there was nothing to save."""
+        kept = self._kept_dir(self.store.get(t["repair_for"]))
+        mine = []
+        for rel in gates.changed(self.repo):
+            src = self.repo / rel
+            if gates._owned(t["owns"], rel) or not (src.is_file() or src.is_symlink()):
+                continue
+            copy = kept / rel
+            if copy.is_file() and not src.is_symlink() and copy.read_bytes() == src.read_bytes():
+                continue  # the blocked ticket's file as it was kept: put back for the repair's test
+            mine.append(rel)
+        if not mine:
+            return ""
+        dest = self._before_dir(t)
+        for rel in mine:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.repo / rel, dest / rel, follow_symlinks=False)
+        return (f"files outside the repair were changed; copies are in quarantine/{dest.name} "
+                f"of the state folder: {', '.join(mine[:GATE_LINES_LOGGED])}")
+
+    def _blocked_test(self, t: dict) -> list[str]:
+        """The test of an outside repair: the blocked ticket's files go in the tree for it, if still safe."""
+        b = self.store.get(t["repair_for"])
+        problem = gates.kept_problem(self.repo, self._kept_dir(b), b["owns"])
+        if problem:
+            return [f"the files of {b['id']} cannot be put back: {problem}"]
+        gates.restore(self.repo, self._kept_dir(b), b["owns"])
+        return gates._run_test(self.repo, t["test"], self.gate_timeout_s)
 
     @staticmethod
     def _literal_owns(owns: list[str]) -> set[str]:
@@ -315,22 +542,47 @@ class FactoryDriver:
             fh.write(json.dumps(line) + "\n")
 
     def after_session(self, step: Step, clean: bool, final_text: str) -> bool:
-        """True when the session moved its ticket on: a build to the gate, a judge to a new state."""
+        """True when the session moved its ticket on: a build or trim to the gate, a judge to a new state.
+        A verdict that cannot be used is written on the ticket for the next judge."""
         if not clean:
             return False
         if step.kind in SESSION_KINDS and self.flow is not None:
             return self.flow.after_session(step, final_text)
         try:
-            if step.kind == "build":
+            if step.kind in ("build", "trim"):
                 self.store.mark(step.ticket, "gate")
                 return True
             verdict = parse_verdict(final_text)
-            if verdict is None:
+            try:
+                if verdict is None:
+                    raise StoreError("no verdict block")
+                taken = frozenset()
+                if verdict.get("action") == "outside":
+                    self._check_outside(verdict)
+                    taken = frozenset(gates.done_ids(self.repo))
+                if self.store.apply_verdict(step.ticket, verdict, taken) == "dropped":
+                    left = [i for i in self.store.get(step.ticket)["repairs"] if i in self.suite_state.red]
+                    if left:  # a suite repair given up: tests stay red and nobody is fixing them
+                        self.alerts.append(f"{step.ticket} was dropped; still red: {', '.join(left[:5])}")
+            except StoreError as exc:
+                self.store.reject_verdict(step.ticket, str(exc))
                 return False
-            self.store.apply_verdict(step.ticket, verdict)
-        except StoreError:
-            return False
+        except (StoreError, gates.GateError) as exc:
+            raise DriverError(str(exc)) from None
         return True
+
+    def _check_outside(self, v: dict) -> None:
+        """StoreError unless the file of an `outside` verdict is a file of HEAD the factory may edit."""
+        f = str(v.get("file") or "").strip()
+        while f.startswith("./"):
+            f = f[2:]
+        if not f:
+            return  # the store names the missing text
+        problem = _owns_problem(f)
+        if problem:
+            raise StoreError(f"outside: {f} {problem}")
+        if gates._run(self.repo, ("cat-file", "-t", f"HEAD:{f}")).stdout.strip() != "blob":
+            raise StoreError(f"outside: {f} is not a file in HEAD")
 
     def quarantine(self, dest: Path) -> list[str]:
         try:

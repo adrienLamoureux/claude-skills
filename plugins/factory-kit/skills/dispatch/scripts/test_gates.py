@@ -4,6 +4,7 @@ Run: python3 -I plugins/factory-kit/skills/dispatch/scripts/test_gates.py
 """
 from __future__ import annotations
 
+import json
 import shlex
 import sys
 import tempfile
@@ -42,8 +43,8 @@ class GateCase(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.repo = make_repo(self.root)
 
-    def gate(self, owns=("pkg/*.py",), test=TEST_CMD, max_lines=50, timeout_s=20):
-        return gates.run_gate(self.repo, list(owns), test, max_lines, timeout_s)
+    def gate(self, owns=("pkg/*.py",), test=TEST_CMD, max_lines=50, timeout_s=20, test_lines=None):
+        return gates.run_gate(self.repo, list(owns), test, max_lines, timeout_s, test_lines)
 
 
 class TestRunGate(GateCase):
@@ -97,6 +98,14 @@ class TestRunGate(GateCase):
         self.assertEqual(len(res.lines), 31)
         self.assertEqual(res.lines[1], "line 70")
         self.assertEqual(res.lines[-1], "line 99")
+
+    def test_one_very_long_output_line_is_cut(self):
+        """A 1.2 MB line goes into the next prompt and a command line: each kept line is cut."""
+        test = shlex.join([sys.executable, "-c", "import sys\nprint('x' * 1200000)\nprint('end')\nsys.exit(1)"])
+        res = self.gate(owns=["*"], test=test, timeout_s=30)
+        self.assertFalse(res.ok)
+        self.assertTrue(all(len(line) <= gates.LINE_MAX for line in res.lines))
+        self.assertEqual((res.lines[1], res.lines[-1]), ("x" * gates.LINE_MAX, "end"))
 
     def test_timeout(self):
         test = shlex.join([sys.executable, "-c", "import time; time.sleep(5)"])
@@ -257,6 +266,148 @@ class TestQuarantine(GateCase):
 
     def check_restored_clean(self) -> None:
         self.assertEqual(gates.changed(self.repo), [])
+
+
+class TestOnlySize(GateCase):
+    def test_only_size_flag(self):
+        (self.repo / "pkg" / "a.py").write_text(A_PY + "# x\n" * 10)
+        res = self.gate(max_lines=5)
+        self.assertEqual(res.lines, ["size: 10 changed lines > 5"])
+        self.assertTrue(res.only_size)
+        (self.repo / "other.txt").write_text("x\n")  # an owned-paths line too
+        self.assertFalse(self.gate(max_lines=5).only_size)
+        (self.repo / "other.txt").unlink()
+        (self.repo / "pkg" / "a.py").write_text("VALUE = 2\n" + "# x\n" * 10)  # test fails too
+        self.assertFalse(self.gate(max_lines=5).only_size)
+        (self.repo / "pkg" / "a.py").write_text(A_PY + "# x\n")
+        res = self.gate()
+        self.assertTrue(res.ok)
+        self.assertFalse(res.only_size)
+
+    def test_test_lines_replaces_the_test(self):
+        (self.repo / "pkg" / "a.py").write_text("VALUE = 2\n")  # TEST_CMD would fail
+        calls = []
+        res = self.gate(test_lines=lambda: calls.append(1) or [])
+        self.assertTrue(res.ok)
+        self.assertEqual(calls, [1])
+        res = self.gate(test_lines=lambda: ["repair: still red"])
+        self.assertEqual(res.lines, ["repair: still red"])
+        (self.repo / "pkg" / "a.py").write_text(A_PY + "# x\n" * 10)
+        res = self.gate(max_lines=5, test_lines=lambda: ["repair: still red"])
+        self.assertEqual(res.lines, ["size: 10 changed lines > 5", "repair: still red"])
+        self.assertFalse(res.only_size)
+
+
+class TestKeepAndRestore(GateCase):
+    OWNS = ["pkg/*.py", "tests/*.py"]
+
+    def edit(self) -> list[str]:
+        (self.repo / "pkg" / "a.py").write_text("VALUE = 9\n")       # edit
+        (self.repo / "pkg" / "new.py").write_text("new = 1\n")        # new file
+        (self.repo / "tests" / "test_a.py").unlink()                  # deleted file
+        return gates.changed(self.repo)
+
+    def keep(self, name="k1") -> Path:
+        dest = self.root / "quarantine" / name
+        gates.quarantine(self.repo, dest, on_saved=lambda: None)
+        return dest
+
+    def test_quarantine_then_restore_round_trip(self):
+        want = self.edit()
+        dest = self.keep()
+        meta = json.loads((self.root / "quarantine" / "k1.json").read_text())
+        self.assertEqual(meta["base"], gates.git(self.repo, "rev-parse", "HEAD").strip())
+        self.assertEqual(meta["paths"], ["pkg/a.py", "pkg/new.py"])
+        self.assertEqual(meta["deleted"], ["tests/test_a.py"])
+        self.assertEqual(gates.changed(self.repo), [])
+        self.assertEqual(gates.kept_problem(self.repo, dest, self.OWNS), "")
+        self.assertEqual(gates.restore(self.repo, dest, self.OWNS), want)
+        self.assertEqual(gates.changed(self.repo), want)
+        self.assertEqual((self.repo / "pkg" / "a.py").read_text(), "VALUE = 9\n")
+        self.assertEqual((self.repo / "pkg" / "new.py").read_text(), "new = 1\n")
+        self.assertFalse((self.repo / "tests" / "test_a.py").exists())
+        self.assertEqual(gates.restore(self.repo, dest, self.OWNS), want)  # twice: same tree
+        self.assertEqual(gates.changed(self.repo), want)
+        self.assertEqual((self.repo / "pkg" / "a.py").read_text(), "VALUE = 9\n")
+
+    def test_restore_replaces_what_is_in_the_way(self):
+        self.edit()
+        dest = self.keep()
+        (self.repo / "pkg" / "a.py").write_text("VALUE = 5\n")
+        (self.repo / "pkg" / "new.py").mkdir()
+        (self.repo / "pkg" / "new.py" / "x").write_text("x\n")
+        gates.restore(self.repo, dest, self.OWNS)
+        self.assertEqual((self.repo / "pkg" / "a.py").read_text(), "VALUE = 9\n")
+        self.assertEqual((self.repo / "pkg" / "new.py").read_text(), "new = 1\n")
+
+    def test_on_saved_runs_before_the_reset(self):
+        self.edit()
+        dest = self.root / "quarantine" / "k2"
+        seen = []
+
+        def on_saved():
+            seen.append((gates.changed(self.repo), (dest / "pkg" / "a.py").exists(),
+                         (self.root / "quarantine" / "k2.json").exists()))
+
+        gates.quarantine(self.repo, dest, on_saved=on_saved)
+        self.assertEqual(seen, [(["pkg/a.py", "pkg/new.py", "tests/test_a.py"], True, True)])
+        self.assertEqual(gates.changed(self.repo), [])
+
+    def test_no_json_without_on_saved_and_inside_repo_json_survives(self):
+        self.edit()
+        gates.quarantine(self.repo, self.root / "q0")
+        self.assertFalse((self.root / "q0.json").exists())
+        self.edit()
+        dest = self.repo / ".factory" / "quarantine" / "k3"
+        gates.quarantine(self.repo, dest, on_saved=lambda: None)
+        self.assertTrue((dest.parent / "k3.json").is_file())
+        self.assertEqual(gates.kept_problem(self.repo, dest, self.OWNS), "")
+
+    def test_kept_problem_when_gone(self):
+        self.edit()
+        dest = self.keep()
+        self.assertEqual(gates.kept_problem(self.repo, self.root / "nope", self.OWNS),
+                         "the kept files are gone")
+        (self.root / "quarantine" / "bad.json").write_text("{not json")
+        self.assertEqual(gates.kept_problem(self.repo, self.root / "quarantine" / "bad", self.OWNS),
+                         "the kept files are gone")
+        (dest / "pkg" / "new.py").unlink()
+        self.assertEqual(gates.kept_problem(self.repo, dest, self.OWNS), "the kept files are gone")
+        self.assertEqual(gates.restore(self.repo, self.root / "nope", self.OWNS), [])
+
+    def test_kept_problem_after_a_later_commit(self):
+        self.edit()
+        dest = self.keep()
+        (self.repo / "pkg" / "other.py").write_text("o = 1\n")
+        gates.commit(self.repo, "later", "unrelated")
+        self.assertEqual(gates.kept_problem(self.repo, dest, self.OWNS), "")
+        (self.repo / "pkg" / "a.py").write_text("VALUE = 1\n# user\n")
+        gates.commit(self.repo, "user", "touches a kept file")
+        self.assertEqual(gates.kept_problem(self.repo, dest, self.OWNS), "changed since: pkg/a.py")
+        self.assertEqual(gates.kept_problem(self.repo, dest, ["pkg/new.py"]), "")  # not its file
+        (self.repo / "tests" / "test_a.py").write_text(TEST_PY + "# user\n")  # a kept deletion
+        gates.commit(self.repo, "user2", "touches a deleted one")
+        self.assertEqual(gates.kept_problem(self.repo, dest, self.OWNS),
+                         "changed since: pkg/a.py, tests/test_a.py")
+
+    def test_restore_skips_paths_outside_owns(self):
+        self.edit()
+        dest = self.keep()
+        self.assertEqual(gates.restore(self.repo, dest, ["pkg/new.py"]), ["pkg/new.py"])
+        self.assertEqual(gates.changed(self.repo), ["pkg/new.py"])
+        self.assertTrue((self.repo / "tests" / "test_a.py").exists())
+        meta = self.root / "quarantine" / "k1.json"
+        record = json.loads(meta.read_text())
+        record["paths"] += ["../escape.py", ".git/hooks/x", "/abs.py"]
+        for rel in record["paths"][-3:]:
+            (dest / rel.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
+            (dest / rel.lstrip("/")).write_text("x\n")
+        meta.write_text(json.dumps(record))
+        gates.restore(self.repo, dest, ["*"])
+        self.assertFalse((self.root / "escape.py").exists())
+        self.assertFalse((self.repo / ".git" / "hooks" / "x").exists())
+        # the kept deletion applied (its emptied folder went too); nothing else was added
+        self.assertEqual(sorted(p.name for p in self.repo.iterdir()), [".git", ".gitignore", "pkg"])
 
 
 class TestToplevel(GateCase):

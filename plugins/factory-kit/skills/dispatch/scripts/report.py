@@ -142,7 +142,7 @@ def _step(state: dict, now: float):
                 "age_s": round(now - started, 1) if started else None}
     if isinstance(script, dict) and _str(script.get("key")):
         key, started = script["key"], _num(script.get("started"))
-        return {"key": key, "kind": _str(script.get("kind")) or _kind(key), "ticket": _str(script.get("ticket")),
+        return {"key": key, "kind": _str(script.get("kind")) or _kind(key), "ticket": _str(script.get("ticket")) or None,
                 "role": None, "model": None, "effort": "", "attempt": 0,
                 "age_s": round(now - started, 1) if started else None}
     return None
@@ -252,6 +252,11 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
         ops.append(_op("verify", _str(v.get("key")) or "", _str(v.get("milestone")), _num(v.get("t")) or 0.0,
                        "pass" if v.get("ok") is True else "fail",
                        detail=f"{int(_num(v.get('passed')) or 0)} passed, {failed} failed"))
+    for s in _jsonl(fdir / "suite.jsonl"):
+        n = lambda k: len(s[k]) if isinstance(s.get(k), list) else 0  # noqa: E731
+        ops.append(_op("suite", _str(s.get("key")) or "", _str(s.get("after")) or None, _num(s.get("t")) or 0.0,
+                       "pass" if s.get("ok") is True else "fail",
+                       detail=f"{int(_num(s.get('red')) or 0)} red, {n('new')} new, {n('told')} told"))
     ops.sort(key=lambda o: o["t"], reverse=True)
     tickets, milestones = _progress(fdir)
     rep = {"version": VERSION, "repo": str(repo), "slug": _str(state.get("slug")) or "",

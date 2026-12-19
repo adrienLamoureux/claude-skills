@@ -84,6 +84,7 @@ def snapshot(repo: Path, label: str | None) -> dict:
         "milestones": {str(m["id"]): m.get("state", "unknown") for m in _milestones(fdir)},
         "notify": len(_lines(fdir / "notify.log")),
         "verify": len(_lines(fdir / "verify.jsonl")),
+        "suite": len(_lines(fdir / "suite.jsonl")),
         "launchd": agent_info(label) if label else {},
     }
 
@@ -132,12 +133,20 @@ def events(repo: Path, old: dict, new: dict, stall_s: float, now: float) -> list
     # A log that got shorter was rotated or rewritten: read it again from its start.
     n0 = old.get("notify", 0) if old.get("notify", 0) <= new["notify"] else 0
     v0 = old.get("verify", 0) if old.get("verify", 0) <= new["verify"] else 0
+    # An old cursor without "suite" starts at the current count.
+    s0 = old.get("suite", new["suite"])
+    s0 = s0 if s0 <= new["suite"] else 0
     for line in _lines(fdir / "notify.log")[n0:new["notify"]]:
         out.append(f"alert: {line.split(': ', 1)[-1]}")
     for v in _jsonl(fdir / "verify.jsonl")[v0:new["verify"]]:
         failed = ", ".join(str(x) for x in v.get("failed") or []) or "none"
         out.append(f"verify {v.get('milestone')}: {'pass' if v.get('ok') else 'fail'}, "
                    f"{v.get('passed')} passed, failed: {failed}")
+    for rec in _jsonl(fdir / "suite.jsonl")[s0:new["suite"]]:
+        if rec.get("repair"):
+            n = rec.get("red")
+            out.append(f"suite: {n if isinstance(n, int) else 0} tests red after {rec.get('after') or 'start'}, "
+                       f"{rec['repair']} added")
     for mid, st in new["milestones"].items():
         was = (old.get("milestones") or {}).get(mid) or "none"
         if was != st:
@@ -191,7 +200,8 @@ def wait(repo: Path, label: str | None, interval: float, stall_s: float) -> int:
         if old:
             old = {**old, "stall_seen": new["stall_seen"], "stall_told": new["stall_told"],
                    "notify": min(old.get("notify", 0), new["notify"]),
-                   "verify": min(old.get("verify", 0), new["verify"])}
+                   "verify": min(old.get("verify", 0), new["verify"]),
+                   "suite": min(old.get("suite", new["suite"]), new["suite"])}
         time.sleep(interval)
 
 
@@ -204,8 +214,16 @@ def summary(repo: Path, label: str | None) -> int:
     print(f"status: {snap['status']} | {snap['message']}")
     print("milestones: " + ", ".join(f"{m} {s}" for m, s in snap["milestones"].items()))
     done = sum(1 for t in tickets if t.get("state") == "done")
-    print(f"tickets: {done} of {len(tickets)} done | sessions {len(runs)} | "
+    fixes = sum(1 for t in tickets if t.get("repairs") or t.get("repair_for"))
+    print(f"tickets: {done} of {len(tickets)} done" + (f", {fixes} repairs" if fixes else "")
+          + f" | sessions {len(runs)} | "
           f"USD {sum(r.get('cost_usd') or 0 for r in runs):.2f}")
+    suite = _json(fdir / "suite.json", None)
+    if isinstance(suite, dict):
+        red = suite.get("red") if isinstance(suite.get("red"), list) else []
+        print(f"suite: {suite.get('cmd') or ''}, " + (f"{len(red)} red" if red else
+                                                        "failing, no test named" if suite.get("ok") is False
+                                                        else "green"))
     for backend, u in (usage.items() if isinstance(usage, dict) else []):
         w = u.get("windows", {}) if isinstance(u, dict) else {}
         print(f"usage {backend}: " + ", ".join(f"{k} {v.get('utilization')}" for k, v in w.items()
