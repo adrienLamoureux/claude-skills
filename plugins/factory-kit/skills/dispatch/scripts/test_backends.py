@@ -212,7 +212,8 @@ class ClaudeBackendTests(unittest.TestCase):
         req = StepRequest("do it", "sonnet", 2.0, "be brief", "replace",
                           ["Read", "Edit", "Bash"], ["Read", "Edit(a.py)", "Bash(t:*)"])
         self.assertEqual(self.backend.command("/bin/claude", req), [
-            "/bin/claude", "-p", "do it", "--model", "sonnet", "--output-format", "stream-json",
+            "/bin/claude", "-p", "do it", "--model", "sonnet", "--effort", "medium",
+            "--output-format", "stream-json",
             "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
             "--disable-slash-commands", "--setting-sources", "project,local",
             "--permission-mode", "dontAsk", "--system-prompt", "be brief",
@@ -237,6 +238,15 @@ class ClaudeBackendTests(unittest.TestCase):
         argv.pop(i + 2)
         argv.pop(i + 2)
         self.assertEqual(argv, base)
+
+    def test_effort_is_pinned_not_inherited(self) -> None:
+        req = StepRequest("p", "haiku", 1.0, "s", "replace", ["Read"], ["Read"], effort="low")
+        argv = self.backend.command("c", req)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        base = {"PATH": "/usr/bin", "CLAUDE_EFFORT": "xhigh", "CLAUDE_CODE_EFFORT_LEVEL": "max"}
+        env = self.backend.env(base, {"limit_wait_ms": 1})
+        self.assertEqual([k for k in env if "EFFORT" in k], [])
+        self.assertEqual(base["CLAUDE_EFFORT"], "xhigh")  # base untouched
 
     def test_env(self) -> None:
         base = {"PATH": "/usr/bin", "KIT_ROUTING": "on"}

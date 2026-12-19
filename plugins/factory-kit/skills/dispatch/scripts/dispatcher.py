@@ -140,7 +140,8 @@ class Dispatcher:
 
     def record(self, rec: dict, out: dict) -> None:
         line = {"seq": rec["seq"], "key": rec["key"], "ticket": rec["ticket"], "role": rec["role"],
-                "backend": rec["backend"], "model": rec["model"], "attempt": rec["attempt"], **out}
+                "backend": rec["backend"], "model": rec["model"], "effort": rec.get("effort"),
+                "attempt": rec["attempt"], **out}
         with open(self.dir / "runs.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
         self.st["step"] = None
@@ -243,9 +244,9 @@ class Dispatcher:
         if until is not None:
             self.sleep_to(until + a.reset_slack_s, name, f"{name} allowance used up")
             return None
-        return self.session(step, name, backend, binary, cmd, env, limits, req.model, timeout_s)
+        return self.session(step, name, backend, binary, cmd, env, limits, req, timeout_s)
 
-    def session(self, step, name, backend, binary, cmd, env, limits, model, timeout_s) -> int | None:
+    def session(self, step, name, backend, binary, cmd, env, limits, req, timeout_s) -> int | None:
         a = self.a
         self.seq += 1
         seq, attempt = self.seq, self.st["failures"].get(step.key, 0) + 1
@@ -255,7 +256,7 @@ class Dispatcher:
         # the repo, and its path is not recorded in state.json (which sits in the repo)
         log = self.driver.flow.sessions_dir() / fname if hidden else self.dir / "steps" / fname
         rec = {"key": step.key, "ticket": step.ticket, "role": step.role, "kind": step.kind, "backend": name,
-               "model": model, "attempt": attempt, "seq": seq, "child_pid": 0, "child_pgid": 0,
+               "model": req.model, "effort": req.effort, "attempt": attempt, "seq": seq, "child_pid": 0, "child_pgid": 0,
                "binary": binary, "started": time.time(), "log": "" if hidden else str(log)}
         self.st["step"] = rec
         self.st["status"], self.st["message"] = "running", f"{step.key} on {name} (attempt {attempt})"

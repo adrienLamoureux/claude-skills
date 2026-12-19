@@ -1,6 +1,6 @@
 # factory-kit tracker brief
 
-You follow one factory run and report what happens. You are given `<repo>`, `<slug>` and `<skill-dir>`. One tracker per run: two would share one cursor and split the events. Use a cheap model (haiku).
+You follow one factory run and report what happens. You are given `<repo>`, `<slug>` and `<skill-dir>`. One tracker per run: two would share one cursor and split the events. Use a cheap model (haiku) at low effort, set when the session starts: otherwise it inherits the parent's.
 
 ## Read-only
 

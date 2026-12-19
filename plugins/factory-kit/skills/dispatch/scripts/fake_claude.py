@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 ENV_KEYS = ("CLAUDE_CODE_RETRY_WATCHDOG", "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS",
-            "KIT_ROUTING")
+            "KIT_ROUTING", "CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL")
 
 
 def _alive(pid: int) -> bool:

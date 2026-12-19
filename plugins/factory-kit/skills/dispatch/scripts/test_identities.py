@@ -76,6 +76,9 @@ class LoadTests(unittest.TestCase):
                 "empty prompt": self.GOOD.split("```\n")[0] + "```\n\n",
                 "wrong role": self.GOOD.replace('"role": "x"', '"role": "y"'),
                 "bad system": self.GOOD.replace('"append"', '"other"'),
+                "unknown effort": self.GOOD.replace('"owns"', '"effort": {"claude": ["huge"]}, "owns"'),
+                "effort not by backend": self.GOOD.replace('"owns"', '"effort": "low", "owns"'),
+                "no effort level": self.GOOD.replace('"owns"', '"effort": {"claude": []}, "owns"'),
             }
             for name, text in cases.items():
                 with self.assertRaises(IdentityError, msg=name):
@@ -92,6 +95,20 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(got, ["haiku", "sonnet", "sonnet"])
         judge = identities.load_identity("judge")
         self.assertEqual(identities.model_for(judge, "claude", 3), "opus")
+
+    def test_effort(self) -> None:
+        want = {"builder": ["medium", "medium", "medium"], "judge": ["high"] * 3, "planner": ["high"] * 3,
+                "scenario-writer": ["medium"] * 3, "verifier": ["medium"] * 3}
+        for role, levels in want.items():
+            ident = identities.load_identity(role)
+            self.assertIn("claude", ident.effort, role)  # set in the file, not left to the default
+            self.assertEqual([identities.effort_for(ident, "claude", t) for t in (0, 1, 5)], levels, role)
+        ident.effort = {"claude": ["low", "high"]}
+        self.assertEqual([identities.effort_for(ident, "claude", t) for t in (0, 1, 5)], ["low", "high", "high"])
+        self.assertEqual(identities.effort_for(ident, "codex", 0), "medium")
+        self.assertEqual(identities.session_request(ident, "p", "claude", 1).effort, "high")
+        judge = identities.load_identity("judge")
+        self.assertEqual(identities.request(judge, ticket(), "judge", "claude", CWD).effort, "high")
 
     def test_other_backend_raises(self) -> None:
         with self.assertRaises(IdentityError):

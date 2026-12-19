@@ -206,6 +206,18 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual([r["role"] for r in self.runs()][:4], ["builder", "builder", "judge", "builder"])
         self.assertEqual(self.store()["slugify"]["state"], "done")
 
+    def test_workers_do_not_inherit_the_callers_effort(self):
+        self.plan([{}, {}, sharpen("Write slugify as the docstring says; start from the docstring.")]
+                  + full_calls())
+        with mock.patch.dict(os.environ, {"CLAUDE_EFFORT": "xhigh", "CLAUDE_CODE_EFFORT_LEVEL": "max"}):
+            self.finished(self.run_cli())
+        want = ["medium", "medium", "high", "medium"]  # haiku, sonnet, opus judge, sonnet
+        starts = self.calls("start")
+        self.assertEqual([flag(c["argv"], "--effort") for c in starts][:4], want)
+        self.assertEqual([r["effort"] for r in self.runs()][:4], want)
+        for c in starts:
+            self.assertEqual((c["env"]["CLAUDE_EFFORT"], c["env"]["CLAUDE_CODE_EFFORT_LEVEL"]), (None, None))
+
     def test_judged_ticket_failing_needs_user(self):
         one = json.loads(fixture.tickets_file().read_text())
         one["tickets"] = one["tickets"][:1]

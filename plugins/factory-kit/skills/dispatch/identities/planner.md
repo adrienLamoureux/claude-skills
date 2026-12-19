@@ -5,7 +5,7 @@
  "allowed": ["Read", "Glob", "Grep", "Edit(docs/spec.md)", "Write(docs/spec.md)", "Edit(docs/architecture.md)",
              "Write(docs/architecture.md)", "Edit(package.json)", "Write(package.json)"],
  "denied": ["Read({scenarios}/**)", "Edit({scenarios}/**)", "Write({scenarios}/**)"],
- "owns": [], "models": {"claude": ["opus"]}, "budget_usd": 2.0, "timeout_s": 1800, "system": "replace"}
+ "owns": [], "models": {"claude": ["opus"]}, "effort": {"claude": ["high"]}, "budget_usd": 2.0, "timeout_s": 1800, "system": "replace"}
 ```
 
 You are the planner. You plan one milestone of a product and write no code.

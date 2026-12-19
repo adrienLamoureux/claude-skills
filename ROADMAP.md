@@ -155,7 +155,7 @@ Research, ranked mechanisms and measurements: `prototypes/dev-kit-routing/RESULT
 - [ ] Probe plan → approve → implement with the hold on and Agent available, `--runs 3` per
       route; re-run both kits' eval suites and check whether `claude plugin eval` runs hooks.
 
-## Factory — factory-kit 0.4.0
+## Factory — factory-kit 0.4.1
 
 **Goal:** a plain dispatcher with its own loop: the ticket's state picks each step, scripts gate
 it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.md`, phases 1 and 3.
@@ -183,6 +183,8 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
 - [x] 0.4.0 (tested with a fake `launchctl` only): `track.py` (summary, wait) with a read-only
       `tracker-brief.md`; `launchd.py` (install, uninstall, status, swap at a step boundary);
       `launchd_wrap.py` (signals, exit code, agent removed when done); launchd diagram in the guide.
+- [x] 0.4.1: each identity sets an effort per model, always passed as `--effort` and recorded in
+      `runs.jsonl`; workers no longer inherit the effort of the session that started the run.
 - [ ] First real `launchd.py install` and tracker run.
 - [ ] Prove the scenario deny rules, and `--restricted`, in the first real `e2e_idea.py` run.
 - [ ] Codex backend.

@@ -72,7 +72,7 @@ Step keys: `<mid>:plan:1`, `<mid>:scenarios:1`, `<mid>:verify:<n>`, `<mid>:fix:<
 
 ## Identities
 
-A role is one short file in `<skill-dir>/identities/`, or in the `--identities` folder: `builder.md`, `judge.md`, `planner.md`, `scenario-writer.md` and `verifier.md`. Each has a `# <role>` line, a fenced `json identity` block (tools, permission rules, owned paths, model ladder per backend, budget, timeout, system mode) and then the role prompt. The prompt goes into the system prompt and replaces the default one (set `"system": "append"` to append instead). The `-p` text is only the ticket: working directory, id, title, body, owned paths, test, size limit, and on a retry the last gate output. Sessions run with `--safe-mode`, strict MCP config, no slash commands, `dontAsk` permissions and only the identity's tools and rules, so a builder can edit only its owned paths and run only its test command. The optional `denied` list adds deny rules; `{repo}` and `{scenarios}` in a rule become absolute paths.
+A role is one short file in `<skill-dir>/identities/`, or in the `--identities` folder: `builder.md`, `judge.md`, `planner.md`, `scenario-writer.md` and `verifier.md`. Each has a `# <role>` line, a fenced `json identity` block (tools, permission rules, owned paths, model ladder and effort per backend, budget, timeout, system mode) and then the role prompt. The prompt goes into the system prompt and replaces the default one (set `"system": "append"` to append instead). The `-p` text is only the ticket: working directory, id, title, body, owned paths, test, size limit, and on a retry the last gate output. Sessions run with `--safe-mode`, strict MCP config, no slash commands, `dontAsk` permissions and only the identity's tools and rules, so a builder can edit only its owned paths and run only its test command. `effort` gives one level per model of the ladder (`low` to `max`; `medium` when absent). It is always passed as `--effort`, and `CLAUDE_EFFORT` and `CLAUDE_CODE_EFFORT_LEVEL` are dropped from the session's environment, so a worker never inherits the effort of the session that started the run. The optional `denied` list adds deny rules; `{repo}` and `{scenarios}` in a rule become absolute paths.
 
 ## config.json
 
@@ -97,7 +97,7 @@ State dir: `<repo>/.factory/` (holds a `.gitignore` of `*`).
 - `tickets.json`: the store, written atomically. Each ticket also holds `state`, `round`, `tier`, `gate_failures`, `judged`, `last_failure`, `commit`, `parent`, `note`.
 - `state.json`: status (`running`, `sleeping`, `needs-user`, `done`, `stopped`), the current step (key, ticket, role, kind, backend, model, attempt), `last_beat`, `sleep_until`, usage, failures, completed keys, one message line. A `step` still set at startup means the last run did not finish cleanly: it is killed, quarantined and re-run.
 - `notify.log` (also on stderr): `<utc> factory <slug>: <kind> — <text>`, with kind one of `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `done`. The `done` text is `<d> tickets done, <x> dropped` (milestone mode: `<n> milestones verified, <d> tickets done, <x> dropped`); `needs-user` lists `id (note)` per blocked ticket, or `<mid> (verify failed <n> times)` per milestone.
-- `runs.jsonl`: one line per session (seq, key, ticket, role, backend, model, attempt, start, end, exit, killed, clean, cost_usd, quarantined, outcome).
+- `runs.jsonl`: one line per session (seq, key, ticket, role, backend, model, effort, attempt, start, end, exit, killed, clean, cost_usd, quarantined, outcome).
 - `gates.jsonl`: one line per gate (t, key, ticket, ok, size, changed, discarded (paths only), first 10 lines, commit).
 - `steps/`: raw stream and stderr per session, except scenario-writer sessions, whose logs go to `<scenarios dir>/sessions/`; `quarantine/`: files an unclean session or a failed gate left.
 
@@ -139,7 +139,7 @@ python3 -I <skill-dir>/scripts/track.py wait <repo> [--label L] [--interval 30] 
 
 `summary` prints the state now. `wait` blocks until something new happens and prints one line per event: tracking started, alerts from `notify.log`, verify results, milestone changes (with a digest when done), status changes, `stalled:` (no heartbeat for `--stall-s`), and launchd changes (`agent loaded`, `agent unloaded`, `plist removed`, `started the job again`). Exit 0 events printed; 3 `end: run done and no launchd agent left` (stop); 2 no `.factory` in the repo. It writes only `timeline.md` and `track.json` in the logs folder. `--label` defaults to the label from the state's slug.
 
-From a session that can start sub-sessions (the Claude desktop app), start one on `haiku` with `<skill-dir>/references/tracker-brief.md`, giving the repo, the slug and the skill dir. One tracker per run: two share one cursor and split the events. From anywhere else, tell the user to run `track.py summary`.
+From a session that can start sub-sessions (the Claude desktop app), start one on `haiku`, with its effort set to `low` (it inherits yours otherwise), with `<skill-dir>/references/tracker-brief.md`, giving the repo, the slug and the skill dir. One tracker per run: two share one cursor and split the events. From anywhere else, tell the user to run `track.py summary`.
 
 ## Fixture and manual end-to-end run
 

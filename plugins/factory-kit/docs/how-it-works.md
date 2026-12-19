@@ -56,6 +56,8 @@ hidden checks, build and judge.
 
 ## Pacing and safety
 
+- Each role has a fixed reasoning effort: high for Opus, medium for Sonnet and Haiku. A worker
+  never takes over the effort of the session that started the run.
 - It waits when plan usage passes 85% of the 5-hour window or 70% of the week, then resumes.
 - A kill at any moment is safe: on restart, a half-run step is killed, its files are
   quarantined, and the step runs again. Nothing half-done is counted.
@@ -113,7 +115,7 @@ lid open. A step in flight freezes and continues on wake.
 ### Following a run
 
 `track.py` lets a cheap session watch the run for you. It only reads, so it cannot change
-anything. Start a Haiku sub-session with `skills/dispatch/references/tracker-brief.md`; it runs
+anything. Start a Haiku sub-session at low effort with `skills/dispatch/references/tracker-brief.md`; it runs
 `track.py wait <repo>` in the background and answers each event in a line or two. Without a
 sub-session, `python3 -I <skill-dir>/scripts/track.py summary <repo>` prints the state once.
 
@@ -143,7 +145,7 @@ All in `<repo>/.factory/`:
 | `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `done` |
 | `milestones.json` | Each milestone's state and its tickets |
 | `tickets.json` | Each ticket's state, model tier, gate failures and commit |
-| `runs.jsonl` | One line per session: role, model, time, cost, outcome |
+| `runs.jsonl` | One line per session: role, model, effort, time, cost, outcome |
 | `gates.jsonl` | One line per gate: pass or fail, size, first lines of output |
 | `verify.jsonl` | One line per verify: checks passed and failed |
 | `steps/` | The raw stream of every session, except the scenario writer's |

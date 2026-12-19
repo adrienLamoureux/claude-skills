@@ -25,6 +25,13 @@ NOT_IMPLEMENTED = "backend codex: not implemented in phase 1"
 DEFAULT_LIMIT_WAIT_MS = 60000
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "medium"
+# The CLI reads these, and the Claude app sets one in each session's shell: a worker must not
+# inherit the effort of whatever session started the dispatcher.
+EFFORT_ENV = ("CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL")
+
+
 class BackendError(Exception):
     pass
 
@@ -39,6 +46,7 @@ class StepRequest:
     tools: list[str]  # built-in tools, e.g. ["Read", "Edit", "Bash"]
     allowed: list[str]  # permission rules, e.g. ["Edit(textkit/slug.py)"]
     denied: list[str] = field(default_factory=list)  # deny rules, e.g. ["Read(//abs/x/**)"]
+    effort: str = DEFAULT_EFFORT  # one of EFFORTS, always passed on
 
 
 class Backend(Protocol):
@@ -81,6 +89,7 @@ class ClaudeBackend:
         argv = [
             binary, "-p", req.prompt,
             "--model", req.model,
+            "--effort", req.effort,
             "--output-format", "stream-json",
             "--verbose",
             "--safe-mode",
@@ -101,7 +110,7 @@ class ClaudeBackend:
         return argv
 
     def env(self, base: Mapping[str, str], cfg: dict) -> dict[str, str]:
-        env = dict(base)
+        env = {k: v for k, v in base.items() if k not in EFFORT_ENV}
         env.update({
             "CLAUDE_CODE_RETRY_WATCHDOG": "1",
             "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS": str(cfg["limit_wait_ms"]),

@@ -2,7 +2,7 @@
 
 ```json identity
 {"role": "verifier", "tools": ["Read", "Glob", "Grep"], "allowed": ["Read", "Glob", "Grep"],
- "denied": ["Read({scenarios}/**)"], "owns": [], "models": {"claude": ["sonnet"]}, "budget_usd": 1.0, "timeout_s": 900, "system": "replace"}
+ "denied": ["Read({scenarios}/**)"], "owns": [], "models": {"claude": ["sonnet"]}, "effort": {"claude": ["medium"]}, "budget_usd": 1.0, "timeout_s": 900, "system": "replace"}
 ```
 
 You turn failed hidden scenarios into fix tickets. You can only read: do not change files.
