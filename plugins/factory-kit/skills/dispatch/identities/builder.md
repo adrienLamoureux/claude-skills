@@ -6,7 +6,7 @@
  "denied": ["Read({scenarios}/**)", "Edit({scenarios}/**)", "Write({scenarios}/**)", "Bash(npm install:*)", "Bash(npm i:*)",
             "Bash(npm ci:*)", "Bash(npm add:*)", "Bash(cdk deploy:*)", "Bash(cdk bootstrap:*)", "Bash(cdk destroy:*)",
             "Bash(npx cdk deploy:*)", "Bash(npx cdk bootstrap:*)", "Bash(npx cdk destroy:*)", "Bash(curl:*)", "Bash(wget:*)"],
- "owns": ["{ticket}"], "models": {"claude": ["haiku", "sonnet"]},
+ "owns": ["{ticket}"], "models": {"claude": ["haiku", "sonnet"]}, "effort": {"claude": ["medium", "medium"]},
  "budget_usd": 1.0, "timeout_s": 1800, "system": "replace"}
 ```
 

@@ -2,7 +2,8 @@
 """Install, remove and inspect the per-product launchd agent that runs the factory dispatcher.
 
 install copies the skill outside protected folders, writes the plist, loads it, and swaps a
-running agent only at a step boundary. Every launchctl call goes through launchd_common.
+running agent only at a step boundary. resume cancels a pause or restarts a paused run. Every
+launchctl call goes through launchd_common.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import launchd_files as lf  # noqa: E402
+from pause import clear_pause, pause_requested  # noqa: E402
 from launchd_common import (SLUG_RE, agent_info, copy_dir, factory_home, label_for, logs_dir,  # noqa: E402
                             plist_path, read_state, run_launchctl, service, domain, utc_iso)
 
@@ -62,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
     swap(u)
     s = sub.add_parser("status")
     s.add_argument("--slug", required=True)
+    r = sub.add_parser("resume")
+    r.add_argument("repo")
+    r.add_argument("--slug", required=True)
+    r.add_argument("--wait-s", type=float, default=20)
+    r.add_argument("--poll-s", type=float, default=0.5)
     return p
 
 
@@ -205,6 +212,8 @@ def cmd_install(a: argparse.Namespace, run_flags: list[str]) -> int:
     print(f"copy: {copy}")
     print(f"logs: {logs}")
     print(f"track: python3 -I {HERE / 'track.py'} wait {repo}")
+    if pause_requested(repo / ".factory"):
+        print(f"paused: this run stays paused until launchd.py resume {repo} --slug {a.slug}")
     return 0
 
 
@@ -232,6 +241,68 @@ def cmd_status(a: argparse.Namespace) -> int:
     return 0
 
 
+def pid_alive(pid: object) -> bool:
+    """True when a process with this pid exists (signal 0 sends nothing)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: the process exists
+        return True
+    return True
+
+
+def cmd_resume(a: argparse.Namespace) -> int:
+    """Cancel a pause, or clear it and start a stopped run again (kickstart)."""
+    repo = Path(a.repo).resolve()
+    if not (repo / ".factory").is_dir():
+        raise Usage(f"no .factory in {repo}")
+    label = label_for(a.slug)
+    plist_repo, _ = plist_info(label)
+    if plist_repo is not None and plist_repo.resolve() != repo:
+        raise Usage(f"{label} is installed for {plist_repo}, not {repo}")
+    if read_state(repo).get("status") == "done":
+        print("nothing to resume: the run is done")
+        return 0
+    clear_pause(repo / ".factory")
+    time.sleep(a.poll_s)  # a dispatcher that is stopping can save its status first
+    state, info = read_state(repo), agent_info(label)
+    cancelled = "pause cancelled: the run goes on"
+    if not info["loaded"]:
+        print(cancelled if state.get("status") in ("running", "sleeping") and pid_alive(state.get("pid")) else
+              f"pause cleared; no launchd agent {label} is loaded: start the run again the way you started it")
+        return 0
+    deadline = time.monotonic() + a.wait_s
+    while info["pid"] is not None:  # kickstart does nothing to a live job
+        if state.get("status") in ("running", "sleeping"):
+            print(cancelled)
+            return 0
+        if time.monotonic() >= deadline:
+            raise Failed(f"{label} (pid {info['pid']}) did not exit within {a.wait_s:g} s")
+        time.sleep(a.poll_s)
+        state, info = read_state(repo), agent_info(label)
+    beat = state.get("last_beat")
+    proc = run_launchctl("kickstart", service(label))
+    if proc is None or proc.returncode != 0:
+        detail = "launchctl not runnable" if proc is None else (proc.stderr.strip() or f"exit {proc.returncode}")
+        raise Failed(f"launchctl kickstart failed: {detail}")
+    deadline = time.monotonic() + a.wait_s
+    while time.monotonic() < deadline:
+        time.sleep(a.poll_s)
+        state = read_state(repo)
+        if state.get("last_beat") != beat:
+            print(f"resumed {label}: {state.get('status')}")
+            return 0
+    info = agent_info(label)
+    if info["pid"] is not None:
+        print(f"started {label}; it has not reported yet")
+        return 0
+    raise Failed(f"{label} started but did not get going (last exit code {info['last_exit']}); "
+                 f"see {logs_dir(repo) / 'dispatcher.err.log'}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     run_flags: list[str] = []
@@ -246,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
             raise Usage(f"{a.cmd} takes no arguments after '--'")
         if a.cmd == "install":
             return cmd_install(a, run_flags)
-        return {"uninstall": cmd_uninstall, "status": cmd_status}[a.cmd](a)
+        return {"uninstall": cmd_uninstall, "status": cmd_status, "resume": cmd_resume}[a.cmd](a)
     except Usage as exc:
         print(f"launchd: {exc}", file=sys.stderr)
         return 2

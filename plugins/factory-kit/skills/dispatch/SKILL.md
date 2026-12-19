@@ -1,7 +1,7 @@
 ---
 name: dispatch
-description: Start, read or reset the factory-kit dispatcher that builds a ticket list, or a charter's milestones, one fresh headless session at a time, gates each with a script, checks each milestone with hidden scenarios, waits when plan usage is high, and survives kills and restarts; hands a run to launchd (launchd.py) and follows it with a read-only tracker (track.py). Use when a ticket list or an approved charter must run unattended or stopped halfway.
-argument-hint: run|status|reset <repo> [--slug <slug>] [--tickets FILE]
+description: Start, read, pause, resume or reset the factory-kit dispatcher that builds a ticket list, or a charter's milestones, one fresh headless session at a time, gates each with a script, checks each milestone with hidden scenarios, waits when plan usage is high, and survives kills and restarts; hands a run to launchd (launchd.py) and follows it with a tracker (track.py report shows usage, tokens and cost) and a panel with a Pause button. A pause lets the current step finish, then stops the run until it is resumed. Use when a ticket list or an approved charter must run unattended, be paused, or stopped halfway.
+argument-hint: run|status|reset|pause|resume <repo> [--slug <slug>] [--tickets FILE]
 effort: low
 ---
 
@@ -32,13 +32,17 @@ python3 -I <skill-dir>/scripts/dispatcher.py run <repo> --slug <slug> [--tickets
     [--scenarios-dir DIR] [--max-tickets 8] [--max-fix-tickets 3] [--max-verify-rounds 3]
 python3 -I <skill-dir>/scripts/dispatcher.py status <repo> [--state-dir DIR]   # prints state.json; exit 2 if there is no state
 python3 -I <skill-dir>/scripts/dispatcher.py reset <repo> [--state-dir DIR]    # clears failures, reopens needs-user tickets, status -> "stopped"
+python3 -I <skill-dir>/scripts/dispatcher.py pause <repo> [--state-dir DIR]    # asks the run to stop after the current step; takes no lock
+python3 -I <skill-dir>/scripts/dispatcher.py resume <repo> [--state-dir DIR]   # clears the request only: "pause cleared" or "no pause was asked"
 ```
+
+`pause` exits 0 and prints one line: `pause asked: <key> finishes first, then the run stops`, `pause asked: the run stops before its next session or verify`, `pause asked: the run is waiting and stops within seconds`, `nothing to pause: the run is done` (no file written), or `pause asked: no step is running; the run will not start until resume`. It exits 2 with `factory: no run at <dir>`, or with `factory: this run's dispatcher is older than 0.5.0 and cannot pause; reinstall its agent first`. See Pausing a run below.
 
 `--tickets` seeds `<state-dir>/tickets.json` only when that file is absent. A ticket has `id`, `title`, `body`, `owns` (non-empty list of path globs), `test` (command run from the repo root) and optional `max_lines` (default 200). The repo must be a git toplevel with a clean tree. Each step's timeout is `--step-timeout-s`, else the identity's `timeout_s`; its budget is `--max-budget-usd`, else the identity's `budget_usd`.
 
 Run it in the background (it can sleep for hours) and read `status` to report.
 
-Exit codes: 0 done, needs the user, or stopped by SIGTERM/SIGINT; 1 unexpected error; 2 usage or config error (`factory: <message>` on stderr: no store and no `--tickets`, `<repo>` not a git toplevel, `<repo>` is the repo that holds this plugin, or a dirty tree outside a gate; also `status` with no state: `factory: no state at <path>`); 75 another dispatcher holds the lock.
+Exit codes: 0 done, paused, needs the user, or stopped by SIGTERM/SIGINT; 1 unexpected error; 2 usage or config error (`factory: <message>` on stderr: no store and no `--tickets`, `<repo>` not a git toplevel, `<repo>` is the repo that holds this plugin, or a dirty tree outside a gate; also `status` with no state: `factory: no state at <path>`); 75 another dispatcher holds the lock.
 
 ## Milestone mode (0.3.0)
 
@@ -72,7 +76,7 @@ Step keys: `<mid>:plan:1`, `<mid>:scenarios:1`, `<mid>:verify:<n>`, `<mid>:fix:<
 
 ## Identities
 
-A role is one short file in `<skill-dir>/identities/`, or in the `--identities` folder: `builder.md`, `judge.md`, `planner.md`, `scenario-writer.md` and `verifier.md`. Each has a `# <role>` line, a fenced `json identity` block (tools, permission rules, owned paths, model ladder per backend, budget, timeout, system mode) and then the role prompt. The prompt goes into the system prompt and replaces the default one (set `"system": "append"` to append instead). The `-p` text is only the ticket: working directory, id, title, body, owned paths, test, size limit, and on a retry the last gate output. Sessions run with `--safe-mode`, strict MCP config, no slash commands, `dontAsk` permissions and only the identity's tools and rules, so a builder can edit only its owned paths and run only its test command. The optional `denied` list adds deny rules; `{repo}` and `{scenarios}` in a rule become absolute paths.
+A role is one short file in `<skill-dir>/identities/`, or in the `--identities` folder: `builder.md`, `judge.md`, `planner.md`, `scenario-writer.md` and `verifier.md`. Each has a `# <role>` line, a fenced `json identity` block (tools, permission rules, owned paths, model ladder and effort per backend, budget, timeout, system mode) and then the role prompt. The prompt goes into the system prompt and replaces the default one (set `"system": "append"` to append instead). The `-p` text is only the ticket: working directory, id, title, body, owned paths, test, size limit, and on a retry the last gate output. Sessions run with `--safe-mode`, strict MCP config, no slash commands, `dontAsk` permissions and only the identity's tools and rules, so a builder can edit only its owned paths and run only its test command. `effort` gives one level per model of the ladder (`low` to `max`; `medium` when absent). It is always passed as `--effort`, and `CLAUDE_EFFORT` and `CLAUDE_CODE_EFFORT_LEVEL` are dropped from the session's environment, so a worker never inherits the effort of the session that started the run. The optional `denied` list adds deny rules; `{repo}` and `{scenarios}` in a rule become absolute paths.
 
 ## config.json
 
@@ -95,9 +99,10 @@ State dir: `<repo>/.factory/` (holds a `.gitignore` of `*`).
 - `ignored-protected.json`: snapshot of git-ignored agent-config files present at start; reused while a ticket is in flight so a restart cannot keep files a build wrote.
 - `verify.jsonl`: one line per verify (t, key, milestone, ok, passed, failed ids).
 - `tickets.json`: the store, written atomically. Each ticket also holds `state`, `round`, `tier`, `gate_failures`, `judged`, `last_failure`, `commit`, `parent`, `note`.
-- `state.json`: status (`running`, `sleeping`, `needs-user`, `done`, `stopped`), the current step (key, ticket, role, kind, backend, model, attempt), `last_beat`, `sleep_until`, usage, failures, completed keys, one message line. A `step` still set at startup means the last run did not finish cleanly: it is killed, quarantined and re-run.
-- `notify.log` (also on stderr): `<utc> factory <slug>: <kind> — <text>`, with kind one of `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `done`. The `done` text is `<d> tickets done, <x> dropped` (milestone mode: `<n> milestones verified, <d> tickets done, <x> dropped`); `needs-user` lists `id (note)` per blocked ticket, or `<mid> (verify failed <n> times)` per milestone.
-- `runs.jsonl`: one line per session (seq, key, ticket, role, backend, model, attempt, start, end, exit, killed, clean, cost_usd, quarantined, outcome).
+- `pause`: present while a pause is asked, with `{"t": <epoch>}`. Only `resume` and a run that ends `done` remove it; `reset`, SIGTERM and a crash keep it.
+- `state.json`: status (`running`, `sleeping`, `paused`, `needs-user`, `done`, `stopped`), the current step (key, ticket, role, kind, backend, model, attempt), `last_beat`, `sleep_until`, usage, failures, completed keys, one message line. Since 0.5.0 it also holds `pausable` (true), `limits` (the limits in force, after CLI overrides) and `script` (the gate or verify in flight, else null). `last_beat` is written at start with the message `started`. A paused run has `step` null and the message `paused: <text>`. A `step` still set at startup means the last run did not finish cleanly: it is killed, quarantined and re-run.
+- `notify.log` (also on stderr): `<utc> factory <slug>: <kind> — <text>`, with kind one of `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `paused`, `done`. The `paused` text is `paused — to go on: <the launchd.py resume command>`. The `done` text is `<d> tickets done, <x> dropped` (milestone mode: `<n> milestones verified, <d> tickets done, <x> dropped`); `needs-user` lists `id (note)` per blocked ticket, or `<mid> (verify failed <n> times)` per milestone.
+- `runs.jsonl`: one line per session (seq, key, ticket, role, backend, model, effort, attempt, start, end, exit, killed, clean, cost_usd, tokens, quarantined, outcome). `tokens` is `{input, cache_write, cache_read, output}`, or null when the session gave no figure; a line written before 0.5.0 has no `tokens` key.
 - `gates.jsonl`: one line per gate (t, key, ticket, ok, size, changed, discarded (paths only), first 10 lines, commit).
 - `steps/`: raw stream and stderr per session, except scenario-writer sessions, whose logs go to `<scenarios dir>/sessions/`; `quarantine/`: files an unclean session or a failed gate left.
 
@@ -128,18 +133,50 @@ Exit 0 ok; 1 launchctl failed, the agent did not load or unload, or the swap tim
 
 `--dry-run` prints the plist and writes nothing. Output ends with `installed <label>`, `plist:`, `copy:`, `logs:` and a `track:` line with the wait command. `uninstall` waits the same way, removes the agent and the plist and keeps the copy.
 
-To resume after `needs-user` or `stopped`: fix the cause, run `dispatcher.py reset`, then `launchctl kickstart gui/$(id -u)/com.factory-kit.<slug>`.
+To resume after `needs-user` or `stopped`: fix the cause, run `dispatcher.py reset`, then `launchctl kickstart gui/$(id -u)/com.factory-kit.<slug>`. A `paused` run needs only `launchd.py resume` (below).
+
+### Pausing a run (0.5.0)
+
+`dispatcher.py pause <repo>` writes `<repo>/.factory/pause`. The dispatcher looks for it between steps, so the current session and its gate or verify finish first. Then it moves any stray files to `.factory/quarantine/pause-<n>`, puts a ticket left in `build` back to `todo`, sets the status `paused` and exits 0. A run that is waiting for a usage window stops within seconds. A paused run starts nothing, also at the next login, until it is resumed.
+
+```
+python3 -I <skill-dir>/scripts/launchd.py resume <repo> --slug <slug> [--wait-s 20] [--poll-s 0.5]
+```
+
+This is the one command to resume, and also to cancel a pause that has not landed yet. `<repo>` is needed because the slug alone does not name the repo. It prints one line and exits 0:
+
+- `nothing to resume: the run is done`
+- `pause cancelled: the run goes on` (the step was still running; no restart)
+- `pause cleared; no launchd agent <label> is loaded: start the run again the way you started it`
+- `resumed <label>: <status>`
+- `started <label>; it has not reported yet`
+
+Exit 2: no `.factory` in the repo, or the installed plist names another repo. Exit 1: the kickstart failed, the old process did not exit in time, or it started but did not get going (the message names the last exit code and `dispatcher.err.log`). `install` on a paused run ends with a `paused:` line that names this command.
+
+An agent installed before 0.5.0 cannot pause: `pause` refuses with exit 2. Reinstall it first; the swap happens at a step boundary.
 
 ### Following a run
 
 ```
 python3 -I <skill-dir>/scripts/track.py summary <repo> [--label L]
 python3 -I <skill-dir>/scripts/track.py wait <repo> [--label L] [--interval 30] [--stall-s 900]
+python3 -I <skill-dir>/scripts/track.py report <repo> [--json] [--last N]
 ```
 
-`summary` prints the state now. `wait` blocks until something new happens and prints one line per event: tracking started, alerts from `notify.log`, verify results, milestone changes (with a digest when done), status changes, `stalled:` (no heartbeat for `--stall-s`), and launchd changes (`agent loaded`, `agent unloaded`, `plist removed`, `started the job again`). Exit 0 events printed; 3 `end: run done and no launchd agent left` (stop); 2 no `.factory` in the repo. It writes only `timeline.md` and `track.json` in the logs folder. `--label` defaults to the label from the state's slug.
+`summary` prints the state now. `wait` blocks until something new happens and prints one line per event: tracking started, alerts from `notify.log`, verify results, milestone changes (with a digest when done), status changes, `stalled:` (no heartbeat for `--stall-s`), and launchd changes (`agent loaded`, `agent unloaded`, `plist removed`, `started the job again`). Exit 0 events printed; 3 `end: run done and no launchd agent left` (stop); 2 no `.factory` in the repo. `paused` is a status change like any other: no stall, no exit 3. `wait` writes only `timeline.md` and `track.json` in the logs folder. `--label` defaults to the label from the state's slug.
 
-From a session that can start sub-sessions (the Claude desktop app), start one on `haiku` with `<skill-dir>/references/tracker-brief.md`, giving the repo, the slug and the skill dir. One tracker per run: two share one cursor and split the events. From anywhere else, tell the user to run `track.py summary`.
+`report` prints usage and progress: status, step, pause, milestones, tickets, plan windows against their limits, tokens and cost in total, by role and by model, and the last N operations (default 10, 0 to 50). Sessions with no figure show as `unknown` and are not counted as zero. `--json` prints the same as one JSON object (the panel reads it). It writes nothing and never calls `launchctl`; exit 2 with `track: no .factory in <repo>`. It leaves out scenario ids and gate output.
+
+From a session that can start sub-sessions (the Claude desktop app), start one on `haiku`, with its effort set to `low` (it inherits yours otherwise), with `<skill-dir>/references/tracker-brief.md`, giving the repo, the slug and the skill dir. One tracker per run: two share one cursor and split the events. The tracker may also pause and resume, but only when the user asks in their own words. From anywhere else, tell the user to run `track.py summary` or `track.py report`.
+
+### Panel (0.5.0)
+
+A panel beside the chat shows usage, progress and the last operations, with buttons Pause after this step and Resume. It refreshes every 5 seconds.
+
+- It needs factory-kit installed at user scope (`claude plugin install factory-kit@adrien-skills --scope user`), because the tracker sub-session opens in another folder.
+- It opens by itself when a session runs `track.py wait <repo>`. `/factory-panel <repo>` opens it again, also after you close it by hand; a closed panel is not reopened by the next `wait`.
+- A terminal needs 144 columns to open it unasked.
+- It has been tried only in simulated windows, so check it once in the real desktop app. The typed commands above do the same job without it.
 
 ## Fixture and manual end-to-end run
 

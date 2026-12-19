@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import dispatcher  # noqa: E402
 import driver  # noqa: E402
 import fixture  # noqa: E402
 import gates  # noqa: E402
@@ -205,6 +207,18 @@ class DispatcherTest(unittest.TestCase):
         self.assertIn("start from the docstring", self.prompt(3))
         self.assertEqual([r["role"] for r in self.runs()][:4], ["builder", "builder", "judge", "builder"])
         self.assertEqual(self.store()["slugify"]["state"], "done")
+
+    def test_workers_do_not_inherit_the_callers_effort(self):
+        self.plan([{}, {}, sharpen("Write slugify as the docstring says; start from the docstring.")]
+                  + full_calls())
+        with mock.patch.dict(os.environ, {"CLAUDE_EFFORT": "xhigh", "CLAUDE_CODE_EFFORT_LEVEL": "max"}):
+            self.finished(self.run_cli())
+        want = ["medium", "medium", "high", "medium"]  # haiku, sonnet, opus judge, sonnet
+        starts = self.calls("start")
+        self.assertEqual([flag(c["argv"], "--effort") for c in starts][:4], want)
+        self.assertEqual([r["effort"] for r in self.runs()][:4], want)
+        for c in starts:
+            self.assertEqual((c["env"]["CLAUDE_EFFORT"], c["env"]["CLAUDE_CODE_EFFORT_LEVEL"]), (None, None))
 
     def test_judged_ticket_failing_needs_user(self):
         one = json.loads(fixture.tickets_file().read_text())
@@ -404,6 +418,193 @@ class DispatcherTest(unittest.TestCase):
         shown = gates.git(self.repo, "show", "--name-only", "--format=", "HEAD").split()
         self.assertEqual(shown, ["textkit/slug.py"])
         self.assertFalse((self.repo / "report.txt").exists())
+
+    # ---- pause: the run stops between steps, never inside one
+    def clean_tree(self) -> bool:
+        return gates.git(self.repo, "status", "--porcelain").strip() == ""
+
+    def paused_notes(self) -> int:
+        return sum(" paused \u2014 " in line for line in self.notify().splitlines())
+
+    def test_pause_finishes_the_session_and_its_gate(self):
+        self.plan([dict(good("slugify"), sleep_s=4), good("durations"), good("cells")])
+        p = self.start()
+        self.wait_for(lambda: self.calls("start") and self.st()["step"])
+        asked = self.run_cli("pause")
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        self.assertEqual(asked.stdout.strip(), "pause asked: slugify:build:1 finishes first, then the run stops")
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertEqual((self.st()["status"], self.st()["step"]), ("paused", None))
+        self.assertTrue(self.st()["message"].startswith("paused: to go on: "))
+        self.assertIn("dispatcher.py resume ", self.st()["message"])
+        self.assertIn(f"--state-dir {self.state}", self.st()["message"])
+        self.assertEqual(self.commits(), ["slugify"])
+        self.assertTrue(self.clean_tree())
+        self.assertTrue((self.state / "pause").exists())
+        self.assertEqual(self.paused_notes(), 1)
+        again = self.run_cli()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(self.calls("start")), 1)
+        self.assertEqual((self.st()["status"], self.paused_notes()), ("paused", 1))
+        self.assertEqual(self.run_cli("resume").stdout.strip(), "pause cleared")
+        self.assertEqual(self.run_cli("resume").stdout.strip(), "no pause was asked")
+        self.finished(self.run_cli())
+        self.assertEqual(len(self.commits()), 3)
+        self.assertTrue(self.clean_tree())
+
+    def test_pause_after_a_failed_gate_leaves_a_clean_tree(self):
+        wrong = {"write": {"textkit/slug.py": "def slugify(text):\n    return text\n"}, "sleep_s": 4}
+        self.plan([wrong] + full_calls())
+        p = self.start()
+        self.wait_for(lambda: self.calls("start") and self.st()["step"])
+        self.assertEqual(self.run_cli("pause").returncode, 0)
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertEqual(self.st()["status"], "paused")
+        self.assertEqual([g["ok"] for g in self.gate_log()], [False])
+        self.assertEqual(self.commits(), [])
+        self.assertTrue(self.clean_tree())
+        self.assertEqual(self.store()["slugify"]["state"], "todo")
+        self.run_cli("resume")
+        self.finished(self.run_cli())
+        self.assertEqual(sorted(self.commits()), sorted(OWN))
+
+    def test_pause_while_sleeping_stops_within_seconds(self):
+        calls = full_calls()
+        calls[0]["events"] = [limit_event("allowed", 0.9, int(time.time()) + 60)]
+        self.plan(calls)
+        p = self.start()
+        self.wait_for(lambda: (self.state / "state.json").exists() and self.st()["status"] == "sleeping")
+        self.assertEqual(self.store()["durations"]["state"], "build")
+        (self.repo / "stray.txt").write_text("left behind\n")
+        asked = self.run_cli("pause")
+        self.assertEqual(asked.stdout.strip(), "pause asked: the run is waiting and stops within seconds")
+        self.assertEqual(p.wait(timeout=5), 0)
+        self.assertEqual(self.st()["status"], "paused")
+        self.assertEqual(self.store()["durations"]["state"], "todo")
+        self.assertTrue(self.clean_tree())
+        moved = list((self.state / "quarantine").glob("pause-*/stray.txt"))
+        self.assertEqual([m.read_text() for m in moved], ["left behind\n"])
+        self.assertIn("1 stray file(s) moved to", self.st()["message"])
+        self.assertEqual(len(self.calls("start")), 1)
+
+    def test_sigterm_with_a_pause_asked_is_stopped_then_stays_paused(self):
+        self.plan([{"sleep_s": 30}] + full_calls())
+        p = self.start()
+        self.wait_for(lambda: self.calls("start") and self.st()["step"] and self.st()["step"]["child_pid"])
+        self.assertEqual(self.run_cli("pause").returncode, 0)
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertEqual(self.st()["status"], "stopped")
+        self.assertTrue((self.state / "pause").exists())
+        self.assertEqual([r["outcome"] for r in self.runs()], ["interrupted"])
+        again = self.run_cli()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual((self.st()["status"], self.paused_notes()), ("paused", 1))
+        self.assertEqual(self.st()["step"], None)
+        self.assertEqual(self.store()["slugify"]["state"], "todo")  # parked, not left in build
+        self.assertTrue(self.clean_tree())
+        self.assertEqual(len(self.calls("start")), 1)
+        self.assertTrue((self.state / "pause").exists())
+
+    def test_resume_hint_names_the_command_that_reads_that_state_dir(self):
+        repo = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: shutil.rmtree(repo, ignore_errors=True))
+        default = dispatcher.resume_hint(repo, "s", repo / ".factory")
+        self.assertIn("launchd.py resume", default)
+        other = dispatcher.resume_hint(repo, "s", repo / "elsewhere")
+        self.assertIn(f"dispatcher.py resume {repo} --state-dir {repo / 'elsewhere'}", other)
+        self.assertNotIn("launchd.py", other)
+
+    def test_a_pause_cancelled_while_parking_goes_on(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        (d / "pause").write_text('{"t": 1}')
+        calls = []
+        me = mock.Mock(dir=d, seq=1, repo=d, slug="s")
+        me.driver.park.side_effect = lambda dest: (d / "pause").unlink() or calls.append(dest) or []
+        self.assertIsNone(dispatcher.Dispatcher.pause(me))
+        self.assertEqual(len(calls), 1)
+        me.finish.assert_not_called()
+        (d / "pause").write_text('{"t": 1}')  # still asked after parking: the run finishes paused
+        me.driver.park.side_effect = None
+        me.driver.park.return_value = []
+        dispatcher.Dispatcher.pause(me)
+        self.assertEqual(me.finish.call_args.args[:2], ("paused", "paused"))
+
+    def test_crash_then_pause_cleans_up_first(self):
+        slug = self.repo / "textkit" / "slug.py"
+        self.plan([{"partial": {"textkit/slug.py": "half\n"}, "sleep_s": 30}] + full_calls())
+        p = self.start()
+        self.wait_for(lambda: self.calls("start") and slug.exists() and (self.state / "state.json").exists()
+                      and self.st()["step"] and self.st()["step"]["child_pid"])
+        orphan = self.calls("start")[0]["pid"]
+        self.assertEqual(self.run_cli("pause").returncode, 0)
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        again = self.run_cli()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.wait_for(lambda: subprocess.run(["ps", "-p", str(orphan)], capture_output=True).returncode != 0)
+        self.assertEqual([r["outcome"] for r in self.runs()], ["interrupted"])
+        self.assertEqual((self.st()["status"], self.st()["step"]), ("paused", None))
+        self.assertTrue(self.clean_tree())
+        self.assertEqual(self.store()["slugify"]["state"], "todo")
+        self.assertEqual(len(self.calls("start")), 1)
+
+    def test_pause_refuses_an_old_dispatcher_and_a_missing_run(self):
+        missing = self.run_cli("pause")
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stderr.strip(), f"factory: no run at {self.state}")
+        self.assertFalse(self.state.exists())
+        self.state.mkdir()
+        for status in ("running", "sleeping"):
+            (self.state / "state.json").write_text(json.dumps({"status": status, "step": None}))
+            old = self.run_cli("pause")
+            self.assertEqual(old.returncode, 2, status)
+            self.assertIn("older than 0.5.0 and cannot pause; reinstall its agent first", old.stderr)
+            self.assertFalse((self.state / "pause").exists())
+        (self.state / "state.json").write_text(json.dumps({"status": "done", "step": None, "pausable": True}))
+        done = self.run_cli("pause")
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "nothing to pause: the run is done"))
+        self.assertFalse((self.state / "pause").exists())
+        (self.state / "state.json").write_text(json.dumps({"status": "running", "step": None, "pausable": True}))
+        self.assertEqual(self.run_cli("pause").stdout.strip(),
+                         "pause asked: the run stops before its next session or verify")
+        self.assertTrue((self.state / "pause").exists())
+
+    def test_reset_keeps_a_pause_and_done_clears_it(self):
+        self.plan(full_calls())
+        self.finished(self.run_cli("run", "--max-steps", "1"), "stopped")
+        self.assertEqual(self.run_cli("pause").stdout.strip(),
+                         "pause asked: no step is running; the run will not start until resume")
+        self.assertEqual(self.run_cli("reset").returncode, 0)
+        self.assertTrue((self.state / "pause").exists())
+        self.assertEqual(self.st()["status"], "stopped")
+        self.assertEqual(self.run_cli().returncode, 0)
+        self.assertEqual(self.st()["status"], "paused")
+        self.assertEqual(len(self.calls("start")), 1)
+        self.run_cli("resume")
+        self.plan([good("slugify"), good("durations"), dict(good("cells"), sleep_s=4)])  # the first call was used
+        p = self.start()
+        self.wait_for(lambda: len(self.calls("start")) == 3 and self.st()["step"])
+        self.assertEqual(self.run_cli("pause").returncode, 0)
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertEqual(self.st()["status"], "done")
+        self.assertFalse((self.state / "pause").exists())
+
+    def test_tokens_and_limits_are_recorded(self):
+        usage = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 3,
+                 "cache_read_input_tokens": 11}
+        calls = full_calls()
+        calls[0]["result"] = {"usage": usage}
+        self.plan(calls)
+        self.finished(self.run_cli("run", "--five-hour-max", "0.5"))
+        tokens = [r["tokens"] for r in self.runs()]
+        self.assertEqual(tokens, [{"input": 5, "cache_write": 3, "cache_read": 11, "output": 7}, None, None])
+        self.assertTrue(all("tokens" in r for r in self.runs()))
+        st = self.st()
+        self.assertEqual(st["limits"], {"claude": {"five_hour": 0.5, "seven_day": 0.7}})
+        self.assertIs(st["pausable"], True)
+        self.assertIsNone(st["script"])
 
 
 if __name__ == "__main__":

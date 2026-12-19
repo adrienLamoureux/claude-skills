@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -313,6 +314,153 @@ class TestUninstallStatus(LaunchdCase):
         self.assertEqual((info["label"], info["repo"], info["copy"]),
                          (LABEL, str(self.repo), str(self.copy)))
         self.assertEqual(info["plist_path"], str(self.plist))
+
+
+class TestResume(LaunchdCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.pause = self.repo / ".factory" / "pause"
+
+    def put_state(self, status: str, beat: float = 1.0, pid: int | None = None) -> None:
+        self.write_state(status, None)
+        data = json.loads((self.repo / ".factory" / "state.json").read_text())
+        extra = {} if pid is None else {"pid": pid}
+        (self.repo / ".factory" / "state.json").write_text(json.dumps({**data, "last_beat": beat, **extra}))
+
+    def setup_run(self, status: str, *, pid: int | None, asked: bool = True) -> None:
+        self.assertEqual(self.install().returncode, 0)
+        fake.set_agent(self.state, LABEL, pid=pid)
+        self.put_state(status)
+        if asked:
+            self.pause.write_text('{"t": 1}')
+
+    def later(self, ready, act) -> None:
+        def work() -> None:
+            end = time.monotonic() + 15
+            while not ready() and time.monotonic() < end:
+                time.sleep(0.02)
+            act()
+        threading.Thread(target=work, daemon=True).start()
+
+    def kicked(self) -> bool:
+        return "kickstart" in self.subcommands()
+
+    def resume(self, *extra: str, repo: Path | None = None) -> subprocess.CompletedProcess:
+        return self.run_cli("resume", str(repo or self.repo), "--slug", SLUG, "--poll-s", "0.05",
+                            "--wait-s", "2", *extra)
+
+    def test_paused_run_is_kickstarted_once(self):
+        self.setup_run("paused", pid=None)
+        self.later(self.kicked, lambda: self.put_state("running", beat=2.0))
+        r = self.resume()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"resumed {LABEL}: running"), r.stderr)
+        self.assertFalse(self.pause.exists())
+        self.assertEqual(self.subcommands().count("kickstart"), 1)
+
+    def test_waits_for_the_wrapper_to_exit_before_kickstart(self):
+        self.setup_run("paused", pid=4242)
+        t0 = time.monotonic()
+        self.later(lambda: time.monotonic() - t0 > 0.3, lambda: fake.set_agent(self.state, LABEL, pid=None))
+        self.later(self.kicked, lambda: self.put_state("running", beat=2.0))
+        r = self.resume("--wait-s", "10")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"resumed {LABEL}: running"), r.stderr)
+        self.assertEqual(self.subcommands().count("kickstart"), 1)
+
+    def test_pid_that_never_exits_fails(self):
+        self.setup_run("paused", pid=4242)
+        r = self.resume("--wait-s", "0.3")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("did not exit", r.stderr)
+        self.assertFalse(self.kicked())
+
+    def test_running_step_only_cancels_the_pause(self):
+        self.setup_run("running", pid=4242)
+        for status in ("running", "sleeping"):
+            with self.subTest(status):
+                self.put_state(status)
+                self.pause.write_text('{"t": 1}')
+                r = self.resume()
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, "pause cancelled: the run goes on"))
+                self.assertFalse(self.pause.exists())
+                self.assertFalse(self.kicked())
+
+    def test_no_agent(self):
+        self.put_state("paused")
+        self.pause.write_text('{"t": 1}')
+        r = self.resume()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), f"pause cleared; no launchd agent {LABEL} is loaded: "
+                                           "start the run again the way you started it")
+        self.assertFalse(self.pause.exists())
+        self.put_state("running", pid=os.getpid())  # a live hand-started run
+        self.assertEqual(self.resume().stdout.strip(), "pause cancelled: the run goes on")
+
+    def test_no_agent_and_a_dead_pid_is_not_running(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        for pid in (gone.pid, None):  # a crashed hand-started run, or a state that names no pid
+            with self.subTest(pid=pid):
+                self.put_state("running", pid=pid)
+                self.pause.write_text('{"t": 1}')
+                r = self.resume()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), f"pause cleared; no launchd agent {LABEL} is loaded: "
+                                                   "start the run again the way you started it")
+
+    def test_done_run_has_nothing_to_resume(self):
+        self.setup_run("done", pid=None)
+        r = self.resume()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "nothing to resume: the run is done"))
+        self.assertFalse(self.kicked())
+
+    def test_usage_errors(self):
+        r = self.resume()
+        self.assertEqual((r.returncode, r.stderr.startswith("launchd: no .factory in")), (2, True))
+        self.setup_run("paused", pid=None)
+        other = self.root / "work" / "other"
+        (other / ".factory").mkdir(parents=True)
+        r = self.resume(repo=other)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("installed for", r.stderr)
+        self.assertTrue(self.pause.exists())
+        self.assertFalse(self.kicked())
+
+    def test_kickstart_failure(self):
+        self.setup_run("paused", pid=None)
+        with mock.patch.dict(os.environ, {fake.ENV_FAIL: "kickstart"}):
+            r = self.resume()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("kickstart failed", r.stderr)
+
+    def test_started_but_silent(self):
+        self.setup_run("paused", pid=None)
+        r = self.resume("--wait-s", "0.3")  # the fake starts a pid 4243 that never reports
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"started {LABEL}; it has not reported yet"))
+
+    def test_started_then_exited_names_the_log(self):
+        self.setup_run("paused", pid=None)
+        # the fake logs the call before it saves the new pid: wait for the save, then exit the job
+        self.later(self.kicked, lambda: (time.sleep(0.15),
+                                         fake.set_agent(self.state, LABEL, pid=None, last_exit="78")))
+        r = self.resume("--wait-s", "1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("last exit code 78", r.stderr)
+        self.assertIn(str(self.repo.parent / "demo.logs" / "dispatcher.err.log"), r.stderr)
+
+    def test_install_says_a_pause_is_asked(self):
+        (self.repo / ".factory").mkdir()
+        self.pause.write_text('{"t": 1}')
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1], f"paused: this run stays paused until "
+                                                    f"launchd.py resume {self.repo} --slug {SLUG}")
+
+    def test_paused_state_swaps_at_once(self):
+        self.setup_run("paused", pid=4242, asked=False)
+        r = self.install("--swap-timeout-s", "0.3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("waiting for", r.stdout)
+        self.assertIn("bootout", self.subcommands())
 
 
 if __name__ == "__main__":

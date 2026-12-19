@@ -155,7 +155,7 @@ Research, ranked mechanisms and measurements: `prototypes/dev-kit-routing/RESULT
 - [ ] Probe plan → approve → implement with the hold on and Agent available, `--runs 3` per
       route; re-run both kits' eval suites and check whether `claude plugin eval` runs hooks.
 
-## Factory — factory-kit 0.4.0
+## Factory — factory-kit 0.4.1
 
 **Goal:** a plain dispatcher with its own loop: the ticket's state picks each step, scripts gate
 it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.md`, phases 1 and 3.
@@ -183,6 +183,24 @@ it, a model only builds or judges. Design: `prototypes/software-factory/DESIGN.m
 - [x] 0.4.0 (tested with a fake `launchctl` only): `track.py` (summary, wait) with a read-only
       `tracker-brief.md`; `launchd.py` (install, uninstall, status, swap at a step boundary);
       `launchd_wrap.py` (signals, exit code, agent removed when done); launchd diagram in the guide.
+- [x] 0.4.1: each identity sets an effort per model, always passed as `--effort` and recorded in
+      `runs.jsonl`; workers no longer inherit the effort of the session that started the run.
+
+## Factory run panel — factory-kit 0.5.0
+
+**Goal:** see what a factory run has used, and stop it cleanly instead of cutting a worker off
+mid-task.
+
+- [x] 0.5.0 (tested with fakes only: fake `claude` and fake `launchctl`, simulated panel windows):
+      `dispatcher.py pause` lets the current step and its gate finish, then stops the run as
+      `paused`; `launchd.py resume` is the one command to resume or cancel a pause; token counts
+      per session in `runs.jsonl`; `track.py report` (text and `--json`); a panel with Pause and
+      Resume buttons; the tracker brief allows exactly those two actions, on the user's own words.
+- [ ] Check the panel once in the real desktop app (manual check in the plan), and a real
+      `launchd.py resume` with the real `launchctl`.
+
+## Factory — still open (0.4.x and later)
+
 - [ ] First real `launchd.py install` and tracker run.
 - [ ] Prove the scenario deny rules, and `--restricted`, in the first real `e2e_idea.py` run.
 - [ ] Codex backend.

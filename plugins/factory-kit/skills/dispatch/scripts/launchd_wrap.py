@@ -6,7 +6,8 @@
 Runs `dispatcher.py run <repo> --slug <slug> <flags>`, forwards SIGTERM/SIGINT/SIGHUP to it as
 SIGTERM and exits with its exit code (128 + N when killed by signal N), so launchd's KeepAlive
 rule sees the dispatcher's own code. When the dispatcher exits 0 with status "done", the plist is
-deleted and the agent booted out (last, result ignored). Writes nothing else.
+deleted and the agent booted out (last, result ignored). Any other exit, `paused` included, keeps
+the plist and the agent: `launchd.py resume` starts a paused run again. Writes nothing else.
 """
 from __future__ import annotations
 

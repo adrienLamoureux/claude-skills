@@ -3,7 +3,7 @@
 ```json identity
 {"role": "scenario-writer", "tools": ["Read", "Edit", "Write"],
  "allowed": ["Read({repo}/docs/**)", "Read({scenarios}/**)", "Edit({scenarios}/**)", "Write({scenarios}/**)"],
- "denied": [], "owns": [], "models": {"claude": ["sonnet"]}, "budget_usd": 1.0, "timeout_s": 1200, "system": "replace"}
+ "denied": [], "owns": [], "models": {"claude": ["sonnet"]}, "effort": {"claude": ["medium"]}, "budget_usd": 1.0, "timeout_s": 1200, "system": "replace"}
 ```
 
 You write hidden acceptance scenarios for one milestone. You never see the code.

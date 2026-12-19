@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from backends import StepRequest  # noqa: E402
+from backends import DEFAULT_EFFORT, EFFORTS, StepRequest  # noqa: E402
 
 IDENTITIES_DIR = HERE.parent / "identities"
 KEYS = ("role", "tools", "allowed", "owns", "models", "budget_usd", "timeout_s", "system")
@@ -41,6 +41,17 @@ class Identity:
     timeout_s: int
     system: str
     denied: list[str] = field(default_factory=list)
+    effort: dict[str, list[str]] = field(default_factory=dict)
+
+
+def check_effort(role: str, effort: object) -> dict[str, list[str]]:
+    """Optional key: backend -> one level per model of its ladder."""
+    ok = isinstance(effort, dict) and all(
+        isinstance(levels, list) and levels and all(level in EFFORTS for level in levels)
+        for levels in effort.values())
+    if not ok:
+        raise IdentityError(f"identity {role}: effort must map a backend to a list of {', '.join(EFFORTS)}")
+    return effort
 
 
 def load_identity(role: str, directory: Path = IDENTITIES_DIR) -> Identity:
@@ -72,6 +83,7 @@ def load_identity(role: str, directory: Path = IDENTITIES_DIR) -> Identity:
         if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
             raise IdentityError(f"identity {role}: {key} must be a list of strings")
         extra[key] = value
+    extra["effort"] = check_effort(role, data.get("effort", {}))
     prompt = text[match.end():].strip()
     if not prompt:
         raise IdentityError(f"identity {role}: empty role prompt in {path}")
@@ -84,6 +96,12 @@ def model_for(identity: Identity, backend: str, tier: int) -> str:
     if not models:
         raise IdentityError(f"identity {identity.role}: no models for backend {backend}")
     return models[min(max(tier, 0), len(models) - 1)]
+
+
+def effort_for(identity: Identity, backend: str, tier: int) -> str:
+    """The tier-th effort of the backend, capped at its last one; DEFAULT_EFFORT when it sets none."""
+    levels = identity.effort.get(backend) or [DEFAULT_EFFORT]
+    return levels[min(max(tier, 0), len(levels) - 1)]
 
 
 def place_rules(rules: list[str], places: dict[str, Path]) -> list[str]:
@@ -145,6 +163,7 @@ def request(identity: Identity, ticket: dict, kind: str, backend: str, cwd: Path
         tools=list(identity.tools),
         allowed=allowed_for(identity, ticket, places),
         denied=denied_for(identity, places),
+        effort=effort_for(identity, backend, ticket["tier"]),
     )
 
 
@@ -163,4 +182,5 @@ def session_request(identity: Identity, prompt: str, backend: str, tier: int = 0
         tools=list(identity.tools),
         allowed=place_rules(identity.allowed, places or {}),
         denied=denied_for(identity, places),
+        effort=effort_for(identity, backend, tier),
     )

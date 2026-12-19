@@ -156,6 +156,35 @@ class FactoryDriver:
             raise DriverError(str(exc)) from None
         return Step(f"{t['id']}:{kind}:{t['round']}", kind, ROLES[kind], t["id"])
 
+    def before_work(self) -> bool:
+        """True when the next step is a session or a verify, not a gate, the end or a stop for the
+        user. Unlike next_step it changes nothing: no install, no `todo -> build`."""
+        try:
+            if self.flow is not None:
+                step = self.flow.before_tickets()
+                if step is not None:
+                    return step.kind not in ("final", "needs-user")
+            t = self.store.current()
+            if t is None:
+                return self._idle().kind not in ("final", "needs-user")
+            return t["state"] != "gate"
+        except (StoreError, MilestoneError) as exc:
+            raise DriverError(str(exc)) from None
+
+    def park(self, dest: Path) -> list[str]:
+        """Leave the product repo ready for a stop that can last days: a ticket left in `build` goes
+        back to `todo` (same round, so the same step key) and its stray ignored agent config goes,
+        so the next start takes a fresh snapshot of the user's own; then any changed file is
+        quarantined in dest. Returns those paths."""
+        try:
+            t = self.store.current()
+            if t is not None and t["state"] == "build":
+                self._discard_ignored(t["owns"])
+                self.store.mark(t["id"], "todo")
+            return self.quarantine(dest) if gates.changed(self.repo) else []
+        except (StoreError, gates.GateError, OSError) as exc:
+            raise DriverError(str(exc)) from None
+
     def _install(self) -> None:
         lines = install.install(self.repo, self.gate_timeout_s)  # no lockfile or already installed: no-op
         if lines:

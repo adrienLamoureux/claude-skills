@@ -13,6 +13,8 @@ Claude Code stays the assistant you talk to. The `dispatch` skill starts, reads 
 - survives kill -9 and restart: a half-run step is killed, quarantined and re-run, never counted as done;
 - notifies you (`.factory/notify.log`) on auth expiry, three failures, a needed decision, or done;
 - 0.4.0: `launchd.py install|uninstall|status` hands a run to a per-product launchd agent (skill copy outside protected folders, swap at a step boundary, agent removed when the run is done); `track.py summary|wait` reports each important event, and a cheap read-only tracker sub-session follows a run from `references/tracker-brief.md`.
+- 0.4.1: every worker runs at its identity's own effort (opus `high`, sonnet and haiku `medium`), never the effort of the session that started the run.
+- 0.5.0: a pause between steps, a panel and usage figures. `dispatcher.py pause <repo>` lets the current step and its gate finish, then stops the run; `launchd.py resume <repo> --slug <slug>` starts it again. `track.py report` shows tokens, cost and plan usage by role and model. A panel beside the chat shows them with Pause and Resume buttons; it needs factory-kit installed at user scope (`claude plugin install factory-kit@adrien-skills --scope user`). Tested with fakes only; the real desktop app is not checked yet.
 
 Stack: Python stdlib, Node, React, HTML/CSS and popular npm UI libraries; AWS only as CDK in TypeScript, synth only. Nothing is deployed until the phase 2 spend gate exists, and then only with human approval. Run the dispatcher without AWS or other cloud credentials in its environment.
 

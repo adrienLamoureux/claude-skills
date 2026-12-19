@@ -41,6 +41,8 @@ FAKE_DISPATCHER = textwrap.dedent('''
         state("done")
     elif mode == "needs-user":
         state("needs-user")
+    elif mode == "paused":
+        state("paused")
     elif mode.startswith("exit:"):
         sys.exit(int(mode.split(":")[1]))
     elif mode == "selfkill":
@@ -134,6 +136,13 @@ class WrapCase(unittest.TestCase):
 
     def test_needs_user_keeps_agent(self) -> None:
         proc = self.run_wrap("needs-user")
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(self.plist.exists())
+        self.assertEqual(self.bootouts(), [])
+        self.assertEqual(proc.stdout, "")
+
+    def test_paused_keeps_agent(self) -> None:
+        proc = self.run_wrap("paused")
         self.assertEqual(proc.returncode, 0)
         self.assertTrue(self.plist.exists())
         self.assertEqual(self.bootouts(), [])
