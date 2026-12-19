@@ -12,6 +12,10 @@ const PANE = {
   props: { title: 'Factory run', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+
+// `/factory-panel <args>`, as a person types it.
+const typed = (args: string) =>
+  ({ command: 'factory-panel', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } }) as const
 const SPACED = '/w/demo run'
 const WAIT = `python3 -I /k/track.py wait "${SPACED}" --label t`
 
@@ -150,7 +154,7 @@ test('a pane closed by hand is not reopened by the next wait, but by the command
   w.panes.length = 0
   await wait($, clock)
   expect(w.opened).toBe(1)
-  const ran = await $.command.run({ command: 'factory-panel', args: `"${SPACED}"` })
+  const ran = await $.command.run(typed(`"${SPACED}"`))
   expect(w.opened).toBe(2)
   expect(ran.text).toContain('opened')
   expect(w.ran[w.ran.length - 1]?.argv[4]).toBe(SPACED)
@@ -163,14 +167,14 @@ test('the command answers when the pane is not placed, and when the report fails
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   w.placed = false
   w.reason = 'the terminal is 100 columns wide'
-  const waiting = await $.command.run({ command: 'factory-panel', args: '/r' })
+  const waiting = await $.command.run(typed('/r'))
   expect(waiting.text).toContain('the terminal is 100 columns wide')
   expect(waiting.text).toContain('track.py report /r')
   w.exitCode = 2
   w.stderr = 'track: no .factory in /nowhere\n'
-  const failed = await $.command.run({ command: 'factory-panel', args: '/nowhere' })
+  const failed = await $.command.run(typed('/nowhere'))
   expect(failed.text).toContain('track: no .factory in /nowhere')
-  const last = await $.command.run({ command: 'factory-panel', args: '' })
+  const last = await $.command.run(typed(''))
   expect(last.text).toContain('no .factory')
   expect(w.ran[w.ran.length - 1]?.argv[4]).toBe('/nowhere')
 })
