@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { age, count, percent, usd } from './format'
@@ -8,7 +9,7 @@ const WAIT = 'python3 -I /k/track.py wait /r'
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 const NASTY = '[x](http://e) <b>'
 
-type Tester = Parameters<Parameters<typeof test>[1]>[0]
+type Tester = Parameters<TestBody>[0]
 
 function pane(surface: (typeof SURFACES)[number], bodyColumns: number) {
   return {
