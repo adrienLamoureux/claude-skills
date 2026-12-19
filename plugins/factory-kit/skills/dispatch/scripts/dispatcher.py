@@ -9,7 +9,7 @@ is high, survives kill -9 and restart, and notifies the user when it needs them.
 runs.jsonl, gates.jsonl, verify.jsonl, notify.log, steps/, quarantine/.
 
     python3 -I dispatcher.py run <repo> --slug <slug> [--tickets FILE] [--claude PATH] [--state-dir DIR]
-        [--scenarios-dir DIR] [--max-tickets N] [--max-fix-tickets N] [--max-verify-rounds N] ...
+        [--scenarios-dir DIR] [--suite CMD] [--blind-wait-s S] [--max-tickets N] [--max-fix-tickets N] [--max-verify-rounds N] ...
     python3 -I dispatcher.py status <repo> [--state-dir DIR]
     python3 -I dispatcher.py reset <repo> [--state-dir DIR]   # clear failures, reopen blocked tickets
     python3 -I dispatcher.py pause <repo> [--state-dir DIR]   # no lock: the run stops before its next session
@@ -51,7 +51,8 @@ from store import Store, StoreError  # noqa: E402
 from tokens import compact_tokens  # noqa: E402
 
 EXIT_LOCKED = 75
-FALLBACK_WAIT_S = 900  # rate limited, but no usable reset time
+FALLBACK_WAIT_S = 900  # rate limited, but no usable reset time: the default of --blind-wait-s
+MAX_BLIND_LIMITS = 3  # waits per step key for a limit with no reset time; then each one counts as a failure
 
 
 def iso(t: float | None = None) -> str:
@@ -113,10 +114,12 @@ def acquire_lock(d: Path):
 
 def load_state(d: Path, slug: str | None) -> dict:
     st = {"version": 1, "pid": 0, "slug": slug or "", "status": "stopped", "step": None, "last_beat": 0,
-          "sleep_until": {}, "usage": {}, "failures": {}, "completed": [], "message": ""}
+          "sleep_until": {}, "usage": {}, "failures": {}, "completed": [], "message": "", "limit_hits": {}}
     path = d / "state.json"
     if path.exists():
         st.update(json.loads(path.read_text(encoding="utf-8")))
+    if not isinstance(st["limit_hits"], dict):
+        st["limit_hits"] = {}
     if slug:
         st["slug"] = slug
     return st
@@ -141,7 +144,7 @@ class Dispatcher:
             identities=Path(a.identities) if a.identities else IDENTITIES_DIR,
             budget_usd=a.max_budget_usd, timeout_s=a.step_timeout_s, gate_timeout_s=a.gate_timeout_s,
             scenarios_dir=Path(a.scenarios_dir) if a.scenarios_dir else None, max_tickets=a.max_tickets,
-            max_fix_tickets=a.max_fix_tickets, max_verify_rounds=a.max_verify_rounds)
+            max_fix_tickets=a.max_fix_tickets, max_verify_rounds=a.max_verify_rounds, suite=a.suite)
         self.st = load_state(self.dir, a.slug)
         self.st["pausable"], self.st["limits"] = True, limits_in_force(config)
         self.stopping = False
@@ -168,6 +171,12 @@ class Dispatcher:
     def notify(self, kind: str, text: str) -> None:
         write_notify(self.dir, self.slug, kind, text)
 
+    def flush_alerts(self) -> None:
+        """Tell the user what the driver collected (red tests the factory will not repair), once."""
+        alerts, self.driver.alerts = self.driver.alerts, []
+        for text in alerts:
+            self.notify("suite-red", text)
+
     def finish(self, status: str, kind: str, text: str) -> int:
         self.notify(kind, text)
         self.set_status(status, f"{kind}: {text}")
@@ -190,6 +199,7 @@ class Dispatcher:
         """A step still set at startup did not finish cleanly: kill its orphan, quarantine, move on."""
         rec = self.st.get("step")
         if not rec:
+            self.recover_script()
             return
         if orphan_alive(rec.get("child_pid", 0), rec.get("child_pgid", 0), rec.get("binary", "")):
             kill_group(rec["child_pgid"])
@@ -198,6 +208,26 @@ class Dispatcher:
                           "clean": False, "cost_usd": None, "tokens": None, "quarantined": moved,
                           "outcome": "interrupted"})
         self.seq = max(self.seq, rec["seq"])  # keep every run's seq unique: logs and quarantine are keyed by it
+
+    def recover_script(self) -> None:
+        """A suite or verify still marked as running at startup was killed: whatever it left in the tree
+        goes to quarantine, or the restart would refuse the dirty tree. A gate is never touched here: its
+        ticket's built files are in the tree. Nor is the tree when any ticket stands at its gate."""
+        script = self.st.get("script")
+        if not isinstance(script, dict) or script.get("kind") not in ("suite", "verify"):
+            return
+        if any(t["state"] == "gate" for t in self.driver.store.tickets):
+            return
+        base = str(script.get("key", script["kind"])).replace(":", "-").replace("/", "-") + "-killed"
+        n, name = 1, base
+        while (self.dir / "quarantine" / name).exists():  # a folder is never reused: a second kill must not overwrite
+            n += 1
+            name = f"{base}-{n}"
+        moved = self.driver.quarantine(self.dir / "quarantine" / name)
+        if moved:  # it may be the user's edit: say so
+            self.notify("files-moved", f"{len(moved)} file{'' if len(moved) == 1 else 's'} left in the tree by a run "
+                        f"that was killed were moved to quarantine/{name} of the state folder "
+                        f"({', '.join(moved[:5])}{', ...' if len(moved) > 5 else ''}); an edit of yours may be among them")
 
     def on_signal(self, signum, frame) -> None:  # noqa: ARG002
         self.stopping = True
@@ -253,6 +283,7 @@ class Dispatcher:
         dest = self.dir / "quarantine" / f"pause-{self.seq:03d}"
         moved = self.driver.park(dest)
         if not pause_requested(self.dir):  # cancelled while parking: the ticket is back to todo, go on
+            self.driver.keep_snapshot()  # park() deleted it; config a later kill leaves must not count as the user's
             return None
         text = resume_hint(self.repo, self.slug, self.dir) + (f"; {len(moved)} stray file(s) moved to {dest}" if moved else "")
         return self.finish("paused", "paused", text)
@@ -280,6 +311,7 @@ class Dispatcher:
                 return self.finish("needs-user", "driver-error", str(exc))
             self.st["script"] = None
             self.save()
+            self.flush_alerts()
             return None
         failed = self.st["failures"].get(step.key, 0)
         if failed >= a.max_failures:
@@ -318,6 +350,17 @@ class Dispatcher:
         self.st["step"] = rec
         self.st["status"], self.st["message"] = "running", f"{step.key} on {name} (attempt {attempt})"
         self.beat()
+        try:
+            self.driver.prepare(step)  # after state.json holds the step: a kill here is cleaned up by recover()
+        except DriverError as exc:
+            try:
+                moved = self.driver.quarantine(self.qdir(seq))
+            except DriverError:
+                moved = []
+            now = time.time()
+            self.record(rec, {"start": now, "end": now, "exit": None, "killed": None, "clean": False,
+                              "cost_usd": None, "tokens": None, "quarantined": moved, "outcome": "failed"})
+            return self.finish("needs-user", "driver-error", str(exc))
         parser = backend.parser()
 
         def on_start(pid: int, pgid: int) -> None:
@@ -358,6 +401,7 @@ class Dispatcher:
             return self.finish("needs-user", "driver-error", str(fault))
         try:
             progressed = self.driver.after_session(step, clean, res.final_text)
+            self.flush_alerts()
         except DriverError as exc:
             done("failed")
             return self.finish("needs-user", "driver-error", str(exc))
@@ -367,16 +411,22 @@ class Dispatcher:
                                "login expired; run `claude setup-token` or /login, then restart")
         if progressed:
             self.st["completed"].append(step.key)
+            self.st["limit_hits"].pop(step.key, None)
             done("progressed")
             return None
+        until, hits = None, self.st["limit_hits"].get(step.key, 0)
         if res.rate_limited or out.killed == "stopped":
-            done("rate-limited")
             usage = res.usage or usage_from_json(self.st["usage"].get(name))
             now = int(time.time())
             until = wait_until(usage, limits, now)
             if until is None and usage is not None:
                 until = max((w.resets_at for w in usage.windows.values() if w.resets_at > now), default=None)
-            self.sleep_to((until or now + FALLBACK_WAIT_S) + a.reset_slack_s, name, f"{name} rate limited")
+            if until is None and hits < MAX_BLIND_LIMITS:  # no reset time: wait 1, 4, 16 times the base, then fail
+                until = now + a.blind_wait_s * 4 ** hits
+                self.st["limit_hits"][step.key] = hits + 1
+        if until is not None:
+            done("rate-limited")
+            self.sleep_to(until + a.reset_slack_s, name, f"{name} rate limited")
             return None
         self.st["failures"][step.key] = attempt
         done("timeout" if out.killed == "timeout" else "failed")
@@ -485,7 +535,7 @@ def cmd_reset(a: argparse.Namespace) -> int:
         print(f"factory: {exc}", file=sys.stderr)
         return 2
     st = load_state(d, None)
-    st.update(failures={}, status="stopped",
+    st.update(failures={}, limit_hits={}, status="stopped",
               message=f"reset: failures cleared, reopened {', '.join(reopened) or 'nothing'}")
     save_state(d, st)
     return 0
@@ -513,9 +563,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--limit-grace-s", type=float, default=120)
     r.add_argument("--max-budget-usd", type=float)
     r.add_argument("--max-failures", type=int, default=3)
+    r.add_argument("--blind-wait-s", type=float, default=FALLBACK_WAIT_S,
+                   help="first wait after a limit with no known reset time; then 4 and 16 times that")
     r.add_argument("--heartbeat-s", type=float, default=30)
     r.add_argument("--max-steps", type=int, default=50)
     r.add_argument("--scenarios-dir")
+    r.add_argument("--suite", help="command that runs every test of the repo; '' = off; default: the factory-app key")
     r.add_argument("--max-tickets", type=int, default=MAX_TICKETS)
     r.add_argument("--max-fix-tickets", type=int, default=MAX_FIX_TICKETS)
     r.add_argument("--max-verify-rounds", type=int, default=MAX_VERIFY_ROUNDS)

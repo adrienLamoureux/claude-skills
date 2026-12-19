@@ -301,6 +301,48 @@ class TrackCase(unittest.TestCase):
         self.assertIn("tracking started", lines[5])
         self.assertEqual(tree_hash(self.repo), before)
 
+    def suite_line(self, **kw) -> str:
+        rec = {"t": 1, "key": "suite:abc1234", "sha": "abc1234", "after": "t1", "ok": False, "red": 2,
+               "new": ["a", "b"], "repair": "repair-1", "told": []}
+        rec.update(kw)
+        return json.dumps(rec) + "\n"
+
+    def test_suite_event_only_when_a_repair_was_added(self) -> None:
+        self.start()
+        self.append("suite.jsonl", self.suite_line(ok=True, red=0, new=[], repair=""))
+        self.append("suite.jsonl", self.suite_line(after=""))
+        self.append("suite.jsonl", self.suite_line(after="t1", repair=""))
+        rc, out = self.wait()
+        self.assertEqual((rc, out), (0, "suite: 2 tests red after start, repair-1 added\n"))
+        # a shortened log is read again from its start
+        (self.f / "suite.jsonl").write_text(self.suite_line(after="t2", repair="repair-2"), encoding="utf-8")
+        self.assertEqual(self.wait()[1], "suite: 2 tests red after t2, repair-2 added\n")
+
+    def test_old_cursor_without_suite_key(self) -> None:
+        self.append("suite.jsonl", self.suite_line())
+        old = track.snapshot(self.repo, None)
+        del old["suite"]
+        new = track.snapshot(self.repo, None)
+        self.assertEqual(new["suite"], 1)
+        self.assertEqual(track.events(self.repo, old, new, 900, time.time()), [])
+
+    def test_summary_shows_suite(self) -> None:
+        def lines() -> list[str]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                track.summary(self.repo, None)
+            return buf.getvalue().splitlines()
+        self.put("tickets.json", {"tickets": [{"id": "a", "state": "done"}, {"id": "r", "state": "todo", "repairs": ["x"]},
+                                              {"id": "s", "state": "todo", "repair_for": "a"}]})
+        self.assertFalse(any(x.startswith("suite:") for x in lines()))
+        self.assertEqual(lines()[2], "tickets: 1 of 3 done, 2 repairs | sessions 0 | USD 0.00")
+        self.put("suite.json", {"version": 1, "cmd": "npm test", "sha": "x", "ok": True, "red": []})
+        self.assertEqual(lines()[3], "suite: npm test, green")
+        self.put("suite.json", {"version": 1, "cmd": "npm test", "sha": "x", "ok": False, "red": ["a", "b"]})
+        self.assertEqual(lines()[3], "suite: npm test, 2 red")
+        self.put("suite.json", {"version": 1, "cmd": "npm test", "sha": "x", "ok": False, "red": []})
+        self.assertEqual(lines()[3], "suite: npm test, failing, no test named")
+
     def test_main_without_factory_exits_2(self) -> None:
         empty = self.root / "empty"
         empty.mkdir()

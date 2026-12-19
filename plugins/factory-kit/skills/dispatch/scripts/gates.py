@@ -11,6 +11,7 @@ Run the tests: python3 -I plugins/factory-kit/skills/dispatch/scripts/test_gates
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 import shlex
@@ -19,6 +20,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -28,6 +30,7 @@ GIT_ID = ["-c", "user.name=factory-kit", "-c", "user.email=factory-kit@localhost
           "-c", "commit.gpgsign=false"]
 MAX_LINES = 40  # lines kept in GateResult.lines
 TEST_TAIL = 30  # test output lines kept after the exit line
+LINE_MAX = 500  # characters kept of any one of them: they go into the next prompt, on a command line
 _GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                  "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX")
 
@@ -42,6 +45,7 @@ class GateResult:
     lines: list[str]
     changed: list[str]
     size: int
+    only_size: bool = False  # the size line is the only line: the work passed everything else
 
 
 def _env() -> dict[str, str]:
@@ -130,9 +134,12 @@ def size(repo: Path) -> int:
     return total
 
 
-def run_gate(repo: Path, owns: list[str], test: str, max_lines: int,
-             timeout_s: float) -> GateResult:
-    """Run the three checks (owned paths, size, test). ok only if all pass."""
+def run_gate(repo: Path, owns: list[str], test: str, max_lines: int, timeout_s: float,
+             test_lines: Callable[[], list[str]] | None = None) -> GateResult:
+    """Run the three checks (owned paths, size, test). ok only if all pass.
+
+    test_lines, when given, runs after the owns and size checks instead of `test`; [] = pass.
+    """
     repo = Path(repo)
     paths = changed(repo)
     n = size(repo)
@@ -140,11 +147,13 @@ def run_gate(repo: Path, owns: list[str], test: str, max_lines: int,
     for path in paths:
         if not any(fnmatch.fnmatchcase(path, glob) for glob in owns):
             lines.append(f"owned paths: {path} is outside {', '.join(owns)}")
+    size_line = f"size: {n} changed lines > {max_lines}"
     if n > max_lines:
-        lines.append(f"size: {n} changed lines > {max_lines}")
-    lines.extend(_run_test(repo, test, timeout_s))
+        lines.append(size_line)
+    lines.extend(_run_test(repo, test, timeout_s) if test_lines is None else test_lines())
     lines = lines[:MAX_LINES]
-    return GateResult(ok=not lines, lines=lines, changed=paths, size=n)
+    return GateResult(ok=not lines, lines=lines, changed=paths, size=n,
+                      only_size=lines == [size_line])
 
 
 def discard_outside(repo: Path, owns: list[str]) -> list[str]:
@@ -211,7 +220,7 @@ def _run_test(repo: Path, test: str, timeout_s: float) -> list[str]:
         return [f"test: `{test}` could not start: {exc}"]
     if proc.returncode == 0:
         return []
-    tail = (proc.stdout or "").splitlines()[-TEST_TAIL:]
+    tail = [line[:LINE_MAX] for line in (proc.stdout or "").splitlines()[-TEST_TAIL:]]
     return [f"test: `{test}` exited {proc.returncode}", *tail]
 
 
@@ -244,21 +253,121 @@ def done_ids(repo: Path) -> dict[str, str]:
     return found
 
 
-def quarantine(repo: Path, dest: Path) -> list[str]:
-    """Keep a copy of the changed files in dest, then reset the tree to HEAD."""
+def _meta(dest: Path) -> Path:
+    return dest.with_name(dest.name + ".json")
+
+
+def _inside(repo: Path, path: Path) -> str | None:
+    """path relative to repo as posix text, or None when it is not inside repo."""
+    try:
+        return path.resolve().relative_to(repo.resolve()).as_posix()
+    except (ValueError, OSError):
+        return None
+
+
+def quarantine(repo: Path, dest: Path, on_saved: Callable[[], None] | None = None) -> list[str]:
+    """Keep a copy of the changed files in dest, then reset the tree to HEAD.
+
+    With on_saved: also write `<dest>.json` ({"base", "paths", "deleted"}) and call on_saved()
+    before the reset, so a caller can record where the files are before the tree is touched.
+    """
     repo, dest = Path(repo), Path(dest)
     paths = changed(repo)
+    kept: list[str] = []
     for rel in paths:
         src = repo / rel
         if src.is_file() or src.is_symlink():
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, target, follow_symlinks=False)
+            kept.append(rel)
+    if on_saved is not None:
+        meta = _meta(dest)
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        record = {"base": git(repo, "rev-parse", "HEAD").strip(), "paths": kept,
+                  "deleted": [rel for rel in paths if not os.path.lexists(repo / rel)]}
+        tmp = meta.with_name(meta.name + ".tmp")
+        tmp.write_text(json.dumps(record))
+        os.replace(tmp, meta)
+        on_saved()
     git(repo, "reset", "-q", "--hard", "HEAD")
     clean = ["clean", "-fdq"]
-    try:  # a dest inside the repo must survive the clean
-        clean += ["-e", "/" + dest.resolve().relative_to(repo.resolve()).as_posix()]
-    except ValueError:
-        pass
+    for keep in (dest, _meta(dest)):  # what lies inside the repo must survive the clean
+        rel = _inside(repo, keep)
+        if rel is not None:
+            clean += ["-e", "/" + rel]
     git(repo, *clean)
     return paths
+
+
+def _kept(src: Path) -> dict | None:
+    try:
+        data = json.loads(_meta(Path(src)).read_text())
+        if (isinstance(data, dict) and isinstance(data.get("base"), str) and data["base"]
+                and all(isinstance(data.get(k), list) and all(isinstance(p, str) for p in data[k])
+                        for k in ("paths", "deleted"))):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _owned(owns: list[str], rel: str) -> bool:
+    return any(fnmatch.fnmatchcase(rel, glob) for glob in owns)
+
+
+def kept_problem(repo: Path, src: Path, owns: list[str]) -> str:
+    """Why the files kept in src are not safe to put back, or "" when they are. Never raises."""
+    repo, src = Path(repo), Path(src)
+    data = _kept(src)
+    if data is None:
+        return "the kept files are gone"
+    mine = [p for p in data["paths"] if _owned(owns, p)]
+    if any(not (src / p).is_file() and not (src / p).is_symlink() for p in mine):
+        return "the kept files are gone"
+    try:
+        diff = git(repo, "diff", "--name-only", "--no-renames", "-z", data["base"], "HEAD")
+    except GateError:
+        return "the kept files cannot be compared with HEAD"
+    later = {p for p in diff.split("\0") if p}
+    hit = sorted(p for p in [*mine, *(d for d in data["deleted"] if _owned(owns, d))] if p in later)
+    return f"changed since: {', '.join(hit[:5])}" if hit else ""
+
+
+def restore(repo: Path, src: Path, owns: list[str]) -> list[str]:
+    """Put the kept files and deletions that match owns back in the tree; return their paths, sorted.
+
+    Running it twice gives the same tree. A path outside owns, in .git or whose parent leaves the
+    repo is skipped.
+    """
+    repo, src = Path(repo), Path(src)
+    data = _kept(src)
+    if data is None:
+        return []
+    done: set[str] = set()
+
+    def allowed(rel: str) -> bool:
+        parts = rel.split("/")
+        return (bool(rel) and _owned(owns, rel) and parts[0] != ".git" and ".." not in parts
+                and _inside(repo, (repo / rel).parent) is not None)
+
+    for rel in data["paths"]:
+        source = src / rel
+        if not allowed(rel) or not (source.is_file() or source.is_symlink()):
+            continue
+        target = repo / rel
+        if os.path.lexists(target):
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target, follow_symlinks=False)
+        done.add(rel)
+    for rel in data["deleted"]:
+        target = repo / rel
+        if allowed(rel) and (target.is_symlink() or target.is_file()):
+            _unlink(repo, rel)
+        if allowed(rel):
+            done.add(rel)
+    return sorted(done)

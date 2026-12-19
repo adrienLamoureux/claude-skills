@@ -17,15 +17,15 @@ class UsageError(DriverError):
 
 @dataclass
 class Step:
-    key: str
-    kind: str  # build | judge | gate | plan | scenarios | verify | fix | final | needs-user
+    key: str  # "<ticket>:<kind>:<round>"; the suite: "suite:<first 7 of HEAD>"
+    kind: str  # build | trim | judge | gate | suite | plan | scenarios | verify | fix | final | needs-user
     role: str  # builder | judge | planner | scenario-writer | verifier | ""
-    ticket: str  # a ticket id, or the milestone id for plan, scenarios, verify and fix
+    ticket: str  # a ticket id, or the milestone id for plan, scenarios, verify and fix; "" for the suite
     message: str = ""
     cwd: str = ""  # "" = the product repo
 
 
-ROLES = {"build": "builder", "judge": "judge", "gate": "", "plan": "planner", "scenarios": "scenario-writer",
-         "verify": "", "fix": "verifier"}
-LIST_STATES = {"todo": "build", "build": "build", "judge": "judge", "gate": "gate"}
-SCRIPT_KINDS = ("gate", "verify")
+ROLES = {"build": "builder", "trim": "builder", "judge": "judge", "gate": "", "suite": "", "plan": "planner",
+         "scenarios": "scenario-writer", "verify": "", "fix": "verifier"}
+LIST_STATES = {"todo": "build", "build": "build", "trim": "trim", "judge": "judge", "gate": "gate"}
+SCRIPT_KINDS = ("gate", "verify", "suite")

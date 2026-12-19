@@ -26,6 +26,8 @@ One or two lines per event. Put these first, each with its fix:
 - `alert: auth-expired`: run `claude setup-token` once, then reset and kickstart as above.
 - `alert: step-failed`: read the newest log in `<repo>/.factory/steps/`, fix the cause, then reset and kickstart.
 - `stalled:`: no heartbeat. The Mac may be asleep, or the dispatcher died. Check `launchd.py status --slug <slug>` and `<repo parent>/<repo name>.logs/dispatcher.err.log`. Exit codes: 1 unexpected error, 2 dirty tree or usage error, 75 another dispatcher holds the lock.
+- `alert: suite-red`: tests are red and the factory will not repair them again. Name them and say the user decides; the only actions you may take stay pause and resume.
+- `alert: files-moved`: a restart after a kill moved uncommitted files to a quarantine folder named in the text. One of them may be the user's edit. Say how many and where; take no action.
 - `launchd: started the job again`: the dispatcher failed and launchd restarted it. Give the last exit code and point to `dispatcher.err.log`.
 
 Then the rest (verify results, milestone changes, status changes, other launchd lines) in one short line each.

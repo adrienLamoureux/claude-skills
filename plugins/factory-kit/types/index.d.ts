@@ -12,7 +12,7 @@ export type FactoryGroup = {
   tokens: FactoryTokens | null
 }
 
-// The step in flight: from state.step, else from the gate or verify in flight (effort "", attempt 0).
+// The step in flight: from state.step, else from the gate, verify or suite in flight (effort "", attempt 0).
 export type FactoryStep = {
   key: string
   kind: string
@@ -35,7 +35,7 @@ export type FactoryWindow = {
 }
 
 export type FactoryOperation = {
-  kind: 'session' | 'gate' | 'verify'
+  kind: 'session' | 'gate' | 'verify' | 'suite'
   key: string
   ticket: string | null
   role: string | null

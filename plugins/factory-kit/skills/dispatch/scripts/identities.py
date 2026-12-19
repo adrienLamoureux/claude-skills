@@ -143,7 +143,17 @@ def render(kind: str, ticket: dict, cwd: Path, docs: list[str] | None = None) ->
         head += f"Read first: {', '.join(docs)}\n"
     fail = "\n".join(t["last_failure"])
     if kind == "judge":
-        return head + f"\nGate failures: {t['gate_failures']}. The last gate output:\n{fail}\n"
+        text = head + f"\nGate failures: {t['gate_failures']}. The last gate output:\n{fail}\n"
+        if t.get("repairs") or t.get("repair_for"):
+            text += "\nThis is a repair ticket: only sharpen or drop it.\n"
+        note = t.get("note") or ""
+        if note.startswith("verdict rejected: "):
+            text += f"\n{note}\n"
+        return text
+    if kind == "trim":
+        return (head + f"The last attempt passed its test but is too big:\n{fail}\n"
+                "Its files are already in the working tree. Make the change smaller without "
+                "changing what it does, then run the test again.\n")
     if kind != "build":
         raise IdentityError(f"render: unknown kind {kind}")
     if t["last_failure"]:

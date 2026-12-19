@@ -50,6 +50,20 @@ class LoadTests(unittest.TestCase):
             self.assertNotIn("```json identity", prompt)
         self.assertIn("```json verdict", identities.load_identity("judge").prompt)
 
+    def test_judge_prompt_has_contract_rule(self) -> None:
+        prompt = identities.load_identity("judge").prompt
+        self.assertIn("Schemas, shared types and docs are the contract: never loosen them to make a test "
+                      "pass. When test data no longer matches them, the test data is stale and is what "
+                      "must change.", prompt)
+        self.assertIn('{"action": "outside", "file": "web/Studio.test.tsx", "change": "what to change '
+                      'in it", "reason": "why"}', prompt)
+        self.assertIn("outside:", prompt)
+
+    def test_planner_asks_for_a_suite(self) -> None:
+        prompt = identities.load_identity("planner").prompt
+        self.assertEqual(prompt.count('"suite"'), 3)  # two examples and the sentence
+        self.assertIn("expected", prompt)
+
     def write(self, tmp: str, text: str, role: str = "x") -> Path:
         (Path(tmp) / f"{role}.md").write_text(text)
         return Path(tmp)
@@ -158,6 +172,27 @@ class RenderTests(unittest.TestCase):
     def test_unknown_kind(self) -> None:
         with self.assertRaises(IdentityError):
             identities.render("gate", ticket(), CWD)
+
+    def test_render_trim(self) -> None:
+        t = ticket(state="trim", last_failure=["size: 439 changed lines > 400"])
+        self.assertEqual(identities.render("trim", t, CWD),
+                         self.HEAD + "The last attempt passed its test but is too big:\n"
+                         "size: 439 changed lines > 400\n"
+                         "Its files are already in the working tree. Make the change smaller without "
+                         "changing what it does, then run the test again.\n")
+
+    def test_render_judge_repair_and_rejection(self) -> None:
+        plain = identities.render("judge", ticket(), CWD)
+        self.assertNotIn("repair ticket", plain)
+        self.assertNotIn("verdict rejected", plain)
+        line = "This is a repair ticket: only sharpen or drop it.\n"
+        for over in ({"repair_for": "slug"}, {"repairs": ["a.test > b"]}):
+            self.assertEqual(identities.render("judge", ticket(**over), CWD), plain + "\n" + line)
+        got = identities.render("judge", ticket(note="verdict rejected: file is owned"), CWD)
+        self.assertEqual(got, plain + "\nverdict rejected: file is owned\n")
+        self.assertEqual(identities.render("judge", ticket(note="some other note"), CWD), plain)
+        both = identities.render("judge", ticket(repair_for="x", note="verdict rejected: r"), CWD)
+        self.assertTrue(both.endswith(line + "\nverdict rejected: r\n"))
 
 
 class RequestTests(unittest.TestCase):

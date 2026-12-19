@@ -55,12 +55,40 @@ hidden checks, build and judge.
 - The **second fail** goes to an Opus judge, which can sharpen the ticket, split it into 2 to 4
   narrower tickets, or drop it.
 - A judged ticket that **fails again** waits for you: fix or reword it, then `reset` and `run`.
+- A ticket that fails **only on size** gets one **trim**: a builder session shortens the change
+  and keeps what it does. It is not counted as a failed attempt. An outside repair never gets one; a suite repair that is only too big does.
+- The judge may answer **outside**: the real cause is one file the ticket does not own, such as a
+  stale test. A repair ticket for that file goes first, and the blocked ticket waits. When the
+  repair is done, the blocked ticket is gated again on its kept files. If the repair fails, it is
+  dropped, and only the blocked ticket asks you.
+- After each commit, a **suite** script runs every test of the repo. A test that is red twice gets
+  a repair ticket before the next ticket. A repair never causes another repair, and one test
+  causes at most two. Timeouts are only reported (`suite-red`). The command comes from the
+  `suite` key of the plan's app block, or from `--suite`. With neither, the check is off.
+  A product with no tests yet stays quiet: a suite that exits nonzero and names no test causes no
+  repair until it has once been green or named a test (`seen` in `suite.json`, set for good). After
+  that, the same exit on a commit of yours, with no ticket to blame, is told once (`suite-red`) and
+  the run goes on building tickets. A test file whose path holds `*`, `?` or
+  `[` is only reported. A timed-out suite is never a pass for a repair.
+- A run that is killed or stopped keeps what you wrote in the two cases below, not in general. Agent
+  config (`CLAUDE.md`, `.claude/`, `.mcp.json`) changed while a ticket is at its gate is discarded,
+  and only its path is logged. If you edit a blocked ticket's files while the run is stopped, they are saved in `quarantine/<id>-r<n>-before` (the gate log names it) before
+  the kept files are put back. The same holds for an outside repair that stands at its gate: files
+  it does not own that differ from the blocked ticket's kept copy are copied to
+  `quarantine/<id>-r<n>-before` (the gate log names it) before they are discarded. Leftovers of a
+  suite or verify killed mid-run go to `quarantine/<key>-killed` (`-killed-2` and so on: a folder is
+  never reused), so a restart is not refused for a dirty tree; if anything was moved, a
+  `files-moved` alert says how many files and where, since one of them may be yours.
+- Repairs follow one rule: schemas, shared types and docs are the contract. When test data is
+  stale, the test data changes.
 
 ## Pacing and safety
 
 - Each role has a fixed reasoning effort: high for Opus, medium for Sonnet and Haiku. A worker
   never takes over the effort of the session that started the run.
 - It waits when plan usage passes 85% of the 5-hour window or 70% of the week, then resumes.
+- A rate limit with no reset time is waited out three times per step (15 minutes, 1 hour, 4
+  hours, changeable with `--blind-wait-s`), then it counts as a failed attempt.
 - A kill at any moment is safe: on restart, a half-run step is killed, its files are
   quarantined, and the step runs again. Nothing half-done is counted.
 - Nothing is deployed. Run it without cloud credentials in its environment.
@@ -122,7 +150,9 @@ lid open. A step in flight freezes and continues on wake.
 session in flight and its gate or verify finish first, so nothing half-done is lost. Then it moves
 stray files to `.factory/quarantine/pause-<n>`, puts a ticket left in `build` back to `todo`, and
 ends with status `paused` and exit 0. A run that is waiting for a usage window stops within
-seconds. If the run is still on its step, `launchd.py resume <repo> --slug <slug>` cancels the
+seconds. A gate always finishes, also the gate of a blocked ticket after its repair. A suite check
+after a ticket's commit finishes too, and a red result only adds its repair ticket. A suite check
+due at a start stops the run and is the first step after resume. If the run is still on its step, `launchd.py resume <repo> --slug <slug>` cancels the
 request and nothing restarts. Once it has stopped, the same command clears the request and starts
 the agent again.
 
@@ -174,9 +204,11 @@ All in `<repo>/.factory/`:
 |---|---|
 | `state.json` | Status (`running`, `sleeping`, `paused`, `needs-user`, `done`, `stopped`), the step in flight, plan usage, limits in force |
 | `pause` | Present while a pause is asked; removed by `resume` or when the run is done |
-| `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `paused`, `done` |
+| `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `paused`, `suite-red`, `files-moved`, `done` |
 | `milestones.json` | Each milestone's state and its tickets |
-| `tickets.json` | Each ticket's state, model tier, gate failures and commit |
+| `tickets.json` | Each ticket's state, model tier, gate failures and commit; repair links and kept files |
+| `suite.json` | The last suite check: command, HEAD, red or green, red test ids |
+| `suite.jsonl` | One line per suite check: counts, new red ids, the repair ticket added |
 | `runs.jsonl` | One line per session: role, model, effort, time, cost, tokens, outcome |
 | `gates.jsonl` | One line per gate: pass or fail, size, first lines of output |
 | `verify.jsonl` | One line per verify: checks passed and failed |

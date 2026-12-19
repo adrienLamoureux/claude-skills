@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from store import Store, StoreError, parse_verdict  # noqa: E402
+from store import CONTRACT_RULE, DEFAULTS, Store, StoreError, parse_verdict  # noqa: E402
 
 TEST = "python3 -m unittest spec.test_a tests.test_basic"
 
@@ -311,6 +311,199 @@ class ReconcileReopenTests(Base):
         self.assertEqual((a["state"], a["round"], a["gate_failures"], a["judged"]), ("todo", 3, 0, False))
         self.assertEqual(store.get("b")["round"], 1)
         self.assertEqual(store.reopen(), [])
+
+
+class LadderTests(Base):
+    def outside(self, **over) -> dict:
+        v = {"action": "outside", "file": "web/Studio.test.tsx", "change": "use the new shape", "reason": "stale"}
+        v.update(over)
+        return v
+
+    def blocked(self, *extra: dict) -> Store:
+        """alpha failed twice, was judged and kept its files; ready for an outside verdict."""
+        store = self.make(ticket("alpha"), *extra)
+        store.gate_failed("alpha", ["x"])
+        store.gate_failed("alpha", ["y"])
+        store.keep("alpha", "q-1")
+        return store
+
+    def waiting(self) -> Store:
+        store = self.blocked()
+        store.apply_verdict("alpha", self.outside())
+        return store
+
+    def test_only_size_goes_to_trim_once(self) -> None:
+        store = self.make()
+        store.keep("alpha", "q-1")
+        self.assertEqual(store.gate_failed("alpha", ["size"], only_size=True), "trim")
+        t = store.get("alpha")
+        self.assertEqual((t["trimmed"], t["restore"], t["round"], t["last_failure"]), (True, False, 2, ["size"]))
+        self.assertEqual(store.current()["id"], "alpha")
+        self.assertEqual(store.gate_failed("alpha", ["size"], only_size=True), "todo")
+        self.assertEqual((t["gate_failures"], t["tier"]), (1, 1))
+        store.apply_verdict("alpha", {"action": "sharpen", "body": "n", "reason": "r"})
+        self.assertEqual((t["trimmed"], t["note"]), (False, ""))
+        self.assertEqual(store.gate_failed("alpha", ["size"], only_size=True), "trim")
+
+    def test_trim_not_counted_as_failure(self) -> None:
+        store = self.make()
+        store.gate_failed("alpha", ["size"], only_size=True)
+        t = Store(store.path).get("alpha")
+        self.assertEqual((t["state"], t["gate_failures"], t["tier"], t["judged"]), ("trim", 0, 0, False))
+
+    def test_outside_creates_repair_and_waits(self) -> None:
+        store = self.blocked(ticket("z"))
+        self.assertEqual(store.apply_verdict("alpha", self.outside(file="./web/Studio.test.tsx")), "wait")
+        a, r = store.get("alpha"), store.get("repair-1")
+        self.assertEqual((a["state"], a["judged"], a["gate_failures"], a["waits_for"], a["round"]),
+                         ("wait", True, 0, "repair-1", 3))
+        self.assertEqual((r["title"], r["owns"], r["test"], r["repair_for"], r["state"], r["max_lines"]),
+                         ("Repair web/Studio.test.tsx for alpha", ["web/Studio.test.tsx"], TEST, "alpha", "todo", 200))
+        for part in ("stale", "Change web/Studio.test.tsx: use the new shape", "do not edit them.", CONTRACT_RULE):
+            self.assertIn(part, r["body"])
+        self.assertEqual(self.states(store), ["repair-1=todo", "alpha=wait", "z=todo"])
+        self.assertEqual(Store(store.path).tickets, store.tickets)
+        self.assertEqual(store.current()["id"], "repair-1")
+
+    def test_wait_ticket_gated_after_repair_done(self) -> None:
+        store = self.waiting()
+        store.gate_passed("repair-1", "abc")
+        a = store.current()
+        self.assertEqual((a["id"], a["state"], a["restore"], a["waits_for"], a["kept"]), ("alpha", "gate", True, "", "q-1"))
+        self.assertEqual(Store(store.path).get("alpha")["state"], "gate")
+
+    def test_wait_ticket_needs_user_when_repair_dropped(self) -> None:
+        for how in ("dropped", "missing"):
+            store = self.waiting()
+            if how == "dropped":
+                store.mark("repair-1", "dropped")
+            else:
+                store.tickets = [t for t in store.tickets if t["id"] != "repair-1"]
+            self.assertIsNone(store.current(), how)
+            a = store.get("alpha")
+            self.assertEqual((a["state"], a["note"]), ("needs-user", "its repair repair-1 was dropped"), how)
+
+    def test_failed_outside_repair_is_dropped(self) -> None:
+        store = self.waiting()
+        self.assertEqual(store.gate_failed("repair-1", ["x"]), "todo")
+        self.assertEqual(store.gate_failed("repair-1", ["x"]), "judge")
+        store.apply_verdict("repair-1", {"action": "sharpen", "body": "n", "reason": "r"})
+        self.assertEqual(store.gate_failed("repair-1", ["x"]), "dropped")
+        self.assertIsNone(store.current())
+        self.assertEqual(store.get("alpha")["note"], "its repair repair-1 was dropped")
+        self.assertEqual(store.gate_failed("repair-1", ["x"], only_size=True), "dropped")
+        self.assertEqual(store.get("repair-1")["trimmed"], False)
+
+    def test_repair_ticket_cannot_ask_outside_or_split(self) -> None:
+        store = self.waiting()
+        store.add_repair(title="T", body="B", owns=["pkg/a.py"], test=TEST, repairs=["t1"])
+        for tid in ("repair-1", "repair-2"):
+            store.get(tid)["kept"] = "q-9"
+            before = json.dumps(store.tickets)
+            for v in (self.outside(), {"action": "split", "reason": "r", "tickets": [
+                    {"id": "s1", "title": "t", "body": "b", "owns": ["web/Studio.test.tsx"]},
+                    {"id": "s2", "title": "t", "body": "b", "owns": ["web/Studio.test.tsx"]}]}):
+                with self.assertRaises(StoreError):
+                    store.apply_verdict(tid, v)
+            self.assertEqual(json.dumps(store.tickets), before)
+
+    def test_outside_rejections_leave_store_unchanged(self) -> None:
+        store = self.blocked()
+        before = json.dumps(store.tickets)
+        bad = {"owned file": self.outside(file="pkg/a.py"), "owned by glob": self.outside(file="pkg/b.py"),
+               "glob": self.outside(file="web/*.test.tsx"), "empty file": self.outside(file="./"),
+               "empty change": self.outside(change=" "), "empty reason": self.outside(reason=""),
+               "no file": {"action": "outside", "change": "c", "reason": "r"},
+               "int file": self.outside(file=3), "parent dir": self.outside(file="../x.py")}
+        for name, v in bad.items():
+            with self.subTest(name), self.assertRaises(StoreError):
+                store.apply_verdict("alpha", v)
+            self.assertEqual(json.dumps(store.tickets), before, name)
+        store.get("alpha")["kept"] = ""
+        before = json.dumps(store.tickets)
+        with self.assertRaises(StoreError):
+            store.apply_verdict("alpha", self.outside())
+        self.assertEqual(json.dumps(store.tickets), before)
+
+    def test_rebuild_drops_the_open_repair(self) -> None:
+        store = self.waiting()
+        store.rebuild("alpha")
+        a = Store(store.path).get("alpha")
+        self.assertEqual((a["state"], a["kept"], a["restore"], a["waits_for"], a["round"], a["gate_failures"]),
+                         ("todo", "", False, "", 4, 0))
+        r = store.get("repair-1")
+        self.assertEqual((r["state"], r["note"]), ("dropped", "the blocked ticket is built again"))
+        store.mark("alpha", "trim")
+        store.keep("alpha", "q-2")
+        store.rebuild("alpha")
+        self.assertEqual((store.get("alpha")["state"], store.get("alpha")["tier"]), ("todo", 2))
+
+    def test_split_parent_failing_again_needs_user(self) -> None:
+        store = self.make()
+        store.apply_verdict("alpha", {"action": "split", "reason": "r", "tickets": [
+            {"id": "a1", "title": "t", "body": "b", "owns": ["pkg/a.py"]},
+            {"id": "a2", "title": "t", "body": "b", "owns": ["pkg/b.py"]}]})
+        self.assertTrue(store.get("alpha")["judged"])
+        store.mark("a1", "done")
+        store.mark("a2", "done")
+        self.assertEqual(store.current()["id"], "alpha")
+        self.assertEqual(store.gate_failed("alpha", ["x"]), "needs-user")
+
+    def test_repair_id_skips_taken(self) -> None:
+        store = self.make(ticket("repair-1"))
+        self.assertEqual(store.add_repair(title="T", body="B", owns=["a.py"], test=TEST, taken=frozenset({"repair-2"})),
+                         "repair-3")
+        self.assertEqual(store.add_repair(title="T", body="B", owns=["a.py"], test=TEST), "repair-2")
+        with self.assertRaises(StoreError):
+            store.add_repair(title="", body="B", owns=["a.py"], test=TEST)
+        self.assertEqual(len(store.tickets), 3)
+
+    def test_repair_tries_counts_all_states(self) -> None:
+        store = self.make(ticket("a"), ticket("b"))
+        store.mark("a", "done")
+        r1 = store.add_repair(title="T", body="B", owns=["a.py"], test=TEST, repairs=["t1", "t2"])
+        r2 = store.add_repair(title="T", body="B", owns=["a.py"], test=TEST, repairs=["t1"])
+        self.assertEqual(store.open_repairs(), {"t1", "t2"})
+        store.mark(r1, "dropped")
+        store.mark(r2, "done")
+        self.assertEqual(store.open_repairs(), set())
+        self.assertEqual(store.repair_tries(), {"t1": 2, "t2": 1})
+        self.assertEqual(self.states(store), ["a=done", "repair-2=done", "repair-1=dropped", "b=todo"])
+
+    def test_by_commit(self) -> None:
+        store = self.make(ticket("a"), ticket("b"))
+        store.gate_passed("b", "abcdef1234")
+        self.assertEqual(store.by_commit("abcdef1")["id"], "b")
+        self.assertEqual(store.by_commit("abcdef1234")["id"], "b")
+        self.assertIsNone(store.by_commit("ffffff"))
+        self.assertIsNone(store.by_commit(""))
+
+    def test_old_file_without_new_keys_loads(self) -> None:
+        old = {k: v for k, v in DEFAULTS.items() if k in ("state", "round", "tier", "gate_failures", "judged",
+                                                          "last_failure", "commit", "parent", "note")}
+        path = self.dir / "old.json"
+        path.write_text(json.dumps({"version": 1, "tickets": [{**ticket(), **old, "state": "judge"}]}))
+        t = Store(path).get("alpha")
+        self.assertEqual(t["state"], "judge")
+        for k in ("trimmed", "kept", "restore", "waits_for", "repair_for", "repairs"):
+            self.assertEqual(t[k], DEFAULTS[k])
+        t["repairs"].append("x")
+        self.assertEqual(DEFAULTS["repairs"], [])
+
+    def test_reopen_resets_the_ladder_keys(self) -> None:
+        store = self.waiting()
+        store.mark("alpha", "needs-user", "its repair repair-1 was dropped")
+        store.get("alpha").update(trimmed=True, restore=True, waits_for="repair-1")
+        self.assertEqual(store.reopen(), ["alpha"])
+        a = store.get("alpha")
+        self.assertEqual((a["trimmed"], a["restore"], a["waits_for"], a["note"]), (False, False, "", ""))
+
+    def test_reject_verdict_and_keep(self) -> None:
+        store = self.make()
+        store.keep("alpha", "q-1")
+        store.reject_verdict("alpha", "file is owned")
+        a = Store(store.path).get("alpha")
+        self.assertEqual((a["note"], a["kept"], a["restore"]), ("verdict rejected: file is owned", "q-1", True))
 
 
 if __name__ == "__main__":

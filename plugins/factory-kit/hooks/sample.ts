@@ -67,6 +67,21 @@ export const sample: FactoryReport = {
       outcome: 'pass',
       detail: '',
     },
+    {
+      kind: 'suite',
+      key: 'suite:3f9a1c2',
+      ticket: 'a',
+      role: null,
+      model: null,
+      effort: null,
+      t: 1797673670.0,
+      at: '12-19 12:04',
+      duration_s: null,
+      cost_usd: null,
+      tokens: null,
+      outcome: 'fail',
+      detail: '2 red, 1 new, 0 told',
+    },
   ],
 }
 

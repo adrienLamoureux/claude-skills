@@ -281,12 +281,12 @@ class VerifyCliTests(Base):
 
     def test_stale_app_group_killed(self) -> None:
         self.milestone("m1", {"ok-one": PASS_PY})
-        stale = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
-                                 start_new_session=True)
+        # a stand-in that keeps its name: a Homebrew python re-executes itself as Python.app after start
+        stale = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
         self.addCleanup(lambda: (stale.poll() is None) and stale.kill())
         self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / "app.json").write_text(
-            json.dumps({"pid": stale.pid, "pgid": stale.pid, "argv0": sys.executable}), encoding="utf-8")
+        (self.root / "app.json").write_text(  # an old record: no `start`
+            json.dumps({"pid": stale.pid, "pgid": stale.pid, "argv0": "/bin/sleep"}), encoding="utf-8")
         verify.run_verify(self.repo, self.root, ["m1"], self.cli_app(), 1)
         self.assertFalse((self.root / "app.json").exists())
         self.assertTrue(wait_dead(stale.pid))
