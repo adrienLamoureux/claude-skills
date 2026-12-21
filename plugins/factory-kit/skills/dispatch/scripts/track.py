@@ -63,8 +63,18 @@ def _dicts(items) -> list[dict]:
 
 def _milestones(fdir: Path) -> list[dict]:
     data = _json(fdir / "milestones.json", {})
-    return [m for m in _dicts(data.get("milestones", []) if isinstance(data, dict) else [])
-            if "id" in m]
+    raw = [m for m in _dicts(data.get("milestones", []) if isinstance(data, dict) else [])
+           if "id" in m]
+    if raw:
+        return raw
+    hdata = _json(fdir.parent / ".handoff" / "milestone.json", {})
+    out = []
+    for m in _dicts(hdata.get("milestones", []) if isinstance(hdata, dict) else []):
+        if "id" not in m:
+            continue
+        st = m.get("state", "unknown")
+        out.append({**m, "state": "done" if st == "accepted" else st})
+    return out
 
 
 def _tickets(fdir: Path) -> list[dict]:

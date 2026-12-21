@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Adrien's Claude Code skills: developer (plan-and-execute) and campaign (ReAct) families, attention and cognitive-load tools, engineering docs, résumé tailoring, plus pinned picks from Anthropic.",
-    "version": "1.6.0"
+    "version": "1.7.0"
   },
   "plugins": [
     {
@@ -23,7 +23,7 @@
     {
       "name": "factory-kit",
       "source": "./plugins/factory-kit",
-      "description": "Factory family: a plain Python loop that turns an approved charter into milestones, builds tickets one fresh headless session at a time, with script gates, hidden scenarios outside the repo, a judge after two failures, paced on plan usage and safe to kill and restart.",
+      "description": "Factory family (1.0): autonomous Client control plane (PM/BA/QA/Judge) that turns an approved charter into behavioral specs and hidden scenarios, invokes the external Engineering Orchestrator via .handoff/, verifies deliveries, and supports launchd, pause/resume, tracking, and a live run panel.",
       "category": "development"
     },
     {

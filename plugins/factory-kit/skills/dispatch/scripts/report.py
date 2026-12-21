@@ -161,23 +161,34 @@ def _progress(fdir: Path):
     counts = {"total": len(tickets), "done": n["done"], "dropped": n["dropped"], "needs_user": n["needs-user"],
               "open": len(tickets) - n["done"] - n["dropped"] - n["needs-user"]}
     data = _json(fdir / "milestones.json", {})
+    raw_ms = _dicts(data.get("milestones", []) if isinstance(data, dict) else [])
+    if raw_ms:
+        out = []
+        for m in raw_ms:
+            if "id" not in m:
+                continue
+            listed = m.get("tickets") if isinstance(m.get("tickets"), list) else []
+            ids = [t.get("id") if isinstance(t, dict) else t for t in listed]
+            out.append({"id": str(m["id"]), "state": _str(m.get("state")) or "unknown",
+                        "tickets_done": sum(1 for i in ids if state_of.get(i) == "done"), "tickets_total": len(ids)})
+        return counts, out
+    hdata = _json(fdir.parent / ".handoff" / "milestone.json", {})
     out = []
-    for m in _dicts(data.get("milestones", []) if isinstance(data, dict) else []):
+    for m in _dicts(hdata.get("milestones", []) if isinstance(hdata, dict) else []):
         if "id" not in m:
             continue
-        listed = m.get("tickets") if isinstance(m.get("tickets"), list) else []
-        ids = [t.get("id") if isinstance(t, dict) else t for t in listed]
-        out.append({"id": str(m["id"]), "state": _str(m.get("state")) or "unknown",
-                    "tickets_done": sum(1 for i in ids if state_of.get(i) == "done"), "tickets_total": len(ids)})
+        st = _str(m.get("state")) or "unknown"
+        if st == "accepted":
+            st = "done"
+        out.append({"id": str(m["id"]), "state": st,
+                    "tickets_done": 1 if st == "done" else 0, "tickets_total": 1})
     return counts, out
 
 
 def _defaults(backend: str) -> dict:
-    try:
-        from backends import get_backend
-        return dict(get_backend(backend).default_limits)
-    except Exception:  # noqa: BLE001 - an unknown backend has no defaults
-        return {}
+    if backend == "claude":
+        return {"five_hour": 0.85, "seven_day": 0.70}
+    return {}
 
 
 def _windows(state: dict, fdir: Path, now: float) -> list:

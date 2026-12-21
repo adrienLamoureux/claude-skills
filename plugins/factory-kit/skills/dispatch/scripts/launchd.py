@@ -146,7 +146,7 @@ def validate_run_flags(repo: Path, slug: str, run_flags: list[str]) -> None:
         lines = err.getvalue().strip().splitlines()
         raise Usage(f"invalid dispatcher run flags: {lines[-1] if lines else 'rejected by dispatcher.py'}") from exc
     # argparse accepts shortened names (--state, --sl), which the raw-string check cannot see
-    if ns.state_dir is not None:
+    if getattr(ns, "state_dir", None) is not None:
         raise Usage("the state dir is fixed to <repo>/.factory; do not pass --state-dir after '--'")
     if ns.slug != slug:
         raise Usage(f"--slug after '--' ({ns.slug!r}) differs from --slug {slug!r}; pass it once, before '--'")

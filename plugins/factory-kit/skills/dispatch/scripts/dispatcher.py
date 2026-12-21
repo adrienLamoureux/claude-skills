@@ -1,26 +1,18 @@
-"""factory-kit dispatcher: runs the ticket loop, one fresh session per step (contract C5).
+#!/usr/bin/env python3
+"""factory-kit 1.0.0 autonomous outer loop.
 
-A plain loop, no LLM. The driver's ticket state picks each step: a builder session, a script
-gate (free, no session) or a judge session. With docs/charter.md in the repo and no --tickets,
-milestone mode adds plan, scenarios and fix sessions and a script verify around that loop. The
-dispatcher runs a session on the backend routed for its role, waits when that backend's allowance
-is high, survives kill -9 and restart, and notifies the user when it needs them. State lives in
-<state-dir> (default <repo>/.factory/): lock, state.json, tickets.json, milestones.json,
-runs.jsonl, gates.jsonl, verify.jsonl, notify.log, steps/, quarantine/.
+Drives the strict black-box Client <-> Engineering Orchestrator contract:
+  - Client (`Claude Code`): writes behavioral milestone specs (docs/spec.md),
+    independent hidden acceptance scenarios (<repo>.scenarios/<mid>/), verifies
+    deliveries, and accepts or rejects milestones.
+  - Engineering Orchestrator (`agy`): invoked as a single opaque call per round.
+    Claude Code never assumes or prescribes internal Engineering roles, models,
+    or stages.
 
-    python3 -I dispatcher.py run <repo> --slug <slug> [--tickets FILE] [--claude PATH] [--state-dir DIR]
-        [--scenarios-dir DIR] [--suite CMD] [--blind-wait-s S] [--max-tickets N] [--max-fix-tickets N] [--max-verify-rounds N] ...
-    python3 -I dispatcher.py status <repo> [--state-dir DIR]
-    python3 -I dispatcher.py reset <repo> [--state-dir DIR]   # clear failures, reopen blocked tickets
-    python3 -I dispatcher.py pause <repo> [--state-dir DIR]   # no lock: the run stops before its next session
-    python3 -I dispatcher.py resume <repo> [--state-dir DIR]  # no lock: clears the request only (launchd.py resume starts it)
+Writes .factory/state.json, runs.jsonl, verify.jsonl, and notify.log so launchd.py,
+track.py, report.py, and the Run Panel all work seamlessly.
 
-A pause lets the step in flight and its gate finish, then ends the run with status `paused` (exit 0). The
-request is the file <state-dir>/pause (pause.py); only `resume` and a run that ends `done` remove it.
-
-Exit codes: 0 done / needs the user / paused / stopped, 1 unexpected error, 2 usage or config
-error (message `factory: ...` on stderr), 75 another dispatcher holds the lock.
-Run the tests: python3 -I plugins/factory-kit/skills/dispatch/scripts/test_dispatcher.py
+Standard library only, Python 3.9+.
 """
 from __future__ import annotations
 
@@ -28,82 +20,136 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import shlex
+import shutil
 import signal
+import subprocess
 import sys
 import time
-import traceback
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from backends import BackendError, get_backend, load_config, route  # noqa: E402
-from driver import DriverError, FactoryDriver, UsageError, check_repo  # noqa: E402
-from identities import IDENTITIES_DIR  # noqa: E402
-from milestones import MAX_FIX_TICKETS, MAX_TICKETS, MAX_VERIFY_ROUNDS, MilestoneError, Milestones  # noqa: E402
-from pacing import usage_from_json, usage_to_json, wait_until  # noqa: E402
+from factory_tool import GIT_ID, run_verify_checks  # noqa: E402
+from handoff import (  # noqa: E402
+    BRIEF_FILE,
+    CHARTER_PATH,
+    HANDOFF_DIR,
+    MAP_PATH,
+    SPEC_PATH,
+    VERDICT_FILE,
+    HandoffError,
+    MilestoneStore,
+    atomic_write_json,
+    atomic_write_text,
+    extract_requirements,
+    git,
+    git_changed,
+    git_toplevel,
+    handoff_dir,
+    snapshot_baseline,
+)
 from pause import clear_pause, pause_requested, request_pause  # noqa: E402
-from runner import kill_group, orphan_alive, run_step  # noqa: E402
-from steps import SCRIPT_KINDS  # noqa: E402
-from store import Store, StoreError  # noqa: E402
-from tokens import compact_tokens  # noqa: E402
+from ratchets import append_quality_csv, generate_map  # noqa: E402
+from verify_run import load_manifest, scenarios_root  # noqa: E402
 
-EXIT_LOCKED = 75
-FALLBACK_WAIT_S = 900  # rate limited, but no usable reset time: the default of --blind-wait-s
-MAX_BLIND_LIMITS = 3  # waits per step key for a limit with no reset time; then each one counts as a failure
-
-
-def iso(t: float | None = None) -> str:
-    return datetime.fromtimestamp(time.time() if t is None else t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIBE_", "AWS_")
+SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
+SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
+DEFAULT_MIN_QUOTA = 0.15
+PARTNER_MARKERS = ("partner", "third", "claude", "anthropic", "gpt", "openai")
+_STOP_REQUESTED = False
 
 
-def state_dir(a: argparse.Namespace) -> Path:
-    return Path(a.state_dir) if a.state_dir else Path(a.repo).resolve() / ".factory"
+def _on_signal(signum: int, frame: object) -> None:
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
 
 
-def write_notify(d: Path, slug: str, kind: str, text: str) -> None:
-    """One line in notify.log, and the same on stderr."""
-    line = f"{iso()} factory {slug}: {kind} — {text}\n"
-    with open(d / "notify.log", "a", encoding="utf-8") as fh:
-        fh.write(line)
-    sys.stderr.write(line)
-    sys.stderr.flush()
-
-
-def resume_hint(repo: Path, slug: str, d: Path | None = None) -> str:
-    """The command that ends a pause and starts the run again."""
-    if d is not None and d.resolve() != (repo / ".factory").resolve():  # launchd.py reads only <repo>/.factory
-        return "to go on: " + shlex.join(["python3", "-I", str(HERE / "dispatcher.py"), "resume", str(repo),
-                                           "--state-dir", str(d)]) + " (then start the run again)"
-    return "to go on: " + shlex.join(["python3", "-I", str(HERE / "launchd.py"), "resume", str(repo), "--slug", slug])
-
-
-def limits_in_force(config: dict) -> dict:
-    """Each backend's usage limits as the run applies them (config.json and CLI overrides included)."""
-    out: dict = {}
-    for name, cfg in config["backends"].items():
-        try:
-            default = get_backend(name).default_limits
-        except BackendError:
-            default = {}
-        limits = cfg.get("limits", default) if isinstance(cfg, dict) else default
-        out[name] = {k: v for k, v in limits.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+def worker_env(base: Mapping[str, str]) -> Dict[str, str]:
+    """Strip credentials, PAYG API keys, and unrelated tool settings before calling Engineering."""
+    out: Dict[str, str] = {}
+    for key, val in base.items():
+        if key in SECRET_EXACT:
+            continue
+        if any(key.startswith(p) for p in SECRET_PREFIXES):
+            continue
+        if any(key.endswith(s) for s in SECRET_SUFFIXES):
+            continue
+        out[key] = val
+    out["PYTHONDONTWRITEBYTECODE"] = "1"
+    out["npm_config_yes"] = "false"
     return out
 
 
-def acquire_lock(d: Path):
-    """Return the open lock file (keep it referenced for the process lifetime), or None if held."""
+def _state_dir(repo: Path) -> Path:
+    d = Path(repo).resolve() / ".factory"
     d.mkdir(parents=True, exist_ok=True)
-    if not (d / ".gitignore").exists():
-        (d / ".gitignore").write_text("*\n", encoding="utf-8")
-    fh = open(d / "lock", "a+", encoding="utf-8")
+    gi = d / ".gitignore"
+    if not gi.exists():
+        gi.write_text("*\n", encoding="utf-8")
+    return d
+
+
+def _read_json(path: Path, default: dict) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else default
+    except (OSError, ValueError):
+        return default
+
+
+def _append_jsonl(path: Path, record: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+def _notify(fdir: Path, slug: str, kind: str, text: str) -> None:
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    line = f"{stamp} factory {slug}: {kind} — {text}"
+    with open(fdir / "notify.log", "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    print(line, file=sys.stderr, flush=True)
+
+
+def _write_state(
+    fdir: Path,
+    slug: str,
+    status: str,
+    message: str,
+    *,
+    step: Optional[dict] = None,
+    failures: int = 0,
+    usage: Optional[dict] = None,
+) -> None:
+    prev = _read_json(fdir / "state.json", {})
+    payload = {
+        "version": 1,
+        "slug": slug or str(prev.get("slug") or ""),
+        "status": status,
+        "message": message,
+        "step": step,
+        "script": None,
+        "last_beat": time.time(),
+        "pausable": True,
+        "limits": {},
+        "usage": usage if usage is not None else (prev.get("usage") if isinstance(prev.get("usage"), dict) else {}),
+        "failures": failures,
+    }
+    atomic_write_json(fdir / "state.json", payload)
+
+
+def _acquire_lock(fdir: Path):
+    fdir.mkdir(parents=True, exist_ok=True)
+    fh = open(fdir / "lock", "a+", encoding="utf-8")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         fh.close()
-        print(f"factory: another dispatcher holds {d / 'lock'}", file=sys.stderr)
         return None
     fh.seek(0)
     fh.truncate()
@@ -112,477 +158,512 @@ def acquire_lock(d: Path):
     return fh
 
 
-def load_state(d: Path, slug: str | None) -> dict:
-    st = {"version": 1, "pid": 0, "slug": slug or "", "status": "stopped", "step": None, "last_beat": 0,
-          "sleep_until": {}, "usage": {}, "failures": {}, "completed": [], "message": "", "limit_hits": {}}
-    path = d / "state.json"
-    if path.exists():
-        st.update(json.loads(path.read_text(encoding="utf-8")))
-    if not isinstance(st["limit_hits"], dict):
-        st["limit_hits"] = {}
-    if slug:
-        st["slug"] = slug
-    return st
+def _resolve_bin(explicit: Optional[str], env_key: str, name: str) -> str:
+    cand = explicit or os.environ.get(env_key) or shutil.which(name)
+    if not cand or not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+        raise HandoffError(f"executable not found for {name}: {cand or name}")
+    return cand
 
 
-def save_state(d: Path, st: dict) -> None:
-    tmp = d / "state.json.tmp"
-    tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
-    os.replace(tmp, d / "state.json")
+def _extract_windows(data: object) -> List[dict]:
+    if isinstance(data, list):
+        raw = data
+    elif isinstance(data, dict):
+        if "remaining_fraction" in data:
+            raw = [data]
+        else:
+            cand = data.get("windows") or data.get("buckets") or []
+            raw = list(cand.values()) if isinstance(cand, dict) else cand
+    else:
+        return []
+    return [w for w in raw if isinstance(w, dict)]
 
 
-class Dispatcher:
-    def __init__(self, a: argparse.Namespace, config: dict) -> None:
-        self.a, self.config, self.slug = a, config, a.slug
-        # npx without a TTY assumes --yes and downloads a missing package; gates, verify, install
-        # and every session inherit this environment, so refuse that for all of them
-        os.environ["npm_config_yes"] = "false"
-        self.repo = Path(a.repo).resolve()
-        self.dir = state_dir(a)
-        self.driver = FactoryDriver(
-            self.repo, self.dir, tickets=Path(a.tickets) if a.tickets else None,
-            identities=Path(a.identities) if a.identities else IDENTITIES_DIR,
-            budget_usd=a.max_budget_usd, timeout_s=a.step_timeout_s, gate_timeout_s=a.gate_timeout_s,
-            scenarios_dir=Path(a.scenarios_dir) if a.scenarios_dir else None, max_tickets=a.max_tickets,
-            max_fix_tickets=a.max_fix_tickets, max_verify_rounds=a.max_verify_rounds, suite=a.suite)
-        self.st = load_state(self.dir, a.slug)
-        self.st["pausable"], self.st["limits"] = True, limits_in_force(config)
-        self.stopping = False
-        self.seq = max([r.get("seq", 0) for r in self.runs()], default=0)
-
-    # ---- files
-    def runs(self) -> list[dict]:
-        path = self.dir / "runs.jsonl"
-        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] \
-            if path.exists() else []
-
-    def save(self) -> None:
-        self.st["pid"] = os.getpid()
-        save_state(self.dir, self.st)
-
-    def set_status(self, status: str, message: str) -> None:
-        self.st["status"], self.st["message"] = status, message
-        self.save()
-
-    def beat(self) -> None:
-        self.st["last_beat"] = time.time()
-        self.save()
-
-    def notify(self, kind: str, text: str) -> None:
-        write_notify(self.dir, self.slug, kind, text)
-
-    def flush_alerts(self) -> None:
-        """Tell the user what the driver collected (red tests the factory will not repair), once."""
-        alerts, self.driver.alerts = self.driver.alerts, []
-        for text in alerts:
-            self.notify("suite-red", text)
-
-    def finish(self, status: str, kind: str, text: str) -> int:
-        self.notify(kind, text)
-        self.set_status(status, f"{kind}: {text}")
-        return 0
-
-    def record(self, rec: dict, out: dict) -> None:
-        line = {"seq": rec["seq"], "key": rec["key"], "ticket": rec["ticket"], "role": rec["role"],
-                "backend": rec["backend"], "model": rec["model"], "effort": rec.get("effort"),
-                "attempt": rec["attempt"], **out}
-        with open(self.dir / "runs.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(line) + "\n")
-        self.st["step"] = None
-        self.save()
-
-    def qdir(self, seq: int) -> Path:
-        return self.dir / "quarantine" / f"{seq:03d}"
-
-    # ---- start and stop
-    def recover(self) -> None:
-        """A step still set at startup did not finish cleanly: kill its orphan, quarantine, move on."""
-        rec = self.st.get("step")
-        if not rec:
-            self.recover_script()
-            return
-        if orphan_alive(rec.get("child_pid", 0), rec.get("child_pgid", 0), rec.get("binary", "")):
-            kill_group(rec["child_pgid"])
-        moved = self.driver.quarantine(self.qdir(rec["seq"]))
-        self.record(rec, {"start": rec.get("started", 0), "end": time.time(), "exit": None, "killed": None,
-                          "clean": False, "cost_usd": None, "tokens": None, "quarantined": moved,
-                          "outcome": "interrupted"})
-        self.seq = max(self.seq, rec["seq"])  # keep every run's seq unique: logs and quarantine are keyed by it
-
-    def recover_script(self) -> None:
-        """A suite or verify still marked as running at startup was killed: whatever it left in the tree
-        goes to quarantine, or the restart would refuse the dirty tree. A gate is never touched here: its
-        ticket's built files are in the tree. Nor is the tree when any ticket stands at its gate."""
-        script = self.st.get("script")
-        if not isinstance(script, dict) or script.get("kind") not in ("suite", "verify"):
-            return
-        if any(t["state"] == "gate" for t in self.driver.store.tickets):
-            return
-        base = str(script.get("key", script["kind"])).replace(":", "-").replace("/", "-") + "-killed"
-        n, name = 1, base
-        while (self.dir / "quarantine" / name).exists():  # a folder is never reused: a second kill must not overwrite
-            n += 1
-            name = f"{base}-{n}"
-        moved = self.driver.quarantine(self.dir / "quarantine" / name)
-        if moved:  # it may be the user's edit: say so
-            self.notify("files-moved", f"{len(moved)} file{'' if len(moved) == 1 else 's'} left in the tree by a run "
-                        f"that was killed were moved to quarantine/{name} of the state folder "
-                        f"({', '.join(moved[:5])}{', ...' if len(moved) > 5 else ''}); an edit of yours may be among them")
-
-    def on_signal(self, signum, frame) -> None:  # noqa: ARG002
-        self.stopping = True
-
-    def finish_stopped(self) -> int:
-        self.set_status("stopped", "stopped by signal")
-        return 0
-
-    # ---- loop
-    def run(self) -> int:
-        signal.signal(signal.SIGTERM, self.on_signal)
-        signal.signal(signal.SIGINT, self.on_signal)
-        try:
-            self.recover()
-            self.driver.require_clean()
-        except UsageError as exc:
-            print(f"factory: {exc}", file=sys.stderr)
-            return 2
-        except DriverError as exc:
-            return self.finish("needs-user", "driver-error", str(exc))
-        self.st["script"] = None
-        self.st["status"], self.st["message"] = "running", "started"
-        self.beat()
-        sessions = 0
-        while sessions < self.a.max_steps:
-            if self.stopping:
-                return self.finish_stopped()
-            before = self.seq
-            rc = self.iteration()
-            if rc is not None:
-                return rc
-            sessions += self.seq != before
-        self.set_status("stopped", f"max-steps {self.a.max_steps} reached")
-        return 0
-
-    def sleep_to(self, t: float, backend: str, why: str) -> None:
-        self.st["sleep_until"][backend] = t
-        self.beat()
-        self.set_status("sleeping", f"{why}; resumes {iso(t)}")
-        last = time.time()
-        while not self.stopping and not pause_requested(self.dir) and time.time() < t:
-            if time.time() - last >= self.a.heartbeat_s:
-                self.beat()
-                last = time.time()
-            time.sleep(max(0.0, min(self.a.heartbeat_s, t - time.time(), 1.0)))
-        self.st["sleep_until"][backend] = 0
-        if pause_requested(self.dir):  # the next iteration() stops the run
-            return
-        self.set_status("running", "resumed after wait")
-
-    def pause(self) -> int | None:
-        """Stop between steps: park the repo, say how to go on. A gate that waits has already run."""
-        dest = self.dir / "quarantine" / f"pause-{self.seq:03d}"
-        moved = self.driver.park(dest)
-        if not pause_requested(self.dir):  # cancelled while parking: the ticket is back to todo, go on
-            self.driver.keep_snapshot()  # park() deleted it; config a later kill leaves must not count as the user's
-            return None
-        text = resume_hint(self.repo, self.slug, self.dir) + (f"; {len(moved)} stray file(s) moved to {dest}" if moved else "")
-        return self.finish("paused", "paused", text)
-
-    def iteration(self) -> int | None:
-        a = self.a
-        try:
-            if pause_requested(self.dir) and self.driver.before_work():
-                return self.pause()
-            step = self.driver.next_step()
-        except DriverError as exc:
-            return self.finish("needs-user", "driver-error", str(exc))
-        if step.kind == "final":
-            clear_pause(self.dir)  # nothing is left to pause
-            return self.finish("done", "done", step.message)
-        if step.kind == "needs-user":
-            return self.finish("needs-user", "needs-user", step.message)
-        if step.kind in SCRIPT_KINDS:  # a free script check: no session, no pacing
-            self.st["script"] = {"key": step.key, "kind": step.kind, "ticket": step.ticket, "started": time.time()}
-            self.set_status("running", f"{step.key} {step.kind}")
-            try:
-                self.driver.run_script(step)
-            except DriverError as exc:
-                self.st["script"] = None
-                return self.finish("needs-user", "driver-error", str(exc))
-            self.st["script"] = None
-            self.save()
-            self.flush_alerts()
-            return None
-        failed = self.st["failures"].get(step.key, 0)
-        if failed >= a.max_failures:
-            return self.finish("needs-user", "step-failed",
-                               f"{step.key} failed {failed} times; fix the cause, then run reset")
-        name = route(self.config, step.role)
-        try:
-            backend = get_backend(name)
-            binary = backend.resolve_binary(a.claude if name == "claude" else None)
-            cfg = self.config["backends"].get(name, {})
-            req, timeout_s = self.driver.request(step, name)
-            cmd = backend.command(binary, req)
-            env = backend.env(os.environ, cfg)
-            env["FACTORY_ROLE"] = step.role  # real claude ignores it; fake claude picks the role's script
-        except (BackendError, DriverError) as exc:
-            return self.finish("needs-user", "backend-error", str(exc))
-        limits = cfg.get("limits", backend.default_limits)
-        until = wait_until(usage_from_json(self.st["usage"].get(name)), limits, int(time.time()))
-        if until is not None:
-            self.sleep_to(until + a.reset_slack_s, name, f"{name} allowance used up")
-            return None
-        return self.session(step, name, backend, binary, cmd, env, limits, req, timeout_s)
-
-    def session(self, step, name, backend, binary, cmd, env, limits, req, timeout_s) -> int | None:
-        a = self.a
-        self.seq += 1
-        seq, attempt = self.seq, self.st["failures"].get(step.key, 0) + 1
-        fname = f"{seq:03d}-{step.key.replace(':', '-')}-a{attempt}.jsonl"
-        hidden = step.kind == "scenarios" and self.driver.flow is not None
-        # the scenario writer's stream holds the scenarios' source: it goes beside them, outside
-        # the repo, and its path is not recorded in state.json (which sits in the repo)
-        log = self.driver.flow.sessions_dir() / fname if hidden else self.dir / "steps" / fname
-        rec = {"key": step.key, "ticket": step.ticket, "role": step.role, "kind": step.kind, "backend": name,
-               "model": req.model, "effort": req.effort, "attempt": attempt, "seq": seq, "child_pid": 0, "child_pgid": 0,
-               "binary": binary, "started": time.time(), "log": "" if hidden else str(log)}
-        self.st["step"] = rec
-        self.st["status"], self.st["message"] = "running", f"{step.key} on {name} (attempt {attempt})"
-        self.beat()
-        try:
-            self.driver.prepare(step)  # after state.json holds the step: a kill here is cleaned up by recover()
-        except DriverError as exc:
-            try:
-                moved = self.driver.quarantine(self.qdir(seq))
-            except DriverError:
-                moved = []
-            now = time.time()
-            self.record(rec, {"start": now, "end": now, "exit": None, "killed": None, "clean": False,
-                              "cost_usd": None, "tokens": None, "quarantined": moved, "outcome": "failed"})
-            return self.finish("needs-user", "driver-error", str(exc))
-        parser = backend.parser()
-
-        def on_start(pid: int, pgid: int) -> None:
-            rec["child_pid"], rec["child_pgid"], rec["started"] = pid, pgid, time.time()
-            self.beat()
-
-        def on_tick() -> str | None:
-            if self.stopping:
-                return "signal"
-            if time.time() - self.st["last_beat"] >= a.heartbeat_s:
-                self.beat()
-            if parser.rejected_at is not None and time.time() - parser.rejected_at >= a.limit_grace_s:
-                return "rate-limited"
-            return None
-
-        out = run_step(cmd, Path(step.cwd) if step.cwd else self.repo, env, log, on_start, parser.feed, on_tick, timeout_s,
-                       tick_s=min(1.0, a.heartbeat_s))
-        res = parser.result(out.exit_code)
-        if res.usage is not None:
-            self.st["usage"][name] = usage_to_json(res.usage)
-        clean = out.exit_code == 0 and out.killed is None and not res.is_error
-        fault = None
-        try:
-            moved = [] if clean else self.driver.quarantine(self.qdir(seq))
-        except DriverError as exc:
-            moved, fault = [], exc
-
-        def done(outcome: str) -> None:
-            self.record(rec, {"start": out.started, "end": out.ended, "exit": out.exit_code,
-                              "killed": out.killed, "clean": clean, "cost_usd": res.cost_usd,
-                              "tokens": compact_tokens(res.tokens), "quarantined": moved, "outcome": outcome})
-
-        if self.stopping:
-            done("interrupted")
-            return self.finish_stopped()
-        if fault is not None:
-            done("failed")
-            return self.finish("needs-user", "driver-error", str(fault))
-        try:
-            progressed = self.driver.after_session(step, clean, res.final_text)
-            self.flush_alerts()
-        except DriverError as exc:
-            done("failed")
-            return self.finish("needs-user", "driver-error", str(exc))
-        if res.auth_expired and not clean:
-            done("auth-expired")
-            return self.finish("needs-user", "auth-expired",
-                               "login expired; run `claude setup-token` or /login, then restart")
-        if progressed:
-            self.st["completed"].append(step.key)
-            self.st["limit_hits"].pop(step.key, None)
-            done("progressed")
-            return None
-        until, hits = None, self.st["limit_hits"].get(step.key, 0)
-        if res.rate_limited or out.killed == "stopped":
-            usage = res.usage or usage_from_json(self.st["usage"].get(name))
-            now = int(time.time())
-            until = wait_until(usage, limits, now)
-            if until is None and usage is not None:
-                until = max((w.resets_at for w in usage.windows.values() if w.resets_at > now), default=None)
-            if until is None and hits < MAX_BLIND_LIMITS:  # no reset time: wait 1, 4, 16 times the base, then fail
-                until = now + a.blind_wait_s * 4 ** hits
-                self.st["limit_hits"][step.key] = hits + 1
-        if until is not None:
-            done("rate-limited")
-            self.sleep_to(until + a.reset_slack_s, name, f"{name} rate limited")
-            return None
-        self.st["failures"][step.key] = attempt
-        done("timeout" if out.killed == "timeout" else "failed")
-        return None
+def _is_partner_window(win: dict) -> bool:
+    fields = [str(win[k]).lower() for k in ("name", "window", "pool", "provider", "model") if isinstance(win.get(k), str)]
+    hay = " ".join(fields)
+    return any(marker in hay for marker in PARTNER_MARKERS)
 
 
-def apply_overrides(config: dict, a: argparse.Namespace) -> None:
-    claude = config["backends"].setdefault("claude", {})
-    limits = claude.setdefault("limits", {})
-    for key, val in (("five_hour", a.five_hour_max), ("seven_day", a.weekly_max)):
-        if val is not None:
-            if not 0 <= val <= 1:
-                raise BackendError(f"{key} limit must be from 0 to 1")
-            limits[key] = val
-    if a.limit_wait_ms is not None:
-        claude["limit_wait_ms"] = a.limit_wait_ms
+def check_gemini_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str, str]) -> Tuple[bool, str, dict]:
+    """Check native Gemini quota only; never inspects or gates on partner pools."""
+    proc = subprocess.run(
+        [agy_bin, "usage", "--json"],
+        capture_output=True,
+        text=True,
+        env=worker_env(base_env),
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return True, f"usage check exited {proc.returncode}; proceeding", {}
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return True, "usage JSON unreadable; proceeding", {}
+    windows_out: Dict[str, dict] = {}
+    for win in _extract_windows(data):
+        if _is_partner_window(win):
+            continue
+        rem = win.get("remaining_fraction")
+        name = str(win.get("name") or win.get("window") or "quota")
+        if isinstance(rem, (int, float)) and not isinstance(rem, bool):
+            windows_out[name] = {"utilization": round(1.0 - float(rem), 4)}
+            if rem < min_remaining:
+                reset = win.get("reset_time") or "unknown reset"
+                return (
+                    False,
+                    f"low agy gemini quota on {name}: {rem:.2f} < {min_remaining:.2f} (reset: {reset})",
+                    {"agy": {"seen_at": time.time(), "windows": windows_out}},
+                )
+    usage = {"agy": {"seen_at": time.time(), "windows": windows_out}} if windows_out else {}
+    return True, "gemini quota ok", usage
+
+
+def _run_claude(claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int) -> Tuple[bool, str]:
+    argv = [
+        claude_bin, "-p", prompt,
+        "--model", model,
+        "--effort", effort,
+        "--output-format", "json",
+        "--permission-mode", "dontAsk",
+    ]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", npm_config_yes="false")
+    env.pop("CLAUDE_EFFORT", None)
+    env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+    proc = subprocess.run(
+        argv,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout).strip()[:2000]
+    try:
+        data = json.loads(proc.stdout)
+        return True, str(data.get("result") or data.get("text") or proc.stdout)
+    except ValueError:
+        return True, proc.stdout
+
+
+def _run_agy(
+    agy_bin: str,
+    prompt: str,
+    repo: Path,
+    *,
+    model: Optional[str],
+    effort: Optional[str],
+    settings: Optional[str],
+    wrapper: Optional[str],
+    conversation_id: str,
+    timeout_s: int,
+) -> Tuple[bool, str, str]:
+    argv: List[str] = []
+    if wrapper:
+        argv.extend(shlex.split(wrapper))
+    argv.extend([agy_bin, "-p", prompt, "--no-server", "--output-format", "json"])
+    if model:
+        argv.extend(["--model", model])
+    if effort:
+        argv.extend(["--effort", effort])
+    if settings:
+        argv.extend(["--settings", settings])
+    if conversation_id:
+        argv.extend(["--conversation", conversation_id])
+    proc = subprocess.run(
+        argv,
+        cwd=str(repo),
+        env=worker_env(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout).strip()[:2000], conversation_id
+    new_cid = conversation_id
+    text = proc.stdout
+    try:
+        data = json.loads(proc.stdout)
+        if isinstance(data, dict):
+            text = str(data.get("response") or data.get("result") or data.get("text") or proc.stdout)
+            cid = data.get("conversation_id") or data.get("conversationId")
+            if isinstance(cid, str) and cid:
+                new_cid = cid
+    except ValueError:
+        pass
+    return True, text, new_cid
+
+
+def _spec_prompt(repo: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are the Client PM/BA for {repo}. "
+        f"Read {CHARTER_PATH} and {MAP_PATH} (if present). "
+        f"Write {SPEC_PATH} for milestone {m['id']}: {m['outcome']}. "
+        "Use numbered behavioral requirements (R1, R2, ...), public interfaces, edge cases, and non-goals. "
+        "Do NOT prescribe internal architecture, tickets, roles, or file ownership."
+    )
+
+
+def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are independent Client QA. Read ONLY {repo / CHARTER_PATH} and {repo / SPEC_PATH} (never source code). "
+        f"Write black-box stdlib Python checks and scenarios.json (version 1) into {mdir} "
+        f"for milestone {m['id']}: {m['outcome']}. Print `SCENARIO: ...` on failure."
+    )
+
+
+def _engineering_prompt(repo: Path, m: Dict[str, object], rejected: bool) -> str:
+    if rejected:
+        return (
+            f"Remediate milestone {m['id']} (round {m['round']}) in {repo}. "
+            f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}. "
+            "You own all engineering decisions. Fix root causes cleanly, keep protected files untouched, "
+            "commit your changes, and mark delivered."
+        )
+    return (
+        f"Deliver milestone {m['id']} in {repo}. "
+        f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}. "
+        f"Work on branch factory/{m['id']}. You own all engineering decisions. "
+        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
+    )
+
+
+def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, sroot: Path) -> str:
+    """Execute one state transition. Returns: continue | waiting | quota-paused | needs-user | done | failed."""
+    slug = a.slug or store.slug
+    m = store.current()
+    if m is None:
+        clear_pause(fdir)
+        done_n = len(store.done_ids())
+        _write_state(fdir, slug, "done", f"{done_n} milestones accepted")
+        _notify(fdir, slug, "done", f"{done_n} milestones accepted")
+        return "done"
+
+    state = str(m["state"])
+    mid = str(m["id"])
+    rnd = int(m["round"])
+
+    if state == "needs-user":
+        msg = f"{mid} needs user intervention (see {HANDOFF_DIR}/{VERDICT_FILE})"
+        _write_state(fdir, slug, "needs-user", msg)
+        _notify(fdir, slug, "needs-user", msg)
+        return "needs-user"
+
+    if state == "spec":
+        key = f"{mid}:spec:{rnd}"
+        started = time.time()
+        _write_state(
+            fdir, slug, "running", f"writing spec for {mid}",
+            step={"key": key, "kind": "spec", "ticket": mid, "role": "client-pm", "model": "opus",
+                  "effort": "high", "attempt": rnd, "started": started},
+        )
+        claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
+        ok, out = _run_claude(claude_bin, _spec_prompt(repo, m), "opus", "high", repo, a.step_timeout_s)
+        _append_jsonl(fdir / "runs.jsonl", {
+            "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
+            "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
+            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+        })
+        if not ok:
+            _write_state(fdir, slug, "stopped", f"spec failed for {mid}", failures=1)
+            _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
+            return "failed"
+        if not (repo / SPEC_PATH).is_file():
+            _write_state(fdir, slug, "stopped", f"spec did not write {SPEC_PATH}", failures=1)
+            return "failed"
+        if not extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8")):
+            _write_state(fdir, slug, "stopped", f"{SPEC_PATH} has no R1.. requirements", failures=1)
+            return "failed"
+        store.mark_state("scenarios")
+        return "continue"
+
+    if state == "scenarios":
+        key = f"{mid}:scenarios:{rnd}"
+        started = time.time()
+        mdir = sroot / mid
+        mdir.mkdir(parents=True, exist_ok=True)
+        _write_state(
+            fdir, slug, "running", f"writing scenarios for {mid}",
+            step={"key": key, "kind": "scenarios", "ticket": mid, "role": "client-qa", "model": "sonnet",
+                  "effort": "medium", "attempt": rnd, "started": started},
+        )
+        claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
+        ok, out = _run_claude(claude_bin, _scenarios_prompt(repo, mdir, m), "sonnet", "medium", mdir, a.step_timeout_s)
+        _append_jsonl(fdir / "runs.jsonl", {
+            "key": key, "ticket": mid, "role": "client-qa", "backend": "claude", "model": "sonnet",
+            "effort": "medium", "attempt": rnd, "start": started, "end": time.time(),
+            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+        })
+        if not ok:
+            _write_state(fdir, slug, "stopped", f"scenarios failed for {mid}", failures=1)
+            _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
+            return "failed"
+        load_manifest(mdir)
+        changed = [p for p in git_changed(repo) if p.startswith("docs/")]
+        if changed:
+            git(repo, "add", *changed)
+            git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec", "-m", f"Factory-Spec: {mid}")
+        reqs = extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8"))
+        store.prepare_handoff(reqs, snapshot_baseline(repo))
+        return "continue"
+
+    if state in ("ready-for-engineering", "ready-for-shop", "rejected"):
+        rejected = state == "rejected"
+        if a.mode == "interactive":
+            skill = "/remediate" if rejected else "/craft"
+            msg = f"{mid} ({state}, round {rnd}) ready for Antigravity Orchestrator: run {skill}"
+            _write_state(fdir, slug, "stopped", msg)
+            print(f"factory: {msg}")
+            print(f"brief: {handoff_dir(repo) / BRIEF_FILE}")
+            return "waiting"
+        agy_bin = _resolve_bin(a.agy, "FACTORY_AGY", "agy")
+        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ)
+        if not ok_q:
+            _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
+            print(f"factory: paused — {reason}")
+            return "quota-paused"
+        key = f"{mid}:engineer:{rnd}"
+        started = time.time()
+        _write_state(
+            fdir, slug, "running", f"engineering {mid} (round {rnd})",
+            step={"key": key, "kind": "engineer", "ticket": mid, "role": "engineering",
+                  "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
+                  "attempt": rnd, "started": started},
+            usage=usage,
+        )
+        ok, out, new_cid = _run_agy(
+            agy_bin,
+            _engineering_prompt(repo, m, rejected=rejected),
+            repo,
+            model=a.agy_model,
+            effort=a.agy_effort,
+            settings=a.agy_settings,
+            wrapper=a.worker_wrapper,
+            conversation_id=str(m.get("engineering_conversation_id") or ""),
+            timeout_s=a.step_timeout_s,
+        )
+        if not ok and a.agy_fallback_model and a.agy_fallback_model != a.agy_model and re.search(
+            r"unknown model|model not found|unsupported model|invalid model", out, re.I
+        ):
+            ok, out, new_cid = _run_agy(
+                agy_bin,
+                _engineering_prompt(repo, m, rejected=rejected),
+                repo,
+                model=a.agy_fallback_model,
+                effort=a.agy_effort,
+                settings=a.agy_settings,
+                wrapper=a.worker_wrapper,
+                conversation_id=str(m.get("engineering_conversation_id") or ""),
+                timeout_s=a.step_timeout_s,
+            )
+        _append_jsonl(fdir / "runs.jsonl", {
+            "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
+            "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
+            "attempt": rnd, "start": started, "end": time.time(),
+            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+        })
+        m["engineering_conversation_id"] = new_cid
+        store.save()
+        if not ok:
+            _write_state(fdir, slug, "stopped", f"engineering failed for {mid}", failures=1)
+            _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
+            return "failed"
+        store.mark_state("delivered")
+        return "continue"
+
+    if state == "delivered":
+        key = f"{mid}:verify:{rnd}"
+        _write_state(fdir, slug, "running", f"verifying {mid} (round {rnd})")
+        summary = run_verify_checks(repo, store, sroot)
+        sc = summary.get("scenarios", {}) if isinstance(summary.get("scenarios"), dict) else {}
+        passed = sc.get("passed", []) if isinstance(sc.get("passed"), list) else []
+        failed_lines = sc.get("failed_lines", []) if isinstance(sc.get("failed_lines"), list) else []
+        _append_jsonl(fdir / "verify.jsonl", {
+            "t": time.time(), "key": key, "milestone": mid, "ok": bool(summary["ok"] and not summary["dirty"]),
+            "passed": len(passed), "failed": failed_lines,
+        })
+        if summary["ok"] and not summary["dirty"]:
+            atomic_write_text(repo / MAP_PATH, generate_map(repo))
+            rat = summary.get("ratchets", {}) if isinstance(summary.get("ratchets"), dict) else {}
+            append_quality_csv(
+                handoff_dir(repo) / "quality.csv",
+                mid,
+                rnd,
+                rat.get("metrics", {}) if isinstance(rat.get("metrics"), dict) else {},
+            )
+            git(repo, "add", MAP_PATH)
+            git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Factory-Accepted: {mid}")
+            store.accept("Automated Client verify passed all checks.")
+            print(f"factory: accepted {mid} (round {rnd})")
+            return "continue"
+        lines = [f"# Client Verdict — {mid} (round {rnd})", "", "**Status:** REJECTED", ""]
+        if summary["dirty"]:
+            lines += ["## Uncommitted files", "- Commit all changes before delivery."]
+        if summary["tamper"]:
+            lines += ["", "## Tamper violations"] + [f"- {x}" for x in summary["tamper"]]  # type: ignore[union-attr]
+        if summary["package_issues"]:
+            lines += ["", "## package.json issues"] + [f"- {x}" for x in summary["package_issues"]]  # type: ignore[union-attr]
+        if summary["app_error"]:
+            lines += ["", "## app.json error", f"- {summary['app_error']}"]
+        rat = summary.get("ratchets", {})
+        if isinstance(rat, dict) and rat.get("violations"):
+            lines += ["", "## Quality ratchet violations"] + [f"- {x}" for x in rat["violations"]]
+        suite = summary.get("suite", {})
+        if isinstance(suite, dict) and not suite.get("ok"):
+            lines += ["", "## Test suite failures"] + [f"- {x}" for x in suite.get("lines", [])]
+        if failed_lines:
+            lines += ["", "## Hidden acceptance failures"] + [str(x) for x in failed_lines]
+        updated = store.reject("\n".join(lines))
+        if updated["state"] == "needs-user":
+            msg = f"{mid} reached max rounds ({updated['max_rounds']}); needs-user"
+            _write_state(fdir, slug, "needs-user", msg)
+            _notify(fdir, slug, "needs-user", msg)
+            return "needs-user"
+        print(f"factory: rejected {mid}; moving to round {updated['round']}")
+        return "continue"
+
+    raise HandoffError(f"unexpected milestone state: {state}")
 
 
 def cmd_run(a: argparse.Namespace) -> int:
-    try:
-        check_repo(Path(a.repo))  # before the lock, so nothing is created in a wrong directory
-    except DriverError as exc:
-        print(f"factory: {exc}", file=sys.stderr)
-        return 2
-    d = state_dir(a)
-    lock = acquire_lock(d)  # noqa: F841 (held for the process lifetime)
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = False
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
+    repo = Path(a.repo).resolve()
+    if git_toplevel(repo) != repo:
+        raise HandoffError(f"{repo} is not a git repository toplevel")
+    fdir = _state_dir(repo)
+    lock = _acquire_lock(fdir)
     if lock is None:
-        return EXIT_LOCKED
-    if pause_requested(d):
-        st = load_state(d, a.slug)
-        if st["status"] == "paused":  # already parked and told: stay stopped. Anything else goes on to park first.
-            return stay_paused(d, st, Path(a.repo).resolve())
+        print("factory: another dispatcher holds .factory/lock", file=sys.stderr)
+        return 75
     try:
-        config = load_config(Path(a.config) if a.config else d / "config.json")
-        apply_overrides(config, a)
-        dispatcher = Dispatcher(a, config)
-    except (BackendError, DriverError) as exc:
-        print(f"factory: {exc}", file=sys.stderr)
+        store = MilestoneStore(repo)
+        slug = a.slug or store.slug
+        sroot = scenarios_root(repo, a.scenarios_dir)
+        _write_state(fdir, slug, "running", "started")
+        for _ in range(a.max_steps):
+            if _STOP_REQUESTED:
+                _write_state(fdir, slug, "stopped", "stopped by signal")
+                return 0
+            if pause_requested(fdir):
+                msg = f"paused — to go on: launchd.py resume {repo} --slug {slug}"
+                _write_state(fdir, slug, "paused", msg)
+                _notify(fdir, slug, "paused", msg)
+                return 0
+            outcome = _step_once(a, repo, fdir, store, sroot)
+            if outcome in ("done", "waiting", "quota-paused", "needs-user"):
+                return 0
+            if outcome == "failed":
+                return 1
+        _write_state(fdir, slug, "stopped", f"reached max-steps ({a.max_steps})")
+        return 0
+    finally:
+        lock.close()
+
+
+def cmd_status(a: argparse.Namespace) -> int:
+    repo = Path(a.repo).resolve()
+    state_file = repo / ".factory" / "state.json"
+    if not state_file.is_file():
+        print(f"factory: no state at {state_file}", file=sys.stderr)
         return 2
-    return dispatcher.run()
-
-
-def stay_paused(d: Path, st: dict, repo: Path) -> int:
-    """A start that finds a run already paused: say so on stderr, start nothing."""
-    sys.stderr.write(f"factory {st['slug']}: paused — {resume_hint(repo, st['slug'], d)}\n")
+    print(state_file.read_text(encoding="utf-8"), end="")
     return 0
 
 
 def cmd_pause(a: argparse.Namespace) -> int:
-    d = state_dir(a)
-    if not d.is_dir():
-        print(f"factory: no run at {d}", file=sys.stderr)
+    repo = Path(a.repo).resolve()
+    fdir = repo / ".factory"
+    state_file = fdir / "state.json"
+    if not state_file.is_file():
+        print(f"factory: no run at {fdir}", file=sys.stderr)
         return 2
-    try:
-        st = json.loads((d / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        st = {}
-    st = st if isinstance(st, dict) else {}
-    status = st.get("status")
+    state = _read_json(state_file, {})
+    if state.get("pausable") is not True:
+        print("factory: this run's dispatcher is older than 0.5.0 and cannot pause; reinstall its agent first", file=sys.stderr)
+        return 2
+    status = state.get("status")
     if status == "done":
         print("nothing to pause: the run is done")
         return 0
-    if status in ("running", "sleeping") and st.get("pausable") is not True:
-        print("factory: this run's dispatcher is older than 0.5.0 and cannot pause; reinstall its agent first",
-              file=sys.stderr)
-        return 2
-    request_pause(d)
-    step = st.get("step")
+    request_pause(fdir)
+    step = state.get("step")
     if status == "running" and isinstance(step, dict) and step.get("key"):
         print(f"pause asked: {step['key']} finishes first, then the run stops")
-    elif status == "running":
-        print("pause asked: the run stops before its next session or verify")
     elif status == "sleeping":
         print("pause asked: the run is waiting and stops within seconds")
+    elif status == "running":
+        print("pause asked: the run stops before its next session or verify")
     else:
         print("pause asked: no step is running; the run will not start until resume")
     return 0
 
 
 def cmd_resume(a: argparse.Namespace) -> int:
-    print("pause cleared" if clear_pause(state_dir(a)) else "no pause was asked")
-    return 0
-
-
-def cmd_status(a: argparse.Namespace) -> int:
-    path = state_dir(a) / "state.json"
-    if not path.exists():
-        print(f"factory: no state at {path}", file=sys.stderr)
-        return 2
-    print(path.read_text(encoding="utf-8"), end="")
+    repo = Path(a.repo).resolve()
+    fdir = repo / ".factory"
+    if clear_pause(fdir):
+        print("pause cleared")
+    else:
+        print("no pause was asked")
     return 0
 
 
 def cmd_reset(a: argparse.Namespace) -> int:
-    d = state_dir(a)
-    lock = acquire_lock(d)  # noqa: F841
-    if lock is None:
-        return EXIT_LOCKED
-    reopened: list[str] = []
-    try:
-        if (d / "tickets.json").exists():
-            reopened = Store(d / "tickets.json").reopen()
-        if (d / "milestones.json").exists():
-            reopened += Milestones(d / "milestones.json").reopen()
-    except (StoreError, MilestoneError) as exc:
-        print(f"factory: {exc}", file=sys.stderr)
-        return 2
-    st = load_state(d, None)
-    st.update(failures={}, limit_hits={}, status="stopped",
-              message=f"reset: failures cleared, reopened {', '.join(reopened) or 'nothing'}")
-    save_state(d, st)
+    repo = Path(a.repo).resolve()
+    fdir = _state_dir(repo)
+    store = MilestoneStore(repo)
+    m = store.current()
+    if m is not None and m.get("state") == "needs-user":
+        store.reopen()
+    slug = store.slug
+    _write_state(fdir, slug, "stopped", "reset", failures=0)
+    print(f"factory: reset {slug}")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="dispatcher.py", description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(prog="dispatcher.py", description="factory-kit 1.0.0 autonomous outer loop")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "status", "reset", "pause", "resume"):
+
+    r = sub.add_parser("run")
+    r.add_argument("repo")
+    r.add_argument("--slug")
+    r.add_argument("--mode", choices=("headless", "interactive"), default="headless")
+    r.add_argument("--scenarios-dir")
+    r.add_argument("--claude")
+    r.add_argument("--agy")
+    r.add_argument("--agy-model")
+    r.add_argument("--agy-fallback-model")
+    r.add_argument("--agy-effort")
+    r.add_argument("--agy-settings")
+    r.add_argument("--worker-wrapper")
+    r.add_argument("--min-quota", type=float, default=DEFAULT_MIN_QUOTA)
+    r.add_argument("--max-steps", type=int, default=40)
+    r.add_argument("--step-timeout-s", type=int, default=1800)
+    r.set_defaults(fn=cmd_run)
+
+    for name, fn in (("status", cmd_status), ("pause", cmd_pause), ("resume", cmd_resume), ("reset", cmd_reset)):
         sp = sub.add_parser(name)
         sp.add_argument("repo")
-        sp.add_argument("--state-dir")
-    r = sub.choices["run"]
-    r.add_argument("--slug", required=True)
-    r.add_argument("--tickets")
-    r.add_argument("--identities")
-    r.add_argument("--claude")
-    r.add_argument("--config")
-    r.add_argument("--five-hour-max", type=float)
-    r.add_argument("--weekly-max", type=float)
-    r.add_argument("--limit-wait-ms", type=int)
-    r.add_argument("--reset-slack-s", type=float, default=60)
-    r.add_argument("--step-timeout-s", type=int)
-    r.add_argument("--gate-timeout-s", type=float, default=600)
-    r.add_argument("--limit-grace-s", type=float, default=120)
-    r.add_argument("--max-budget-usd", type=float)
-    r.add_argument("--max-failures", type=int, default=3)
-    r.add_argument("--blind-wait-s", type=float, default=FALLBACK_WAIT_S,
-                   help="first wait after a limit with no known reset time; then 4 and 16 times that")
-    r.add_argument("--heartbeat-s", type=float, default=30)
-    r.add_argument("--max-steps", type=int, default=50)
-    r.add_argument("--scenarios-dir")
-    r.add_argument("--suite", help="command that runs every test of the repo; '' = off; default: the factory-app key")
-    r.add_argument("--max-tickets", type=int, default=MAX_TICKETS)
-    r.add_argument("--max-fix-tickets", type=int, default=MAX_FIX_TICKETS)
-    r.add_argument("--max-verify-rounds", type=int, default=MAX_VERIFY_ROUNDS)
+        sp.set_defaults(fn=fn)
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     a = build_parser().parse_args(argv)
     try:
-        return {"run": cmd_run, "status": cmd_status, "reset": cmd_reset, "pause": cmd_pause,
-                "resume": cmd_resume}[a.cmd](a)
-    except Exception:  # noqa: BLE001
-        traceback.print_exc()
-        return 1
+        return int(a.fn(a))
+    except HandoffError as exc:
+        print(f"factory: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

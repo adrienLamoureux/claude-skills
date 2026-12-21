@@ -1,1 +1,0 @@
-[{"id": "count-lines", "title": "Count lines with --lines", "body": "Make `python3 -m tally --lines FILE` print the number of lines in FILE. Without --lines keep counting words. Write the unit test in tests/test_lines.py.", "owns": ["tally/*.py", "tests/*.py"], "test": "python3 -m unittest discover -s tests -t .", "max_lines": 120}]
