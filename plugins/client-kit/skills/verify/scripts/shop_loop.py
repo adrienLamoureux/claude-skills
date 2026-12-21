@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Thin deterministic outer loop for Client (Claude) <-> Engineering Shop (Gemini).
+
+Modes:
+  interactive (default): runs Claude spec + scenarios + prepare, then stops with exit 0 and
+                         prints the prompt for running /craft in Antigravity Orchestrator.
+                         Re-run after delivery to verify and accept/reject.
+  headless:              runs the same loop end-to-end by calling `agy -p --no-server`
+                         (optionally wrapped via --worker-wrapper for OS user / container isolation)
+                         with a pre-flight `agy usage --json` quota check.
+
+Standard library only, Python 3.9+.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Tuple
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from client_tool import GIT_ID, run_verify_checks  # noqa: E402
+from handoff import (  # noqa: E402
+    BRIEF_FILE,
+    CHARTER_PATH,
+    HANDOFF_DIR,
+    MAP_PATH,
+    SPEC_PATH,
+    VERDICT_FILE,
+    HandoffError,
+    MilestoneStore,
+    atomic_write_text,
+    extract_requirements,
+    git,
+    git_changed,
+    git_toplevel,
+    handoff_dir,
+    snapshot_baseline,
+)
+from ratchets import append_quality_csv, generate_map  # noqa: E402
+from verify_run import load_manifest, scenarios_root  # noqa: E402
+
+SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIBE_", "AWS_")
+SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
+SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
+DEFAULT_MIN_QUOTA = 0.15
+
+
+def worker_env(base: Mapping[str, str]) -> Dict[str, str]:
+    """Strip credentials, PAYG API keys, and unrelated tool settings before calling a worker."""
+    out: Dict[str, str] = {}
+    for key, val in base.items():
+        if key in SECRET_EXACT:
+            continue
+        if any(key.startswith(p) for p in SECRET_PREFIXES):
+            continue
+        if any(key.endswith(s) for s in SECRET_SUFFIXES):
+            continue
+        out[key] = val
+    out["PYTHONDONTWRITEBYTECODE"] = "1"
+    out["npm_config_yes"] = "false"
+    return out
+
+
+def acquire_lock(d: Path):
+    d.mkdir(parents=True, exist_ok=True)
+    fh = open(d / "lock", "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+def _resolve_bin(explicit: Optional[str], env_key: str, name: str) -> str:
+    cand = explicit or os.environ.get(env_key) or shutil.which(name)
+    if not cand or not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+        raise HandoffError(f"executable not found for {name}: {cand or name}")
+    return cand
+
+
+def check_agy_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str, str]) -> Tuple[bool, str]:
+    """Return (ok_to_run, reason). Fails closed to False only when JSON reports remaining < min_remaining."""
+    proc = subprocess.run(
+        [agy_bin, "usage", "--json"],
+        capture_output=True,
+        text=True,
+        env=worker_env(base_env),
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return True, f"usage check exited {proc.returncode}; proceeding"
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return True, "usage JSON unreadable; proceeding"
+    windows = data if isinstance(data, list) else data.get("windows") or data.get("buckets") or []
+    if isinstance(data, dict) and "remaining_fraction" in data:
+        windows = [data]
+    if isinstance(windows, dict):
+        windows = list(windows.values())
+    for win in windows:
+        if not isinstance(win, dict):
+            continue
+        rem = win.get("remaining_fraction")
+        if isinstance(rem, (int, float)) and not isinstance(rem, bool) and rem < min_remaining:
+            reset = win.get("reset_time") or "unknown reset"
+            name = win.get("name") or win.get("window") or "quota"
+            return False, f"low agy quota on {name}: {rem:.2f} < {min_remaining:.2f} (reset: {reset})"
+    return True, "quota ok"
+
+
+def _run_claude(claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int) -> Tuple[bool, str]:
+    argv = [
+        claude_bin, "-p", prompt,
+        "--model", model,
+        "--effort", effort,
+        "--output-format", "json",
+        "--permission-mode", "dontAsk",
+    ]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", npm_config_yes="false")
+    env.pop("CLAUDE_EFFORT", None)
+    env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+    proc = subprocess.run(
+        argv,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout).strip()[:2000]
+    try:
+        data = json.loads(proc.stdout)
+        return True, str(data.get("result") or data.get("text") or proc.stdout)
+    except ValueError:
+        return True, proc.stdout
+
+
+def _run_agy(
+    agy_bin: str,
+    prompt: str,
+    repo: Path,
+    *,
+    model: Optional[str],
+    effort: Optional[str],
+    settings: Optional[str],
+    wrapper: Optional[str],
+    conversation_id: str,
+    timeout_s: int,
+) -> Tuple[bool, str, str]:
+    argv: List[str] = []
+    if wrapper:
+        argv.extend(shlex.split(wrapper))
+    argv.extend([agy_bin, "-p", prompt, "--no-server", "--output-format", "json"])
+    if model:
+        argv.extend(["--model", model])
+    if effort:
+        argv.extend(["--effort", effort])
+    if settings:
+        argv.extend(["--settings", settings])
+    if conversation_id:
+        argv.extend(["--conversation", conversation_id])
+    proc = subprocess.run(
+        argv,
+        cwd=str(repo),
+        env=worker_env(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout).strip()[:2000], conversation_id
+    new_cid = conversation_id
+    text = proc.stdout
+    try:
+        data = json.loads(proc.stdout)
+        if isinstance(data, dict):
+            text = str(data.get("response") or data.get("result") or data.get("text") or proc.stdout)
+            cid = data.get("conversation_id") or data.get("conversationId")
+            if isinstance(cid, str) and cid:
+                new_cid = cid
+    except ValueError:
+        pass
+    return True, text, new_cid
+
+
+def _spec_prompt(repo: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are the Client PM/BA for {repo}. "
+        f"Read {CHARTER_PATH} and {MAP_PATH} (if present). "
+        f"Write {SPEC_PATH} for milestone {m['id']}: {m['outcome']}. "
+        "Use numbered behavioral requirements (R1, R2, ...), public interfaces, edge cases, and non-goals. "
+        "Do NOT write internal tickets or file-ownership assignments."
+    )
+
+
+def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are independent Client QA. Read ONLY {repo / CHARTER_PATH} and {repo / SPEC_PATH} (never source code). "
+        f"Write black-box stdlib Python checks and scenarios.json (version 1) into {mdir} "
+        f"for milestone {m['id']}: {m['outcome']}. Print `SCENARIO: ...` on failure."
+    )
+
+
+def _craft_prompt(repo: Path, m: Dict[str, object], rejected: bool) -> str:
+    if rejected:
+        return (
+            f"Remediate milestone {m['id']} (round {m['round']}) in {repo}. "
+            f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}. "
+            "Fix root causes cleanly, keep charter/spec/pre-existing tests untouched, "
+            "re-run tests and ratchets, and commit your changes."
+        )
+    return (
+        f"Build milestone {m['id']} in {repo}. "
+        f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}. "
+        f"Work on branch shop/{m['id']}, write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, "
+        "pass all tests and quality ratchets, and commit your changes."
+    )
+
+
+def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: Path) -> str:
+    """Execute one state transition. Returns: continue | waiting-for-shop | quota-paused | needs-user | done | failed."""
+    m = store.current()
+    if m is None:
+        return "done"
+    state = str(m["state"])
+    mid = str(m["id"])
+
+    if state == "needs-user":
+        print(f"shop_loop: {mid} needs user intervention (see {HANDOFF_DIR}/{VERDICT_FILE})")
+        return "needs-user"
+
+    if state == "spec":
+        claude_bin = _resolve_bin(a.claude, "CLIENT_CLAUDE", "claude")
+        ok, msg = _run_claude(claude_bin, _spec_prompt(repo, m), "opus", "high", repo, a.step_timeout_s)
+        if not ok or not (repo / SPEC_PATH).is_file():
+            print(f"shop_loop: spec failed: {msg}", file=sys.stderr)
+            return "failed"
+        reqs = extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8"))
+        if not reqs:
+            print(f"shop_loop: {SPEC_PATH} has no numbered requirements (R1..)", file=sys.stderr)
+            return "failed"
+        store.mark_state("scenarios")
+        return "continue"
+
+    if state == "scenarios":
+        claude_bin = _resolve_bin(a.claude, "CLIENT_CLAUDE", "claude")
+        mdir = sroot / mid
+        mdir.mkdir(parents=True, exist_ok=True)
+        ok, msg = _run_claude(claude_bin, _scenarios_prompt(repo, mdir, m), "sonnet", "medium", mdir, a.step_timeout_s)
+        if not ok:
+            print(f"shop_loop: scenarios failed: {msg}", file=sys.stderr)
+            return "failed"
+        try:
+            load_manifest(mdir)
+        except HandoffError as exc:
+            print(f"shop_loop: invalid scenarios manifest: {exc}", file=sys.stderr)
+            return "failed"
+        changed = [p for p in git_changed(repo) if p.startswith("docs/")]
+        if changed:
+            git(repo, "add", *changed)
+            git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec", "-m", f"Client-Spec: {mid}")
+        reqs = extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8"))
+        store.prepare_handoff(reqs, snapshot_baseline(repo))
+        return "continue"
+
+    if state in ("ready-for-shop", "rejected"):
+        if a.mode == "interactive":
+            skill = "/remediate" if state == "rejected" else "/craft"
+            print(f"shop_loop: {mid} ({state}, round {m['round']}) is ready for the Engineering Shop.")
+            print(f"Open {repo} in Antigravity (Orchestrator mode) and run: {skill}")
+            print(f"Brief: {handoff_dir(repo) / BRIEF_FILE}")
+            return "waiting-for-shop"
+        agy_bin = _resolve_bin(a.agy, "CLIENT_AGY", "agy")
+        ok_q, reason = check_agy_quota(agy_bin, a.min_quota, os.environ)
+        if not ok_q:
+            print(f"shop_loop: paused — {reason}")
+            return "quota-paused"
+        ok, out, new_cid = _run_agy(
+            agy_bin,
+            _craft_prompt(repo, m, rejected=(state == "rejected")),
+            repo,
+            model=a.agy_model,
+            effort=a.agy_effort,
+            settings=a.agy_settings,
+            wrapper=a.worker_wrapper,
+            conversation_id=str(m.get("shop_conversation_id") or ""),
+            timeout_s=a.step_timeout_s,
+        )
+        m["shop_conversation_id"] = new_cid
+        store.save()
+        if not ok:
+            print(f"shop_loop: agy failed: {out}", file=sys.stderr)
+            return "failed"
+        store.mark_state("delivered")
+        return "continue"
+
+    if state == "delivered":
+        summary = run_verify_checks(repo, store, sroot)
+        if summary["ok"] and not summary["dirty"]:
+            atomic_write_text(repo / MAP_PATH, generate_map(repo))
+            rat = summary.get("ratchets", {}) if isinstance(summary.get("ratchets"), dict) else {}
+            append_quality_csv(
+                handoff_dir(repo) / "quality.csv",
+                mid,
+                int(m["round"]),
+                rat.get("metrics", {}) if isinstance(rat.get("metrics"), dict) else {},
+            )
+            git(repo, "add", MAP_PATH)
+            git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Client-Accepted: {mid}")
+            store.accept("Automated Client verify passed all checks.")
+            print(f"shop_loop: accepted {mid} (round {m['round']})")
+            return "continue"
+        # Build rejection verdict without leaking scenario source.
+        lines = [f"# Client Verdict — {mid} (round {m['round']})", "", "**Status:** REJECTED", ""]
+        if summary["dirty"]:
+            lines += ["## Uncommitted files", "- Commit all changes before delivery."]
+        if summary["tamper"]:
+            lines += ["", "## Tamper violations"] + [f"- {x}" for x in summary["tamper"]]  # type: ignore[union-attr]
+        if summary["package_issues"]:
+            lines += ["", "## package.json issues"] + [f"- {x}" for x in summary["package_issues"]]  # type: ignore[union-attr]
+        if summary["app_error"]:
+            lines += ["", "## app.json error", f"- {summary['app_error']}"]
+        rat = summary.get("ratchets", {})
+        if isinstance(rat, dict) and rat.get("violations"):
+            lines += ["", "## Quality ratchet violations"] + [f"- {x}" for x in rat["violations"]]
+        suite = summary.get("suite", {})
+        if isinstance(suite, dict) and not suite.get("ok"):
+            lines += ["", "## Test suite failures"] + [f"- {x}" for x in suite.get("lines", [])]
+        sc = summary.get("scenarios", {})
+        if isinstance(sc, dict) and sc.get("failed_lines"):
+            lines += ["", "## Hidden acceptance failures"] + [str(x) for x in sc["failed_lines"]]
+        updated = store.reject("\n".join(lines))
+        if updated["state"] == "needs-user":
+            print(f"shop_loop: {mid} reached max rounds ({updated['max_rounds']}); needs-user")
+            return "needs-user"
+        print(f"shop_loop: rejected {mid}; moving to round {updated['round']}")
+        return "continue"
+
+    raise HandoffError(f"unexpected milestone state: {state}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="shop_loop.py", description="Outer loop for Client <-> Engineering Shop")
+    p.add_argument("repo")
+    p.add_argument("--mode", choices=("interactive", "headless"), default="interactive")
+    p.add_argument("--scenarios-dir")
+    p.add_argument("--claude")
+    p.add_argument("--agy")
+    p.add_argument("--agy-model")
+    p.add_argument("--agy-effort")
+    p.add_argument("--agy-settings")
+    p.add_argument("--worker-wrapper")
+    p.add_argument("--min-quota", type=float, default=DEFAULT_MIN_QUOTA)
+    p.add_argument("--max-steps", type=int, default=24)
+    p.add_argument("--step-timeout-s", type=int, default=1800)
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    a = build_parser().parse_args(argv)
+    try:
+        repo = Path(a.repo).resolve()
+        if git_toplevel(repo) != repo:
+            raise HandoffError(f"{repo} is not a git repository toplevel")
+        lock = acquire_lock(handoff_dir(repo))
+        if lock is None:
+            print("shop_loop: another loop holds .handoff/lock", file=sys.stderr)
+            return 75
+        try:
+            store = MilestoneStore(repo)
+            sroot = scenarios_root(repo, a.scenarios_dir)
+            for _ in range(a.max_steps):
+                outcome = _step_once(a, repo, store, sroot)
+                if outcome in ("done", "waiting-for-shop", "quota-paused", "needs-user"):
+                    return 0
+                if outcome == "failed":
+                    return 1
+            print(f"shop_loop: reached max-steps ({a.max_steps})")
+            return 0
+        finally:
+            lock.close()
+    except HandoffError as exc:
+        print(f"shop_loop: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

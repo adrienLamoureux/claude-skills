@@ -211,6 +211,19 @@ little too long.
       with 3 waits for a limit with no reset time; the suite in the report, the tracker and the panel.
 - [ ] First real run with the suite check and a repair ticket.
 
+## Client ↔ Engineering Shop — `client-kit` 0.1.0 (branch `feat/client-shop`)
+
+**Goal:** pair Claude Code (Opus 5.5 PM/BA + Sonnet 5.5 black-box QA) with a Gemini Engineering Shop
+running Antigravity Orchestrator (`craft-kit` in `gemini-skills`), communicating strictly through
+the file-based `.handoff/` contract instead of micro-tickets.
+
+- [x] 0.1.0: `charter`, `spec`, `scenarios`, and `verify` skills; `client-pm` and `client-qa` agents;
+      stdlib scripts (`handoff.py`, `ratchets.py`, `verify_run.py`, `client_tool.py`, `shop_loop.py`)
+      with tamper detection, deploy/`npx -y` guards, AST quality ratchets, repo map generation,
+      hidden scenario execution, and interactive + headless (`agy -p --no-server`) outer loop.
+- [ ] Live 1-milestone trial with Antigravity Orchestrator (interactive first, then headless with
+      verified OS isolation wrapper and `agy usage --json` pacing).
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

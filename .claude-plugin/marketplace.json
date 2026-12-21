@@ -27,6 +27,12 @@
       "category": "development"
     },
     {
+      "name": "client-kit",
+      "source": "./plugins/client-kit",
+      "description": "Client family (PM / BA / QA): Claude Opus crafts charters and behavioral milestone specs, Sonnet writes hidden black-box acceptance scenarios, and deterministic scripts verify, ratchet quality, and accept or reject deliveries from a Gemini Engineering Shop (craft-kit).",
+      "category": "development"
+    },
+    {
       "name": "docs-kit",
       "source": "./plugins/docs-kit",
       "description": "Archon twin docs: one fact base rendered as an HTML page for engineers and a Markdown file for coding agents.",

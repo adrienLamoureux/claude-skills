@@ -1,0 +1,9 @@
+{
+  "name": "client-kit",
+  "description": "Client family (PM / BA / QA): Claude Opus crafts charters and behavioral milestone specs, Sonnet writes hidden black-box acceptance scenarios, and deterministic scripts verify, ratchet quality, and accept or reject deliveries from a Gemini Engineering Shop (craft-kit).",
+  "version": "0.1.0",
+  "author": { "name": "Adrien Lamoureux" },
+  "repository": "https://github.com/adrienLamoureux/claude-skills",
+  "license": "MIT",
+  "keywords": ["client", "pm", "ba", "qa", "handoff", "scenarios", "orchestrator", "gemini"]
+}
