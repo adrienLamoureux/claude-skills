@@ -21,12 +21,12 @@ STYLE = """<style>
 DEFS = ('<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" '
         'orient="auto-start-reverse"><path class="head" d="M2 1L8 5L2 9"/></marker></defs>')
 SPECS = {
-    "components": (410, "factory-kit components",
-                   "An optional launchd agent starts the dispatcher, a plain loop that runs gate and verify scripts and starts one fresh Claude session at a time by role. Sessions write the product repo and the hidden scenarios dir; the dispatcher keeps its state in .factory."),
+    "components": (560, "factory-kit components",
+                   "An optional launchd agent starts the dispatcher, a plain loop that runs gate and verify scripts and starts one fresh session at a time by role. Planner, scenario writer, senior judge and any step with no pool listed run on Claude. Builders, verifiers and the first judge may run on optional Codex and Vibe worker pools, each inside a locked sandbox that blocks the hidden files, other projects and browser data. Sessions write the product repo and the hidden scenarios dir; the dispatcher keeps its state in .factory."),
     "milestone": (290, "One milestone in factory-kit",
                   "Plan, then hidden scenarios, then build the tickets, then verify with the hidden checks. A pass moves to the next milestone; a fail makes fix tickets that go back to build, up to three rounds, then it waits for you."),
-    "ticket": (350, "One ticket: build, gate and escalation",
-               "A builder writes the ticket and a script gate checks owned paths, size and the test; a pass is one commit. A change that is only too big gets one trim. A first fail retries with a stronger model, a second fail goes to an Opus judge who sharpens or splits it; a fail after that waits for you. After the commit a script runs every test of the repo; a new red test makes a repair ticket that goes back to build."),
+    "ticket": (440, "One ticket: build, gate and escalation",
+               "A builder, on Claude or on a worker pool, writes the ticket and a script gate checks owned paths, size and the test; a pass is one commit. A change that is only too big gets one trim. A first fail retries with a stronger model. A second fail goes to a first judge on another worker model, who only gives advice; with no first judge it goes straight to the senior judge. If the next build fails too, or the first judge says drop, the Opus senior judge decides: sharpen, split or drop. A fail after that waits for you. After the commit a script runs every test of the repo; a new red test makes a repair ticket that goes back to build."),
     "launchd": (450, "launchd agent and tracker lifecycle",
                 "Your Claude session runs launchd.py install, which copies the skill, writes the plist and loads the launchd agent. The agent starts a wrapper that runs the dispatcher and, when the run is done, removes the plist and the agent. A tracker session that reports blocks on track.py wait, which reads .factory and writes timeline.md and track.json in the logs folder."),
 }

@@ -1,10 +1,10 @@
 {
   "name": "factory-kit",
-  "description": "Factory family: a plain Python loop that turns an approved charter into milestones, builds tickets one fresh headless session at a time, with script gates, hidden scenarios outside the repo, a judge after two failures, paced on plan usage and safe to kill and restart, with a live run panel and a pause between steps.",
-  "version": "0.6.0",
+  "description": "Factory family: a plain Python loop that turns an approved charter into milestones, builds tickets one fresh headless session at a time, with script gates, hidden scenarios outside the repo, optional Codex and Vibe worker pools inside a locked sandbox, a first and a senior judge after two failures, paced on plan usage and safe to kill and restart, with a live run panel and a pause between steps.",
+  "version": "0.7.0",
   "types": "./types/index.d.ts",
   "author": { "name": "Adrien Lamoureux" },
   "repository": "https://github.com/adrienLamoureux/claude-skills",
   "license": "MIT",
-  "keywords": ["dispatcher", "headless", "pacing", "launchd", "tickets", "charter", "milestones", "scenarios"]
+  "keywords": ["dispatcher", "headless", "pacing", "launchd", "tickets", "charter", "milestones", "scenarios", "codex", "vibe"]
 }

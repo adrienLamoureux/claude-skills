@@ -18,14 +18,16 @@ class UsageError(DriverError):
 @dataclass
 class Step:
     key: str  # "<ticket>:<kind>:<round>"; the suite: "suite:<first 7 of HEAD>"
-    kind: str  # build | trim | judge | gate | suite | plan | scenarios | verify | fix | final | needs-user
-    role: str  # builder | judge | planner | scenario-writer | verifier | ""
+    kind: str  # build | trim | first-judge | judge | gate | suite | plan | scenarios | verify | fix | final | needs-user
+    role: str  # builder | first-judge | judge | planner | scenario-writer | verifier | ""
     ticket: str  # a ticket id, or the milestone id for plan, scenarios, verify and fix; "" for the suite
     message: str = ""
     cwd: str = ""  # "" = the product repo
 
 
-ROLES = {"build": "builder", "trim": "builder", "judge": "judge", "gate": "", "suite": "", "plan": "planner",
-         "scenarios": "scenario-writer", "verify": "", "fix": "verifier"}
-LIST_STATES = {"todo": "build", "build": "build", "trim": "trim", "judge": "judge", "gate": "gate"}
+ROLES = {"build": "builder", "trim": "builder", "first-judge": "first-judge", "judge": "judge", "gate": "",
+         "suite": "", "plan": "planner", "scenarios": "scenario-writer", "verify": "", "fix": "verifier"}
+LIST_STATES = {"todo": "build", "build": "build", "trim": "trim", "first-judge": "first-judge", "judge": "judge",
+               "gate": "gate"}
 SCRIPT_KINDS = ("gate", "verify", "suite")
+JUDGE_KINDS = ("judge", "first-judge")  # role "judge" stays the senior judge (Claude); "first-judge" runs on a worker pool

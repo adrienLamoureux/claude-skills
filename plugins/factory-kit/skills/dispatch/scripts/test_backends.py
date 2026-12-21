@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -292,27 +293,107 @@ class ClaudeBackendTests(unittest.TestCase):
                     os.environ["FACTORY_CLAUDE"] = saved
 
 
-class CodexBackendTests(unittest.TestCase):
-    def test_every_method_raises(self) -> None:
-        codex = backends.get_backend("codex")
-        self.assertEqual(codex.name, "codex")
-        self.assertEqual(codex.default_limits, {})
-        req = StepRequest("p", "m", 1.0, "s", "replace", [], [])
-        calls = [
-            lambda: codex.resolve_binary(None),
-            lambda: codex.command("codex", req),
-            lambda: codex.env({}, {}),
-            lambda: codex.parser(),
-        ]
-        for call in calls:
-            with self.assertRaises(BackendError) as ctx:
-                call()
-            self.assertIn("not implemented in phase 1", str(ctx.exception))
+class StandIn:
+    """A worker backend with no process behind it."""
+
+    def __init__(self, name: str, efforts: tuple = ("low", "medium", "high")) -> None:
+        self.name = name
+        self.default_limits = {"daily": 0.9}
+        self.efforts = efforts
+        self.default_models = {"builder": ["m-small@low", "m-big@high"], "verifier": ["m-small@medium"],
+                               "first-judge": ["m-judge@high"]}
+        self.agent_files = ()
+
+
+class StandInModules:
+    """Put stand-in backend modules in sys.modules for `codex` and `vibe`; restore on exit."""
+
+    def __enter__(self):
+        self.saved = {n: sys.modules.get(n) for n in ("backend_codex", "backend_vibe")}
+        for name in ("codex", "vibe"):
+            module = types.ModuleType(f"backend_{name}")
+            module.BACKEND = StandIn(name)
+            sys.modules[f"backend_{name}"] = module
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for name, old in self.saved.items():
+            if old is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = old
+
+
+class BackendLookupTests(unittest.TestCase):
+    def test_backend_found_by_file_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "backend_zzfound.py").write_text("BACKEND = object()\n")
+            sys.path.insert(0, tmp)
+            try:
+                first = backends.get_backend("zzfound")
+                self.assertIs(backends.get_backend("zzfound"), first)  # imported once
+            finally:
+                sys.path.remove(tmp)
+                sys.modules.pop("backend_zzfound", None)
+        self.assertIs(backends.get_backend("claude"), backends.CLAUDE)
 
     def test_unknown_backend(self) -> None:
-        with self.assertRaises(BackendError) as ctx:
-            backends.get_backend("gpt")
-        self.assertEqual(str(ctx.exception), "backend gpt: unknown; known: claude, codex")
+        for name in ("gpt", "../x", "Codex", "", None):
+            with self.assertRaises(BackendError, msg=repr(name)) as ctx:
+                backends.get_backend(name)
+            self.assertIn("unknown", str(ctx.exception))
+
+    def test_stub_is_gone(self) -> None:
+        self.assertFalse(hasattr(backends, "CodexBackend"))
+        self.assertFalse(hasattr(backends, "NOT_IMPLEMENTED"))
+
+
+class WorkerHelperTests(unittest.TestCase):
+    def test_worker_env_drops_keys(self) -> None:
+        base = {"PATH": "/usr/bin", "HOME": "/h", "ANTHROPIC_API_KEY": "a", "CLAUDE_EFFORT": "x",
+                "CLAUDECODE": "1", "OPENAI_BASE_URL": "u", "CODEX_HOME": "c", "MISTRAL_API_KEY": "m",
+                "VIBE_HOME": "v", "AWS_PROFILE": "p", "GITHUB_TOKEN": "t", "MY_API_KEY": "k",
+                "SOME_SECRET": "s", "LANG": "C"}
+        env = backends.worker_env(base)
+        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/h", "LANG": "C", "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertIn("GITHUB_TOKEN", base)  # base untouched
+
+    def test_classify(self) -> None:
+        for text in ("You hit your Usage Limit", "Rate limit exceeded", "limit reached", "Quota exceeded",
+                     "Too Many Requests", "HTTP 429", "status 402"):
+            self.assertEqual(backends.classify(text), "limit", text)
+        for text in ("Not logged in", "please log in", "Login required", "401 Unauthorized", "Invalid API key",
+                     "Token expired"):
+            self.assertEqual(backends.classify(text), "auth", text)
+        self.assertEqual(backends.classify("401 unauthorized, rate limit"), "limit")  # limit wins
+        for text in ("", "all fine", "port 14290", "item 4012"):
+            self.assertEqual(backends.classify(text), "", text)
+        self.assertIs(backends.classify, pacing.classify)
+
+    def test_split_model(self) -> None:
+        self.assertEqual(backends.split_model("gpt-6.2-sol@medium"), ("gpt-6.2-sol", "medium"))
+        self.assertEqual(backends.split_model("devstral"), ("devstral", ""))
+
+    def test_step_fields_are_last_and_default(self) -> None:
+        req = StepRequest("p", "m", 1.0, "s", "replace", [], [])
+        self.assertEqual(req.role, "")
+        res = pacing.StepResult("claude", 0, None, None, None)
+        self.assertEqual((res.unavailable, res.raw_error), (False, ""))
+        self.assertEqual(list(StepRequest.__dataclass_fields__)[-1], "role")
+        self.assertEqual(list(pacing.StepResult.__dataclass_fields__)[-2:], ["unavailable", "raw_error"])
+
+    def test_lock_pool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = backends.Pool("p", "claude", Path(tmp) / "root", "", True, {}, {}, (), 100)
+            held = backends.lock_pool(pool)
+            self.assertIsNotNone(held)
+            self.assertEqual(oct((Path(tmp) / "root").stat().st_mode & 0o777), "0o700")
+            self.assertIsNone(backends.lock_pool(pool))
+            held.close()
+            again = backends.lock_pool(pool)
+            self.assertIsNotNone(again)
+            again.close()
+            self.assertEqual(pool.home, Path(tmp) / "root" / "home")
 
 
 class ConfigTests(unittest.TestCase):
@@ -333,7 +414,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = backends.load_config(Path(tmp) / "c.json")
             config["backends"]["claude"]["limits"]["five_hour"] = 0.1
-            config["routing"]["roles"]["x"] = "codex"
+            config["routing"]["roles"]["x"] = "claude"
             again = backends.load_config(Path(tmp) / "d.json")
             self.assertEqual(again["backends"]["claude"]["limits"]["five_hour"], 0.85)
             self.assertEqual(again["routing"]["roles"], {})
@@ -363,12 +444,13 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(BackendError):
                 backends.load_config(path)
 
-    def test_accepts_codex_route(self) -> None:
-        # codex is a known (stub) backend: loading succeeds, spawning fails later
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self.write(tmp, {"routing": {"roles": {"builder": "codex"}}})
-            config = backends.load_config(path)
-            self.assertEqual(backends.route(config, "builder"), "codex")
+    def test_worker_backend_needs_pools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, StandInModules():
+            for roles in ({"builder": "codex"}, {"builder": ["claude", "vibe"]}):
+                path = self.write(tmp, {"routing": {"roles": roles}})
+                with self.assertRaises(BackendError) as ctx:
+                    backends.load_config(path)
+                self.assertIn("needs `pools`", str(ctx.exception))
 
     def test_rejects_limits_outside_range(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -396,10 +478,173 @@ class ConfigTests(unittest.TestCase):
                 backends.load_config(self.write(tmp, {"routing": {"roles": []}}))
 
     def test_route(self) -> None:
-        config = {"routing": {"default": "claude", "roles": {"judge": "codex"}}}
-        self.assertEqual(backends.route(config, "judge"), "codex")
+        config = {"routing": {"default": "claude", "roles": {"judge": "claude"}}}
+        self.assertEqual(backends.route(config, "judge"), "claude")
         self.assertEqual(backends.route(config, "builder"), "claude")
         self.assertEqual(backends.route({"routing": {"default": "claude", "roles": {}}}, "x"), "claude")
+
+
+def pooled(**over: object) -> dict:
+    """A config with pools; `roles` and `pools` replace the example's."""
+    config = {"version": 1, "routing": {"default": "claude-plan", "roles": {
+        "builder": ["vibe-plan", "chatgpt-plan"]}},
+        "pools": {"claude-plan": {"backend": "claude"}, "chatgpt-plan": {"backend": "codex", "network": True},
+                  "vibe-plan": {"backend": "vibe"}}}
+    for key, value in over.items():
+        if key == "roles":
+            config["routing"]["roles"] = value
+        else:
+            config[key] = value
+    return config
+
+
+class PoolConfigTests(unittest.TestCase):
+    def write(self, tmp: str, data: object) -> Path:
+        path = Path(tmp) / "config.json"
+        path.write_text(json.dumps(data))
+        return path
+
+    def refused(self, config: dict, *words: str) -> None:
+        with StandInModules(), tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(BackendError) as ctx:
+                backends.load_config(self.write(tmp, config))
+        for word in words:
+            self.assertIn(word, str(ctx.exception))
+
+    def test_no_pools_key_is_060(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            config = backends.load_config(path)
+            self.assertNotIn("pools", config)
+            self.assertEqual(json.loads(path.read_text()), {
+                "version": 1, "routing": {"default": "claude", "roles": {}},
+                "backends": {"claude": {"limits": {"five_hour": 0.85, "seven_day": 0.70}, "limit_wait_ms": 60000}}})
+            self.assertEqual(backends.load_config(path), config)
+            self.assertEqual(backends.route(config, "builder"), "claude")
+            self.assertEqual(list(backends.load_pools(config)), ["claude-plan"])
+
+    def test_claude_alias_and_implicit_pool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = backends.load_config(self.write(tmp, {"routing": {"roles": {"planner": ["claude"]}}}))
+            self.assertEqual(backends.routes(config, "planner"), ["claude-plan"])
+            self.assertEqual(backends.routes(config, "builder"), ["claude-plan"])
+            pool = backends.load_pools(config)["claude-plan"]
+            self.assertEqual((pool.backend, pool.limits), ("claude", {"five_hour": 0.85, "seven_day": 0.70}))
+            self.assertEqual(pool.root, (Path.home() / ".factory-pools" / "claude-plan").resolve())
+            self.assertIsNone(backends.ladder_for(pool, "builder"))
+            explicit = backends.load_config(self.write(tmp, {"pools": {"main": {"backend": "claude"}}}))
+            self.assertEqual(sorted(backends.load_pools(explicit)), ["main"])
+            self.assertEqual(backends.routes(explicit, "builder"), ["main"])  # `claude` finds the only Claude pool
+
+    def test_claude_only_roles_refused_on_a_worker_pool(self) -> None:
+        for role in backends.CLAUDE_ONLY:
+            self.refused(pooled(roles={role: "vibe-plan"}), role, "Claude pool")
+        self.refused(pooled(routing={"default": "vibe-plan", "roles": {}}), "Claude pool")
+
+    def test_worker_backend_needs_pools(self) -> None:
+        self.refused({"routing": {"roles": {"builder": "vibe"}}}, "needs `pools`")
+
+    def test_first_judge_has_no_default(self) -> None:
+        with StandInModules(), tempfile.TemporaryDirectory() as tmp:
+            config = backends.load_config(self.write(tmp, pooled(roles={})))
+            self.assertEqual(backends.routes(config, "first-judge"), [])
+            self.assertEqual(backends.routes(config, "builder"), ["claude-plan"])
+            listed = backends.load_config(self.write(tmp, pooled(roles={"first-judge": "chatgpt-plan"})))
+            self.assertEqual(backends.routes(listed, "first-judge"), ["chatgpt-plan"])
+        self.refused(pooled(roles={"first-judge": ["claude-plan"]}), "first-judge", "worker pool")
+
+    def test_bad_effort_refused(self) -> None:
+        bad = pooled()
+        bad["pools"]["vibe-plan"]["models"] = {"builder": ["m@turbo"]}
+        self.refused(bad, "turbo")
+        good = pooled()
+        good["pools"]["vibe-plan"]["models"] = {"builder": ["m@high"]}
+        with StandInModules(), tempfile.TemporaryDirectory() as tmp:
+            backends.load_config(self.write(tmp, good))
+
+    def test_other_refusals(self) -> None:
+        self.refused(pooled(roles={"builder": ["nope"]}), "pool nope", "unknown")
+        self.refused(pooled(pools={"claude-plan": {"backend": "claude"}, "x": {"backend": "gpt"}}), "gpt")
+        extra = pooled()
+        extra["pools"]["vibe-plan"]["colour"] = "red"
+        self.refused(extra, "colour")
+        net = pooled()
+        net["pools"]["vibe-plan"]["network"] = True
+        self.refused(net, "network")
+        rel = pooled()
+        rel["pools"]["vibe-plan"]["binary"] = "vibe"
+        self.refused(rel, "absolute")
+        none = pooled(roles={"builder": "vibe-plan"})
+        none["pools"]["vibe-plan"]["models"] = {}
+        with StandInModules(), tempfile.TemporaryDirectory() as tmp:
+            sys.modules["backend_vibe"].BACKEND.default_models = {}
+            with self.assertRaises(BackendError) as ctx:
+                backends.load_config(self.write(tmp, none))
+        self.assertIn("no models for builder", str(ctx.exception))
+
+    def test_ladder_overrides_identity(self) -> None:
+        import identities
+        ident = identities.load_identity("builder")
+        ticket = {"id": "t", "title": "T", "body": "b", "owns": ["a.py"], "test": "x", "max_lines": 50,
+                  "last_failure": [], "tier": 0}
+        plain = identities.request(ident, ticket, "build", "claude", Path("/r"))
+        self.assertEqual(plain.role, "builder")
+        ladder = ["m-small@low", "m-big@high", "m-last"]
+        for tier, want in ((0, ("m-small", "low")), (1, ("m-big", "high")), (2, ("m-last", "medium")),
+                           (9, ("m-last", "medium"))):
+            req = identities.request(ident, dict(ticket, tier=tier), "build", "vibe", Path("/r"), ladder=ladder)
+            self.assertEqual((req.model, req.effort, req.role), (*want, "builder"))
+            sess = identities.session_request(identities.load_identity("planner"), "p", "vibe", tier, ladder=ladder)
+            self.assertEqual((sess.model, sess.effort), want)
+        pool = backends.Pool("p", "vibe", Path("/x"), "", True, {}, {"builder": ladder}, (), 100)
+        self.assertEqual(backends.ladder_for(pool, "builder"), ladder)
+
+    def test_shipped_pool_config_loads(self) -> None:
+        shipped = HERE.parent / "references" / "config.pools.json"
+        with StandInModules(), tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(json.loads(shipped.read_text())["pools"]["chatgpt-plan"],
+                             {"backend": "codex", "network": True})
+            config = backends.load_config(shipped)
+            pools = backends.load_pools(config)
+            self.assertEqual(sorted(pools), ["chatgpt-plan", "claude-plan", "vibe-plan"])
+            self.assertEqual(backends.routes(config, "builder"), ["vibe-plan", "chatgpt-plan"])
+            self.assertEqual(backends.routes(config, "verifier"), ["vibe-plan", "chatgpt-plan", "claude-plan"])
+            self.assertEqual(backends.routes(config, "first-judge"), ["chatgpt-plan", "vibe-plan"])
+            self.assertEqual(backends.routes(config, "judge"), ["claude-plan"])
+            codex = pools["chatgpt-plan"]
+            self.assertTrue(codex.network)
+            self.assertEqual(codex.max_turns, 100)
+            self.assertEqual(codex.home, codex.root / "home")
+            self.assertEqual(backends.ladder_for(codex, "builder"), ["m-small@low", "m-big@high"])
+            self.assertEqual(backends.route(config, "judge"), "claude")
+            with self.assertRaises(BackendError):
+                backends.route(config, "builder")  # the dispatcher cannot run workers yet
+
+    def test_pool_keys_are_read(self) -> None:
+        config = pooled()
+        config["pools"]["vibe-plan"].update({
+            "root": "~/somewhere/vibe", "binary": "~/bin/vibe", "limits": {"daily": 0.5},
+            "models": {"builder": ["x@low"]}, "deny": ["~/secret"], "max_turns": 7})
+        with StandInModules():
+            pool = backends.load_pools(config)["vibe-plan"]
+        self.assertEqual(pool.root, (Path.home() / "somewhere" / "vibe").resolve())
+        self.assertEqual(pool.binary, str((Path.home() / "bin" / "vibe").resolve()))
+        self.assertEqual((pool.limits, pool.models, pool.max_turns), ({"daily": 0.5}, {"builder": ["x@low"]}, 7))
+        self.assertEqual(pool.deny, (str((Path.home() / "secret").resolve()),))
+
+    def test_allow_is_read_like_deny(self) -> None:
+        config = pooled()
+        config["pools"]["vibe-plan"].update({"allow": ["~/shared/docs"], "deny": ["~/secret"]})
+        with StandInModules():
+            pool = backends.load_pools(config)["vibe-plan"]
+            self.assertEqual(pool.allow, (str((Path.home() / "shared" / "docs").resolve()),))
+            self.assertEqual(backends.load_pools(pooled())["vibe-plan"].allow, ())
+        iso = backends.Isolation(Path("/r"), (), (), True)
+        self.assertEqual((iso.guards, iso.read_only), ((), ()))
+        bad = pooled()
+        bad["pools"]["vibe-plan"]["allow"] = ["relative/dir"]
+        with StandInModules(), self.assertRaises(BackendError):
+            backends.load_pools(bad)
 
 
 if __name__ == "__main__":

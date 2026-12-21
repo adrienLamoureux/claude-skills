@@ -337,14 +337,13 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual([r["outcome"] for r in self.runs()], ["progressed"] * 3)
         self.assertNotIn("auth-expired", self.notify())
 
-    def test_codex_route_not_implemented(self):
+    def test_worker_route_without_pools_is_refused(self):
         self.state.mkdir()
         (self.state / "config.json").write_text(json.dumps({"routing": {"roles": {"builder": "codex"}}}))
         self.plan([])
         p = self.run_cli()
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("backend-error", self.notify())
-        self.assertIn("not implemented in phase 1", self.notify())
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("codex", p.stderr)  # "unknown" until backend_codex.py exists, then "needs `pools`"
         self.assertEqual(self.calls("start"), [])
         self.assert_fake_only()
 

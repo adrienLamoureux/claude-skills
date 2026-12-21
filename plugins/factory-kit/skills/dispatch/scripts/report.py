@@ -18,7 +18,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+from pacing import usage_from_json, wait_until  # noqa: E402
 from pause import pause_requested  # noqa: E402
+from pools import WHY  # noqa: E402
 from tokens import compact_tokens  # noqa: E402
 
 VERSION = 1
@@ -138,12 +140,12 @@ def _step(state: dict, now: float):
         key, started = rec["key"], _num(rec.get("started"))
         return {"key": key, "kind": _str(rec.get("kind")) or _kind(key), "ticket": _str(rec.get("ticket")),
                 "role": _str(rec.get("role")), "model": _str(rec.get("model")), "effort": _str(rec.get("effort")) or "",
-                "attempt": int(_num(rec.get("attempt")) or 0),
-                "age_s": round(now - started, 1) if started else None}
+                "attempt": int(_num(rec.get("attempt")) or 0), "pool": _str(rec.get("pool")),
+                "worker": _str(rec.get("worker")), "age_s": round(now - started, 1) if started else None}
     if isinstance(script, dict) and _str(script.get("key")):
         key, started = script["key"], _num(script.get("started"))
         return {"key": key, "kind": _str(script.get("kind")) or _kind(key), "ticket": _str(script.get("ticket")) or None,
-                "role": None, "model": None, "effort": "", "attempt": 0,
+                "role": None, "model": None, "effort": "", "attempt": 0, "pool": None, "worker": None,
                 "age_s": round(now - started, 1) if started else None}
     return None
 
@@ -180,24 +182,61 @@ def _defaults(backend: str) -> dict:
         return {}
 
 
+def _limit(name: str, backend: str, pool: str, run_limits: dict, config: dict, entry: dict):
+    """(limit, source): this run's figure, else the pool's or backend's in config.json, else the default."""
+    limit = _num(_dict(entry.get("limits")).get(name))
+    if limit is None:
+        limit = _num(_dict(run_limits.get(backend)).get(name))
+    if limit is not None:
+        return limit, "run"
+    cfg = _dict(_dict(_dict(config.get("pools")).get(pool)).get("limits")) if pool else {}
+    cfg = cfg or _dict(_dict(_dict(config.get("backends")).get(backend)).get("limits"))
+    limit = _num(cfg.get(name))
+    limit = limit if limit is not None else _num(_defaults(backend).get(name))
+    return limit, "config" if limit is not None else None
+
+
 def _windows(state: dict, fdir: Path, now: float) -> list:
     run_limits, config = _dict(state.get("limits")), _dict(_json(fdir / "config.json", {}))
+    pools = _dict(state.get("pools"))
+    # One row per pool when the state keeps pools, else one per backend as in 0.6.0 (pool null).
+    sources = ([(n, _str(_dict(e).get("backend")) or n, _dict(e).get("usage"), _dict(e)) for n, e in pools.items()]
+               if pools else [(None, b, u, {}) for b, u in _dict(state.get("usage")).items()])
     out = []
-    for backend, use in _dict(state.get("usage")).items():
+    for pool, backend, use, entry in sources:
         seen = _num(_dict(use).get("seen_at"))
         for name, w in _dict(_dict(use).get("windows")).items():
             w = _dict(w)
-            limit, source = _num(_dict(run_limits.get(backend)).get(name)), "run"
-            if limit is None:
-                cfg = _dict(_dict(_dict(config.get("backends")).get(backend)).get("limits"))
-                limit = _num(cfg.get(name))
-                limit = limit if limit is not None else _num(_defaults(backend).get(name))
-                source = "config"
+            limit, source = _limit(name, backend, pool, run_limits, config, entry)
             resets = _num(w.get("resets_at"))
-            out.append({"backend": str(backend), "name": str(name), "utilization": _num(w.get("utilization")),
-                        "limit": limit, "limit_source": source if limit is not None else None,
+            out.append({"backend": str(backend), "pool": pool, "name": str(name),
+                        "utilization": _num(w.get("utilization")), "limit": limit, "limit_source": source,
                         "resets_in_s": round(resets - now, 1) if resets else None,
                         "seen_age_s": round(now - seen, 1) if seen else None})
+    return out
+
+
+def _pools(state: dict, fdir: Path, now: float) -> list:
+    """One row per pool kept in state.json: ready, waiting (a block or a full window) or off."""
+    run_limits, config = _dict(state.get("limits")), _dict(_json(fdir / "config.json", {}))
+    out = []
+    for name, e in _dict(state.get("pools")).items():
+        e = _dict(e)
+        backend = _str(e.get("backend")) or ""
+        why, back = "", None
+        if _str(e.get("off")):
+            st, why = "off", e["off"]
+        else:
+            usage = usage_from_json(e["usage"]) if isinstance(e.get("usage"), dict) else None
+            names = usage.windows if usage else {}
+            limits = {n: lim for n in names for lim in [_limit(n, backend, name, run_limits, config, e)[0]]
+                      if lim is not None}
+            until = wait_until(usage, limits, int(now))
+            blocked = _num(e.get("blocked_until")) or 0
+            back = max(blocked if blocked > now else 0, until or 0) or None
+            st, why = ("waiting", _str(e.get("why")) or "limit") if back else ("ready", "")
+        out.append({"name": str(name), "backend": backend, "state": st, "why": why if why in WHY else "",
+                    "back_in_s": round(back - now, 1) if back else None})
     return out
 
 
@@ -206,7 +245,8 @@ def _at(t: float) -> str:
 
 
 def _op(kind, key, ticket, t, outcome, **kw) -> dict:
-    op = {"kind": kind, "key": key, "ticket": ticket, "role": None, "model": None, "effort": None, "t": t,
+    op = {"kind": kind, "key": key, "ticket": ticket, "role": None, "model": None, "effort": None,
+          "pool": None, "worker": None, "t": t,
           "at": _at(t), "duration_s": None, "cost_usd": None, "tokens": None, "outcome": outcome, "detail": ""}
     op.update(kw)
     return op
@@ -225,7 +265,8 @@ def _sessions(fdir: Path) -> list:
         start, end = _num(line.get("start")), _num(line.get("end"))
         runs.append({"key": _str(line.get("key")) or "", "ticket": _str(line.get("ticket")),
                      "role": _str(line.get("role")), "model": _str(line.get("model")),
-                     "effort": _str(line.get("effort")), "t": end or start or 0.0,
+                     "effort": _str(line.get("effort")), "pool": _str(line.get("pool")),
+                     "worker": _str(line.get("worker")), "t": end or start or 0.0,
                      "duration_s": round(end - start, 1) if start and end else None,
                      "cost_usd": _num(line.get("cost_usd")), "tokens": tokens,
                      "outcome": _str(line.get("outcome")) or ""})
@@ -242,7 +283,7 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
     requested = pause_requested(fdir)
     runs = _sessions(fdir)
     ops = [_op("session", r["key"], r["ticket"], r["t"], r["outcome"], role=r["role"], model=r["model"],
-               effort=r["effort"], duration_s=r["duration_s"], cost_usd=r["cost_usd"], tokens=r["tokens"])
+               effort=r["effort"], pool=r["pool"], worker=r["worker"], duration_s=r["duration_s"], cost_usd=r["cost_usd"], tokens=r["tokens"])
            for r in runs]
     for g in _jsonl(fdir / "gates.jsonl"):
         ops.append(_op("gate", _str(g.get("key")) or "", _str(g.get("ticket")), _num(g.get("t")) or 0.0,
@@ -266,6 +307,7 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
                      "pending": requested and status in ("running", "sleeping")},
            "tickets": tickets, "milestones": milestones, "totals": _group("total", runs),
            "by_role": _groups(runs, "role"), "by_model": _groups(runs, "model"),
+           "by_pool": _groups(runs, "pool"), "pools": _pools(state, fdir, now),
            "windows": _windows(state, fdir, now), "operations": ops[:last]}
     return _clean(rep, f"{repo}.scenarios")
 
@@ -319,7 +361,9 @@ def render(rep: dict) -> str:
     s = rep["step"]
     if s:
         who = " ".join(x for x in (s["role"], s["model"], s["effort"]) if x)
-        out.append(f"step: {s['key']}" + (f" ({who})" if who else "") + f", running {_span(s['age_s'])}")
+        where = " ".join(x for x in (s["pool"], s["worker"]) if x)
+        out.append(f"step: {s['key']}" + (f" ({who})" if who else "") + (f" on {where}" if where else "")
+                   + f", running {_span(s['age_s'])}")
     p = rep["pause"]
     out.append("pause: " + ("asked, the run stops after its current step" if p["pending"] else
                             "asked" if p["requested"] else "not asked" if p["supported"] else
@@ -329,20 +373,25 @@ def render(rep: dict) -> str:
     t = rep["tickets"]
     out.append(f"tickets: {t['done']} of {t['total']} done, {t['dropped']} dropped, "
                f"{t['needs_user']} need you, {t['open']} open")
+    for p in rep["pools"]:
+        out.append(f"pool {p['name']} ({p['backend']}): {p['state']}" + (f" ({p['why']})" if p["why"] else "")
+                   + ("" if p["back_in_s"] is None else f", back in {_span(p['back_in_s'])}"))
     for w in rep["windows"]:
-        line = f"usage {w['backend']} {w['name']}: {_pct(w['utilization'])}"
+        line = f"usage {w['pool'] or w['backend']} {w['name']}: {_pct(w['utilization'])}"
         if w["limit"] is not None:
             line += f" of a {_pct(w['limit'])} limit" + (" (from config.json)" if w["limit_source"] == "config" else "")
         r = w["resets_in_s"]
         out.append(line + ("" if r is None else ", reset since the last reading" if r < 0
                            else f", resets in {_span(r)}"))
     out.append("total: " + _group_text(rep["totals"]))
-    for label, key in (("by role", "by_role"), ("by model", "by_model")):
+    for label, key in (("by role", "by_role"), ("by model", "by_model"), ("by pool", "by_pool")):
+        if key == "by_pool" and not rep["pools"]:
+            continue
         out.append(f"{label}: " + ("none" if not rep[key] else "; ".join(
             f"{g['name']} {_group_text(g)}" for g in rep[key])))
     out.append("last operations:")
     for o in rep["operations"]:
-        extra = " ".join(x for x in (o["model"], o["detail"]) if x)
+        extra = " ".join(x for x in (o["worker"], o["model"], o["detail"]) if x)
         out.append(f"  {o['at']} {o['kind']} {o['key']} {o['outcome']}" + (f" ({extra})" if extra else "")
                    + ("" if o["tokens"] is None and o["cost_usd"] is None else
                       f" {_count(sum(o['tokens'].values())) if o['tokens'] else 'unknown'} tokens"))

@@ -439,9 +439,9 @@ class TestResume(LaunchdCase):
 
     def test_started_then_exited_names_the_log(self):
         self.setup_run("paused", pid=None)
-        # the fake logs the call before it saves the new pid: wait for the save, then exit the job
-        self.later(self.kicked, lambda: (time.sleep(0.15),
-                                         fake.set_agent(self.state, LABEL, pid=None, last_exit="78")))
+        # the fake logs the call before it saves the new pid: wait for that save, then exit the job
+        self.later(lambda: fake._load(self.state).get(LABEL, {}).get("pid") is not None,
+                   lambda: fake.set_agent(self.state, LABEL, pid=None, last_exit="78"))
         r = self.resume("--wait-s", "1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("last exit code 78", r.stderr)

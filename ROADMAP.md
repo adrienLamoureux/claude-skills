@@ -211,11 +211,41 @@ little too long.
       with 3 waits for a limit with no reset time; the suite in the report, the tracker and the panel.
 - [ ] First real run with the suite check and a repair ticket.
 
+## Factory worker pools — factory-kit 0.7.0
+
+**Goal:** build on a flat-plan coding tool (Codex or Vibe) instead of the owner's Claude allowance,
+with the tool locked out of the hidden tests, other projects and browser data until a real trial
+proves the lock.
+
+- [x] 0.7.0 (tested with fakes, and with the real sandboxes but no model session): pools in
+      `config.json` (`pools`, an ordered list per role, no `pools` key = 0.6.0); the Codex and Vibe
+      backends; `doctor.py check` (free) and `doctor.py canary` (one real session, run by the user,
+      recorded per binary version, repo and lock settings); other projects, browser data and the
+      private folders blocked by default, `allow` opens one folder for reading; a ticket's worker in
+      `tickets.json`, `runs.jsonl`, the report, the tracker and a `Factory-Worker` trailer; a pool
+      that is out of allowance, signed out or not proven is skipped, and a step falls back to
+      Claude only when `claude-plan` is in its role's list; a first judge on another worker model
+      (advice only) before the Opus senior judge; building goes on while at most 2 tickets wait for
+      the senior judge, never past a repair; new alert `pool-off`; the `Codex backend` line is closed.
+- [x] 0.7.0 review fixes, probe side: the canary also asks to move the repo, the pool's `home` and its
+      root (`anchors` / `moved`), `~/.gemini` is private, the factory reads and writes the files a
+      worker can touch without following links or blocking on pipes, and `doctor.py` prints why a
+      lock could not start. `agy` as a worker is for 0.8.0.
+- [x] The fake `launchctl` writes its state in one step and one launchd test waits for that write
+      (the red check on `main` was a race in the test, not in `launchd.py`).
+- [ ] Before any real run: 0.6.1, agent settings (`CLAUDE.md`, `.claude/`) edited while a run is
+      stopped partway must never be lost: set them aside and say where.
+- [ ] First real canary on the Codex pool (a real session under the lock, with the real `codex`).
+- [ ] First real canary on the Vibe pool (a real session under the lock, with the real `vibe`).
+- [ ] First real run on each pool: the tools' real limit and sign-in messages are not known yet
+      (matched loosely, raw text kept in `pool-errors.jsonl`), and a denied `.factory` folder may make
+      a test tool complain: watch the first real ticket.
+- [ ] Later trial: a worker writes one milestone's tickets.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.
 - [ ] Prove the scenario deny rules, and `--restricted`, in the first real `e2e_idea.py` run.
-- [ ] Codex backend.
 - [ ] Phase 2 (skipped for now): spend gate and report; no deploy runs until it exists.
 - [ ] Phase 4: steward and retro, worktrees and merges.
 

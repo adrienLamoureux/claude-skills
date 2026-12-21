@@ -19,11 +19,12 @@ import report  # noqa: E402
 NOW = 1797673900.0
 TOK = {"input": 1200, "cache_write": 8000, "cache_read": 90000, "output": 2100}
 TOP = {"version", "repo", "slug", "generated_at", "status", "message", "beat_age_s", "step", "pause", "tickets",
-       "milestones", "totals", "by_role", "by_model", "windows", "operations"}
+       "milestones", "totals", "by_role", "by_model", "by_pool", "pools", "windows", "operations"}
 GROUP = {"name", "sessions", "unknown_tokens", "unknown_cost", "cost_usd", "tokens"}
-STEP = {"key", "kind", "ticket", "role", "model", "effort", "attempt", "age_s"}
-WINDOW = {"backend", "name", "utilization", "limit", "limit_source", "resets_in_s", "seen_age_s"}
-OP = {"kind", "key", "ticket", "role", "model", "effort", "t", "at", "duration_s", "cost_usd", "tokens",
+STEP = {"key", "kind", "ticket", "role", "model", "effort", "attempt", "pool", "worker", "age_s"}
+POOL = {"name", "backend", "state", "why", "back_in_s"}
+WINDOW = {"backend", "pool", "name", "utilization", "limit", "limit_source", "resets_in_s", "seen_age_s"}
+OP = {"kind", "key", "ticket", "role", "model", "effort", "pool", "worker", "t", "at", "duration_s", "cost_usd", "tokens",
       "outcome", "detail"}
 
 
@@ -148,7 +149,8 @@ class ReportCase(unittest.TestCase):
         self.assertEqual(self.build()["pause"], {"supported": True, "requested": True, "pending": False})
         self.state(status="running", script={"key": "a:gate:1", "kind": "gate", "ticket": "a", "started": NOW - 5})
         self.assertEqual(self.build()["step"], {"key": "a:gate:1", "kind": "gate", "ticket": "a", "role": None,
-                                                "model": None, "effort": "", "attempt": 0, "age_s": 5.0})
+                                                "model": None, "effort": "", "attempt": 0, "pool": None, "worker": None,
+                                                "age_s": 5.0})
         self.state(pausable=None)
         self.assertFalse(self.build()["pause"]["supported"])
 
@@ -194,7 +196,52 @@ class ReportCase(unittest.TestCase):
     def test_suite_script_step(self) -> None:
         self.state(script={"key": "suite:abc1234", "kind": "suite", "ticket": "", "started": NOW - 7})
         self.assertEqual(self.build()["step"], {"key": "suite:abc1234", "kind": "suite", "ticket": None, "role": None,
-                                                "model": None, "effort": "", "attempt": 0, "age_s": 7.0})
+                                                "model": None, "effort": "", "attempt": 0, "pool": None, "worker": None,
+                                                "age_s": 7.0})
+
+    def pool_state(self) -> None:
+        win = lambda u, at: {"windows": {"five_hour": {"utilization": u, "resets_at": NOW + at}}, "seen_at": NOW}  # noqa: E731
+        base = {"limits": {}, "blocked_until": 0, "why": "", "blind": 0, "off": "", "off_mark": "", "told": ""}
+        sick = "Error 429: quota exceeded for sk-SECRET-KEY"
+        self.state(pools={
+            "vibe-plan": {**base, "backend": "vibe", "usage": None},
+            "chatgpt-plan": {**base, "backend": "codex", "usage": win(0.95, 7200), "why": sick},
+            "other-codex": {**base, "backend": "codex", "usage": win(0.1, 7200), "blocked_until": NOW + 90, "why": sick},
+            "old": {**base, "backend": "codex", "usage": None, "off": sick, "why": sick}},
+            step={"key": "a:build:1", "kind": "build", "ticket": "a", "role": "builder", "model": "m", "effort": "high",
+                  "attempt": 1, "started": NOW - 5, "pool": "vibe-plan", "worker": "vibe"})
+        self.runs(run_line(1, pool="vibe-plan", worker="vibe"), run_line(2, "b:build:1"))
+
+    def test_two_pools_on_one_backend_keep_their_windows(self) -> None:
+        self.pool_state()
+        rep = self.build()
+        rows = {(w["pool"], w["backend"]): w for w in rep["windows"]}
+        self.assertEqual(set(rows), {("chatgpt-plan", "codex"), ("other-codex", "codex")})
+        self.assertEqual((rows["chatgpt-plan", "codex"]["utilization"], rows["other-codex", "codex"]["utilization"]),
+                         (0.95, 0.1))
+        self.assertEqual(rows["chatgpt-plan", "codex"]["limit"], 0.9)
+        self.assertTrue(all(set(w) == WINDOW for w in rep["windows"]))
+        self.assertEqual((rep["step"]["pool"], rep["step"]["worker"]), ("vibe-plan", "vibe"))
+        self.assertEqual([g["name"] for g in rep["by_pool"]], ["unknown", "vibe-plan"])
+        ops = {o["key"]: o for o in rep["operations"]}
+        self.assertEqual((ops["a:build:1"]["pool"], ops["b:build:1"]["pool"]), ("vibe-plan", None))
+        self.assertIn("usage chatgpt-plan five_hour:", report.render(rep))
+
+    def test_report_has_no_cli_text(self) -> None:
+        self.pool_state()
+        rep = self.build()
+        self.assertTrue(all(set(p) == POOL for p in rep["pools"]))
+        self.assertEqual([(p["name"], p["state"], p["why"]) for p in rep["pools"]],
+                         [("vibe-plan", "ready", ""), ("chatgpt-plan", "waiting", ""),
+                          ("other-codex", "waiting", ""), ("old", "off", "")])
+        self.assertEqual([p["back_in_s"] for p in rep["pools"]], [None, 7200.0, 90.0, None])
+        text = json.dumps(rep) + report.render(rep)
+        self.assertNotIn("SECRET", text)
+        self.assertNotIn("quota", text)
+        self.state(pools={"p": {"backend": "vibe", "off": "not-verified"}})
+        self.assertEqual(self.build()["pools"], [{"name": "p", "backend": "vibe", "state": "off",
+                                                  "why": "not-verified", "back_in_s": None}])
+        self.assertIn("pool p (vibe): off (not-verified)", report.render(self.build()))
 
 
 if __name__ == "__main__":

@@ -30,8 +30,9 @@ from identities import IDENTITIES_DIR, IdentityError, load_identity, request as 
 from milestones import (MAX_FIX_TICKETS, MAX_TICKETS, MAX_VERIFY_ROUNDS, Milestones,  # noqa: E402
                         MilestoneError, _owns_problem, forbidden_test, is_protected_path)
 from scenarios import ScenarioError, parse_app, scenarios_root  # noqa: E402
-from steps import LIST_STATES, ROLES, SCRIPT_KINDS, DriverError, Step, UsageError  # noqa: E402,F401
-from store import CONTRACT_RULE, Store, StoreError, is_repair, parse_verdict  # noqa: E402
+from steps import JUDGE_KINDS, LIST_STATES, ROLES, SCRIPT_KINDS, DriverError, Step, UsageError  # noqa: E402,F401
+from store import (CONTRACT_RULE, MAX_PASSED, Store, StoreError, is_repair,  # noqa: E402
+                   parse_verdict)
 from suite import SuiteState, files_of, log as suite_log, run as suite_run  # noqa: E402
 
 GATE_LINES_LOGGED = 10
@@ -57,8 +58,10 @@ class FactoryDriver:
                  timeout_s: int | None = None, gate_timeout_s: float = 600,
                  scenarios_dir: Path | None = None, max_tickets: int = MAX_TICKETS,
                  max_fix_tickets: int = MAX_FIX_TICKETS, max_verify_rounds: int = MAX_VERIFY_ROUNDS,
-                 suite: str | None = None) -> None:
+                 suite: str | None = None, agent_files: tuple = (), first_judge: bool = False) -> None:
         self.repo = check_repo(repo)
+        self.first_judge = first_judge  # a first judge is routed: a second failed gate goes to it, not to the senior
+        self.agent_files = frozenset(str(n).lower() for n in agent_files)  # config files of the routed worker tools
         self.dir = Path(state_dir)
         self.suite_arg = None if suite is None else suite.strip()  # None: the factory-app key; "": off
         if self.suite_arg and forbidden_test(self.suite_arg):
@@ -146,6 +149,13 @@ class FactoryDriver:
         tmp.write_text(json.dumps({"version": 1, "tickets": []}), encoding="utf-8")
         os.replace(tmp, path)
 
+    def _protected(self, path: str) -> bool:
+        """Agent or git config at any depth: is_protected_path, or a path part named like a worker tool's config."""
+        if is_protected_path(path):
+            return True
+        return bool(self.agent_files) and any(
+            part in self.agent_files for part in path.replace("\\", "/").lower().split("/"))
+
     def _kept_dir(self, t: dict) -> Path:
         return self.dir / "quarantine" / t["kept"]
 
@@ -159,11 +169,11 @@ class FactoryDriver:
                 return b
         return None
 
-    def _current(self) -> dict | None:
+    def _current(self, pass_judge: bool = False) -> dict | None:
         """store.current(), once kept work that cannot be put back (gone, or a later commit touched
         it) was sent to a rebuild. Each rebuild clears `kept`, so the loop ends."""
         while True:
-            t = self.store.current()
+            t = self.store.current(pass_judge)
             owner = self._kept_owner(t) if t is not None else None
             if owner is None or not gates.kept_problem(self.repo, self._kept_dir(owner), owner["owns"]):
                 return t
@@ -180,19 +190,24 @@ class FactoryDriver:
             raise UsageError(f"{self.repo} has uncommitted changes ({', '.join(dirty[:5])}) and no ticket "
                              "is at its gate; commit or discard them")
 
-    def next_step(self) -> Step:
+    def next_step(self, pass_judge: bool = False) -> Step | None:
+        """The next step. pass_judge: the senior judge has no pool, so take another open ticket's step instead;
+        None when there is none (nothing else is open, a repair stands in `judge`, or more than MAX_PASSED
+        tickets wait there). Then the end, the user and the suite are not looked at: the plain call did that."""
         try:
-            if self.flow is not None:
+            if pass_judge and sum(t["state"] == "judge" for t in self.store.tickets) > MAX_PASSED:
+                return None
+            if self.flow is not None and not pass_judge:
                 step = self.flow.before_tickets()
                 if step is not None:
                     return step
-            t = self._current()
-            step = self._suite_step(t)  # waits for any gate; runs before verify, final and needs-user
+            t = self._current(pass_judge)
+            step = None if pass_judge else self._suite_step(t)  # waits for any gate; runs before verify, final and needs-user
             if step is not None:
                 self._install()
                 return step
-            if t is None:
-                return self._idle()
+            if t is None or pass_judge and t["state"] == "judge":
+                return None if pass_judge else self._idle()
             kind = LIST_STATES[t["state"]]
             if kind in ("build", "trim", "gate"):
                 self._install()
@@ -291,14 +306,14 @@ class FactoryDriver:
         dropped = sum(t["state"] == "dropped" for t in self.store.tickets)
         return Step("final", "final", "", "", f"{done} tickets done, {dropped} dropped")
 
-    def request(self, step: Step, backend: str) -> tuple[StepRequest, int]:
+    def request(self, step: Step, backend: str, ladder: list | None = None) -> tuple[StepRequest, int]:
         if step.kind in SESSION_KINDS and self.flow is not None:
-            return self.flow.request(step, backend)
+            return self.flow.request(step, backend, ladder)
         places, docs = ({"repo": self.repo}, None) if self.flow is None else (self.flow.places(), self.flow.docs())
         try:
             ident = load_identity(step.role, self.identities)
             req = identity_request(ident, self.store.get(step.ticket), step.kind, backend, self.repo,
-                                   self.budget_usd, places=places, docs=docs)
+                                   self.budget_usd, places=places, docs=docs, ladder=ladder)
         except (IdentityError, StoreError) as exc:
             raise DriverError(str(exc)) from None
         return req, self.timeout_s or ident.timeout_s
@@ -404,7 +419,7 @@ class FactoryDriver:
                                     if len(dropped) > GATE_LINES_LOGGED else ""))
             if saved:
                 res.lines.insert(0, saved)
-            sha = gates.commit(self.repo, t["id"], t["title"]) if res.ok else ""
+            sha = gates.commit(self.repo, t["id"], t["title"], t["worker"]) if res.ok else ""
             if not res.ok:
                 if t["repair_for"]:
                     gates.discard_outside(self.repo, t["owns"])  # the blocked files stay in their own folder
@@ -416,7 +431,7 @@ class FactoryDriver:
                 if t["repairs"]:  # its commit starts no new check
                     self.suite_state.checked(t["test"], sha, not seen, seen)
             else:
-                self.store.gate_failed(t["id"], res.lines, only_size=res.only_size)
+                self.store.gate_failed(t["id"], res.lines, only_size=res.only_size, first_judge=self.first_judge)
         except (gates.GateError, StoreError, OSError) as exc:
             if t["repair_for"] and safe:  # the blocked files the test needed must not wait in the tree for a commit
                 try:
@@ -494,7 +509,7 @@ class FactoryDriver:
                      .split("\0") if p]
         dropped: set[str] = set()
         for path in tracked:
-            if not is_protected_path(path) or path.lower() in named:
+            if not self._protected(path) or path.lower() in named:
                 continue
             if gates._run(repo, ("cat-file", "-e", f"HEAD:{path}")).returncode == 0:
                 gates.git(repo, "checkout", "-q", "HEAD", "--", path)
@@ -503,7 +518,7 @@ class FactoryDriver:
                 gates._unlink(repo, path)
             dropped.add(path)
         for path in untracked:
-            if is_protected_path(path) and path.lower() not in named:
+            if self._protected(path) and path.lower() not in named:
                 gates._unlink(repo, path)
                 dropped.add(path)
         dropped.update(self._discard_ignored(owns))
@@ -514,7 +529,7 @@ class FactoryDriver:
         out = gates.git(self.repo, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
         found: set[str] = set()
         for path in out.split("\0"):
-            if not path or not is_protected_path(path):
+            if not path or not self._protected(path):
                 continue
             if not path.endswith("/"):
                 found.add(path)
@@ -542,8 +557,9 @@ class FactoryDriver:
             fh.write(json.dumps(line) + "\n")
 
     def after_session(self, step: Step, clean: bool, final_text: str) -> bool:
-        """True when the session moved its ticket on: a build or trim to the gate, a judge to a new state.
-        A verdict that cannot be used is written on the ticket for the next judge."""
+        """True when the session moved its ticket on: a build or trim to the gate, a judge (JUDGE_KINDS: the
+        store's state tells which one) to a new state. A verdict that cannot be used is written on the ticket
+        for the next senior judge; the first judge's is not (it may quote a worker)."""
         if not clean:
             return False
         if step.kind in SESSION_KINDS and self.flow is not None:

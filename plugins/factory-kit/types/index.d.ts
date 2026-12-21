@@ -21,11 +21,14 @@ export type FactoryStep = {
   model: string | null
   effort: string
   attempt: number
+  pool: string | null
+  worker: string | null
   age_s: number | null
 }
 
 export type FactoryWindow = {
   backend: string
+  pool: string | null
   name: string
   utilization: number | null
   limit: number | null
@@ -41,6 +44,8 @@ export type FactoryOperation = {
   role: string | null
   model: string | null
   effort: string | null
+  pool: string | null
+  worker: string | null
   t: number
   at: string
   duration_s: number | null
@@ -48,6 +53,15 @@ export type FactoryOperation = {
   tokens: FactoryTokens | null
   outcome: string
   detail: string
+}
+
+// One pool of workers. `why` is a fixed word (never CLI text): not-verified, signed-out, limit, ...
+export type FactoryPool = {
+  name: string
+  backend: string
+  state: 'ready' | 'waiting' | 'off'
+  why: string
+  back_in_s: number | null
 }
 
 export type FactoryReport = {
@@ -65,6 +79,8 @@ export type FactoryReport = {
   totals: FactoryGroup
   by_role: FactoryGroup[]
   by_model: FactoryGroup[]
+  by_pool: FactoryGroup[]
+  pools: FactoryPool[]
   windows: FactoryWindow[]
   operations: FactoryOperation[]
 }

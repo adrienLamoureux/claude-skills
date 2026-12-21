@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from store import CONTRACT_RULE, DEFAULTS, Store, StoreError, parse_verdict  # noqa: E402
+from store import MAX_ADVICE, MAX_PASSED  # noqa: E402
 
 TEST = "python3 -m unittest spec.test_a tests.test_basic"
 
@@ -504,6 +505,147 @@ class LadderTests(Base):
         store.reject_verdict("alpha", "file is owned")
         a = Store(store.path).get("alpha")
         self.assertEqual((a["note"], a["kept"], a["restore"]), ("verdict rejected: file is owned", "q-1", True))
+
+
+class FirstJudgeTests(Base):
+    """The first judge (a worker) gives one opinion; the senior judge keeps its turn (frozen contract B6)."""
+
+    SHARPEN = {"action": "sharpen", "body": "Clearer.", "reason": "r"}
+
+    def at_first_judge(self, *extra: dict) -> Store:
+        store = self.make(ticket("alpha"), *extra)
+        self.assertEqual(store.gate_failed("alpha", ["x"], first_judge=True), "todo")
+        self.assertEqual(store.gate_failed("alpha", ["y"], first_judge=True), "first-judge")
+        return store
+
+    def test_ladder_order(self) -> None:
+        store = self.at_first_judge()
+        a = store.get("alpha")
+        self.assertEqual(store.current()["id"], "alpha")
+        self.assertEqual(store.apply_verdict("alpha", self.SHARPEN), "todo")
+        self.assertEqual((a["first_judged"], a["judged"], a["gate_failures"], a["round"]), (True, False, 0, 3))
+        self.assertEqual(store.gate_failed("alpha", ["z"], first_judge=True), "judge")  # at once, no second retry
+        self.assertEqual(store.apply_verdict("alpha", self.SHARPEN), "todo")
+        self.assertEqual((a["first_judged"], a["judged"]), (True, True))
+        self.assertEqual(store.gate_failed("alpha", ["w"], first_judge=True), "needs-user")
+
+    def test_no_first_judge_is_the_060_ladder(self) -> None:
+        store = self.make()
+        self.assertEqual([store.gate_failed("alpha", ["x"]), store.gate_failed("alpha", ["x"])], ["todo", "judge"])
+        store.apply_verdict("alpha", self.SHARPEN)
+        a = store.get("alpha")
+        self.assertEqual((a["judged"], a["first_judged"], a["advice"]), (True, False, ""))
+        self.assertEqual(store.gate_failed("alpha", ["x"]), "needs-user")
+
+    def test_drop_by_the_first_judge_goes_to_the_senior(self) -> None:
+        store = self.at_first_judge()
+        a = store.get("alpha")
+        self.assertEqual(store.apply_verdict("alpha", {"action": "drop", "reason": "not  worth\nit `x`"}), "judge")
+        self.assertEqual((a["state"], a["first_judged"], a["judged"], a["note"]), ("judge", True, False, ""))
+        self.assertEqual(a["advice"], "not worth it 'x'")
+        self.assertEqual(store.apply_verdict("alpha", {"action": "drop", "reason": "agreed"}), "dropped")
+        self.assertEqual((a["state"], a["note"], a["advice"]), ("dropped", "agreed", ""))
+
+    def test_advice_is_short_and_never_a_note(self) -> None:
+        store = self.at_first_judge()
+        store.apply_verdict("alpha", {"action": "drop", "reason": "w" * 5000})
+        a = store.get("alpha")
+        self.assertEqual((len(a["advice"]), a["note"]), (MAX_ADVICE, ""))
+        store.reject_verdict("alpha", "no verdict block")  # a senior's rejection is a note; advice stays for the next try
+        self.assertEqual((a["note"], len(a["advice"])), ("verdict rejected: no verdict block", MAX_ADVICE))
+
+    def test_a_rejected_first_verdict_writes_no_note(self) -> None:
+        store = self.at_first_judge()
+        store.reject_verdict("alpha", "outside: bad file 'WORKER TEXT'")
+        a = Store(store.path).get("alpha")
+        self.assertEqual((a["state"], a["note"], a["advice"]), ("first-judge", "", ""))
+
+    def test_skip_first_judge_only_moves_that_state(self) -> None:
+        store = self.at_first_judge()
+        store.skip_first_judge("alpha")
+        a = Store(store.path).get("alpha")
+        self.assertEqual((a["state"], a["first_judged"], a["judged"], a["advice"]), ("judge", True, False, ""))
+        store.skip_first_judge("alpha")  # not in first-judge: nothing happens
+        self.assertEqual(a["state"], "judge")
+
+    def test_split_by_the_first_judge_sends_the_next_failure_to_the_senior(self) -> None:
+        store = self.at_first_judge()
+        kids = [{"id": f"alpha-{n}", "title": "t", "body": "b", "owns": ["pkg/a.py"]} for n in (1, 2)]
+        self.assertEqual(store.apply_verdict("alpha", {"action": "split", "tickets": kids, "reason": "r"}), "split")
+        a, k = store.get("alpha"), store.get("alpha-1")
+        self.assertEqual((a["first_judged"], a["judged"], k["first_judged"], k["judged"]), (True, False, True, False))
+        self.assertEqual(store.gate_failed("alpha-1", ["x"], first_judge=True), "judge")  # not a first judge again
+        store.mark("alpha-1", "done")
+        store.mark("alpha-2", "done")
+        self.assertEqual(store.current()["id"], "alpha")
+        self.assertEqual(store.gate_failed("alpha", ["x"], first_judge=True), "judge")
+
+    def test_split_by_the_senior_is_as_before(self) -> None:
+        store = self.make()
+        store.gate_failed("alpha", ["x"])
+        store.gate_failed("alpha", ["x"])
+        kids = [{"id": f"alpha-{n}", "title": "t", "body": "b", "owns": ["pkg/a.py"]} for n in (1, 2)]
+        store.apply_verdict("alpha", {"action": "split", "tickets": kids, "reason": "r"})
+        self.assertEqual([(t["judged"], t["first_judged"]) for t in store.tickets], [(True, False)] * 3)
+
+    def test_outside_by_the_first_judge_leaves_the_senior_its_turn(self) -> None:
+        store = self.at_first_judge()
+        store.keep("alpha", "q-1")
+        v = {"action": "outside", "file": "web/Studio.test.tsx", "change": "c", "reason": "stale"}
+        self.assertEqual(store.apply_verdict("alpha", v), "wait")
+        a = store.get("alpha")
+        self.assertEqual((a["state"], a["first_judged"], a["judged"], a["gate_failures"]), ("wait", True, False, 0))
+        self.assertEqual(store.get("repair-1")["repair_for"], "alpha")
+        self.assertEqual(store.tickets[0]["id"], "repair-1")  # the repair stands before the blocked ticket, as for the senior
+        store.mark("repair-1", "done")
+        self.assertEqual(store.current()["id"], "alpha")
+        self.assertEqual(store.gate_failed("alpha", ["x"], first_judge=True), "judge")
+
+    def test_a_repair_can_only_be_sharpened_by_the_first_judge_too(self) -> None:
+        store = self.at_first_judge()
+        store.keep("alpha", "q-1")
+        store.apply_verdict("alpha", {"action": "outside", "file": "web/S.test.tsx", "change": "c", "reason": "r"})
+        for n in (1, 2):
+            store.gate_failed("repair-1", ["x"], first_judge=True)
+        self.assertEqual(store.get("repair-1")["state"], "first-judge")
+        with self.assertRaises(StoreError):
+            store.apply_verdict("repair-1", {"action": "outside", "file": "x.py", "change": "c", "reason": "r"})
+        self.assertEqual(store.get("repair-1")["state"], "first-judge")
+
+    def test_current_passes_over_a_waiting_judge_but_not_a_repair(self) -> None:
+        store = self.make(ticket("a1"), ticket("b1"), ticket("r1"))
+        store.get("r1")["repair_for"] = "zz"
+        store.mark("a1", "judge")
+        self.assertEqual(store.current()["id"], "a1")
+        self.assertEqual(store.current(pass_judge=True)["id"], "b1")
+        store.mark("b1", "done")
+        self.assertEqual(store.current(pass_judge=True)["id"], "r1")
+        store.mark("r1", "judge")
+        self.assertEqual(store.current(pass_judge=True)["id"], "r1")  # a repair is never passed over
+        store.mark("r1", "done")
+        self.assertIsNone(store.current(pass_judge=True))
+        self.assertEqual(store.current()["id"], "a1")
+        self.assertEqual(MAX_PASSED, 2)
+
+    def test_a_ticket_at_the_first_judge_is_not_passed_over(self) -> None:
+        store = self.make(ticket("a1"), ticket("b1"))
+        store.mark("a1", "first-judge")
+        self.assertEqual(store.current(pass_judge=True)["id"], "a1")
+
+    def test_reopen_clears_the_first_judge_keys(self) -> None:
+        store = self.at_first_judge()
+        store.apply_verdict("alpha", {"action": "drop", "reason": "r"})
+        store.get("alpha")["first_judged"] = True
+        store.mark("alpha", "needs-user", "x")
+        self.assertEqual(store.reopen(), ["alpha"])
+        a = store.get("alpha")
+        self.assertEqual((a["first_judged"], a["advice"], a["judged"]), (False, "", False))
+
+    def test_old_file_without_the_keys_loads(self) -> None:
+        path = self.dir / "old.json"
+        path.write_text(json.dumps({"version": 1, "tickets": [{**ticket(), "state": "judge", "judged": False}]}))
+        a = Store(path).get("alpha")
+        self.assertEqual((a["first_judged"], a["advice"]), (False, ""))
 
 
 if __name__ == "__main__":

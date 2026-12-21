@@ -224,12 +224,13 @@ def _run_test(repo: Path, test: str, timeout_s: float) -> list[str]:
     return [f"test: `{test}` exited {proc.returncode}", *tail]
 
 
-def commit(repo: Path, tid: str, title: str) -> str:
-    """Commit everything with the ticket trailer (an empty commit is allowed); return the sha."""
+def commit(repo: Path, tid: str, title: str, worker: str = "") -> str:
+    """Commit everything with the ticket trailer (an empty commit is allowed); return the sha.
+    `worker` ("codex/<ticket>") adds a Factory-Worker line right after the ticket line, in the same paragraph."""
     repo = Path(repo)
     git(repo, "add", "-A")
     git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "--no-verify",
-        "-m", f"{tid}: {title}", "-m", f"{TRAILER}: {tid}")
+        "-m", f"{tid}: {title}", "-m", f"{TRAILER}: {tid}" + (f"\nFactory-Worker: {worker}" if worker else ""))
     return git(repo, "rev-parse", "HEAD").strip()
 
 

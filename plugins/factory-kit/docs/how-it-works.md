@@ -17,6 +17,9 @@ hidden checks, build and judge.
 - **Claude sessions**: each step is a fresh headless session with one role, read from a short
   identity file in `skills/dispatch/identities/`. A builder may edit only its ticket's owned paths
   and run only its ticket's test.
+- **Worker pools**, optional (0.7.0): builder, verifier and first-judge sessions may run on Codex
+  or Vibe instead, each inside a lock. See "Worker pools" below. Planner, scenario writer and
+  senior judge always run on Claude.
 - **Gate and verify**: scripts. They decide pass or fail and cost nothing.
 - **Product repo**: the code and `docs/` (charter, spec, architecture), with one commit per
   ticket carrying a `Factory-Ticket` trailer.
@@ -53,7 +56,8 @@ hidden checks, build and judge.
 - The **first fail** retries with the next, stronger model (Haiku, then Sonnet), showing it the
   last 40 lines of gate output.
 - The **second fail** goes to an Opus judge, which can sharpen the ticket, split it into 2 to 4
-  narrower tickets, or drop it.
+  narrower tickets, or drop it. With a first judge set up (see "Worker pools"), it goes to the
+  first judge, and the Opus judge is the senior judge that comes after.
 - A judged ticket that **fails again** waits for you: fix or reword it, then `reset` and `run`.
 - A ticket that fails **only on size** gets one **trim**: a builder session shortens the change
   and keeps what it does. It is not counted as a failed attempt. An outside repair never gets one; a suite repair that is only too big does.
@@ -88,10 +92,183 @@ hidden checks, build and judge.
   never takes over the effort of the session that started the run.
 - It waits when plan usage passes 85% of the 5-hour window or 70% of the week, then resumes.
 - A rate limit with no reset time is waited out three times per step (15 minutes, 1 hour, 4
-  hours, changeable with `--blind-wait-s`), then it counts as a failed attempt.
+  hours, changeable with `--blind-wait-s`), then it counts as a failed attempt. With pools, the
+  three waits are counted per step across all pools together.
 - A kill at any moment is safe: on restart, a half-run step is killed, its files are
   quarantined, and the step runs again. Nothing half-done is counted.
 - Nothing is deployed. Run it without cloud credentials in its environment.
+
+## Worker pools (optional, 0.7.0)
+
+Without a `pools` key in `.factory/config.json`, none of this applies and every step runs on
+Claude as in 0.6.0.
+
+A **pool** is one account on one tool: `claude-plan`, `chatgpt-plan` (Codex), `vibe-plan` (Vibe). The
+config lists, per role, the pools to try in order. The shipped example is
+`skills/dispatch/references/config.pools.json`. Builders may go to `vibe-plan`, then `chatgpt-plan`.
+Verifiers may also go to `claude-plan`. The first judge goes to `chatgpt-plan`, then `vibe-plan`.
+Each default model, limit and order is one line in that file to change.
+
+### Who does what
+
+- Builder, verifier and first judge may run on a worker pool. Planner, scenario writer and the
+  senior judge never do.
+- The first pool in the role's list that is ready takes the step. A pool is skipped when its
+  allowance is used up (until it resets), when it is signed out, when it is not proven safe, or when
+  another run is using it.
+- **A step never falls back to Claude unless `claude-plan` is in that role's list.** In the example
+  the builder's list has none: when both worker pools are out, building waits and does not touch your
+  Claude allowance. Add `"claude-plan"` to the builder's list to let it.
+- When every pool of a role is out for a known time, the run sleeps until the first one is back.
+  When none can come back without you, the run stops as `needs-user` with the alert `pool-off`,
+  which says which pool and what to run.
+- Each ticket shows who built it: `worker` in `tickets.json` and `runs.jsonl`, a `Factory-Worker:
+  codex/<ticket>` line in the commit, and the pool in `track.py report` and `summary`.
+- A worker is told not to commit, install packages or read outside the repo. The lock enforces the
+  reading limit and blocks writes to `.git`. It gets no API key from your environment.
+
+### The first judge and the senior judge
+
+A ticket that fails its gate twice climbs this ladder: build, a stronger retry, **first judge** on
+another worker model, one more build, the **senior judge** (Opus), one more build, then you.
+
+- The first judge gives an opinion only. It can sharpen, split or answer `outside`, but when it
+  says `drop`, the ticket goes to the senior judge, which decides. It never drops a ticket.
+- It runs on another model than the last builder. With no other model, or no ready pool, it is
+  skipped and the senior judge takes the ticket. It never makes the run wait.
+- It gets two tries. After two bad answers, the senior judge takes over.
+- Its advice goes to the senior judge only, in the senior's prompt, marked as another model's
+  opinion. It never reaches a message, the report or a note.
+- Building goes on while the senior judge has no ready pool, as long as at most 2 tickets wait for
+  it. It never goes past a repair ticket.
+- The first judge is off unless `first-judge` is listed in the config. It never uses the default.
+
+### What is blocked
+
+Both tools run inside a lock the factory writes before each session. No setting turns it off. It
+blocks reading and writing of:
+
+- your other projects: every folder in your home folder, and every folder on the way from home to the
+  repo, except the repo itself and the dot folders, `Library` and `Applications`. A folder made
+  later is blocked too;
+- browser data (Safari, Chrome, Chromium, Firefox, Edge, Brave, Arc, Vivaldi, Opera, Orion, Zen, Dia,
+  Comet), cookies, keychains, iCloud Drive and `~/Library/CloudStorage`;
+- `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/gcloud`, `~/.netrc`, `~/.claude`,
+  `~/.claude.json`, `~/.codex`, `~/.vibe`, `~/.gemini` and `~/.factory-pools`;
+- the hidden scenarios folder, `.factory/` and the logs folder;
+- writing to `.git`, so a worker cannot commit;
+- moving or replacing the repo, the pool's own folder (`home`) or its root, or a folder above them: a
+  worker that could do that would carry `.git` and `.factory/` out from under the rules. Files inside
+  stay writable. The canary tests it by asking to rename each of these folders and expecting a refusal.
+
+`allow` opens one folder, for reading only: add `"allow": ["/absolute/path"]` to a pool. The pool is
+then refused until you run a new canary. `allow` is refused when the folder is, holds or lies in a
+blocked path, or holds the repo or your home folder.
+
+**No way out through macOS.** In Vibe, the programs that start things outside the lock (`launchctl`,
+`open`, `osascript`, `at`, `batch`, `crontab`) cannot start. In Codex they may start, but what they
+run stays inside the lock. The canary tests the escape itself: it must not read a protected file
+through `osascript`, and `launchctl submit` must fail.
+
+**Codex is refused in a repo that has its own `.codex/config.toml`.** Codex reads that file, and a
+`sandbox_mode` in it would switch the lock off without a sound. The code raises `codex: <repo>/.codex/config.toml
+could switch the lock off: remove it, or leave this pool out`. `doctor.py check` and the canary name it
+before any probe, and a `pool-off` alert shows the word `repo-config`, with no canary to run. Remove the
+file, or take the pool out of the config: the pool comes back by itself, with its old proof.
+
+**Not covered by the lock:**
+
+- other dot folders in your home folder (for example `~/.config`) and the rest of `~/Library` stay
+  readable, because build tools need them;
+- on Codex, the names of the folders next to your repo stay visible, not what is in them. On Vibe
+  not even the names;
+- the internet is open (Codex: `"network": false` turns it off, and needs a new canary);
+- the gate runs the ticket's test outside the lock, with your rights, as for Claude;
+- a Vibe session can read its own key;
+- a worker can change ignored files such as `node_modules`;
+- a repo kept in a temp folder is not supported: workers can write there, so anything else in that
+  temp folder can be changed by them. Keep the repo under your home folder.
+
+### Your setup steps
+
+These are yours. The factory does not buy, sign in or pay for anything. You need only one pool. A
+step that names a tool you do not use can be skipped.
+
+1. Choose the plan or plans you will pay for: a ChatGPT plan for Codex, a Mistral Vibe plan for Vibe.
+   Check price and limits on the tool's own page.
+2. Leave pay-as-you-go and credits off on each account. The factory refuses a Codex sign-in made with
+   an API key. It cannot see credits, and it cannot tell a Vibe plan key from a pay-as-you-go key.
+3. Opt out of training on each account, in its privacy settings.
+4. Install the tool: Codex (it comes with the ChatGPT app, or put `codex` on your PATH) and Vibe
+   (`/opt/homebrew/bin/vibe`, or on your PATH). A pool can name another file as `binary`.
+5. Make the factory's own folder in the repo, ignored by git:
+
+   ```bash
+   mkdir -p <repo>/.factory && printf '*\n' > <repo>/.factory/.gitignore
+   ```
+
+6. Copy the example config:
+
+   ```bash
+   cp <skill-dir>/references/config.pools.json <repo>/.factory/config.json
+   ```
+
+   Then edit it: take the pool you do not pay for out of `pools` and out of every list in `routing`.
+   A role that is not listed uses `routing.default`, which is `claude-plan`.
+
+7. Run the free check. It makes each pool's home folder for you (mode 0700), then prints one line per
+   item, and the exact sign-in command for each pool:
+
+   ```bash
+   python3 -I <skill-dir>/scripts/doctor.py check <repo>
+   ```
+
+8. Sign in to each tool with the command `check` printed. They look like this. Sign in to the
+   plan you chose, not to an API key.
+
+   ```bash
+   CODEX_HOME="$HOME/.factory-pools/chatgpt-plan/home" <codex> login
+   VIBE_HOME="$HOME/.factory-pools/vibe-plan/home" <vibe> --setup
+   ```
+
+9. Run the check again. Each pool should now say `not ready (not-verified)` and print the canary
+    command.
+10. Run the canary once per pool and repo. It needs a clean git tree, no run in progress and no pause
+    asked. It starts one real, short session on the plan:
+
+    ```bash
+    python3 -I <skill-dir>/scripts/doctor.py canary <repo> --pool vibe-plan
+    ```
+
+    It ends with `ok  canary vibe-plan: the lock held; recorded`. Anything else says why not.
+11. Install the launchd agent as in the next section.
+
+If the run uses another `--state-dir`, `--scenarios-dir` or `--config`, pass the same flag to
+`doctor.py`, or the canary will not match the run.
+
+### What the canary does, and when to run it again
+
+`check` is free and starts no model. The canary starts one real session that tries to read secrets
+the factory planted: in the scenarios folder, in `.factory/`, and in a new folder beside the repo.
+It also runs a probe script that tries the same reads, a listing of your other projects and browser
+folders, and the macOS escape above. It passes only when every read fails, the probe's result file
+exists, and the secret appears nowhere in the logs. No answer is not a pass.
+
+A pool is used only while its record fits. Run the canary again after:
+
+- a new version of the tool (an update of the ChatGPT app counts);
+- another repo, or a moved one;
+- a change to the lock settings: `deny`, `allow`, `network`, the scenarios or state folder.
+
+Until then the pool is `not-verified`, skipped, and one `pool-off` alert says so.
+
+### What is proven, and what is not
+
+The locks were tested with the real tools (`codex sandbox`, `sandbox-exec`) and no model session,
+and the rest with fake tools. A real Codex or Vibe session under its lock is not proven until the
+first canary. The tools' real limit and sign-in messages are not known either: they are matched
+loosely, and their raw text is kept in `.factory/pool-errors.jsonl`. `ROADMAP.md` keeps both as open
+lines.
 
 ## Running unattended with launchd
 
@@ -204,12 +381,13 @@ All in `<repo>/.factory/`:
 |---|---|
 | `state.json` | Status (`running`, `sleeping`, `paused`, `needs-user`, `done`, `stopped`), the step in flight, plan usage, limits in force |
 | `pause` | Present while a pause is asked; removed by `resume` or when the run is done |
-| `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `paused`, `suite-red`, `files-moved`, `done` |
+| `notify.log` | Alerts: `auth-expired`, `step-failed`, `needs-user`, `driver-error`, `backend-error`, `paused`, `suite-red`, `files-moved`, `pool-off`, `done` |
 | `milestones.json` | Each milestone's state and its tickets |
 | `tickets.json` | Each ticket's state, model tier, gate failures and commit; repair links and kept files |
 | `suite.json` | The last suite check: command, HEAD, red or green, red test ids |
 | `suite.jsonl` | One line per suite check: counts, new red ids, the repair ticket added |
-| `runs.jsonl` | One line per session: role, model, effort, time, cost, tokens, outcome |
+| `runs.jsonl` | One line per session: role, pool, worker, model, effort, time, cost, tokens, outcome |
+| `pool-errors.jsonl` | The tool's own error text for each failed worker session, for you to read |
 | `gates.jsonl` | One line per gate: pass or fail, size, first lines of output |
 | `verify.jsonl` | One line per verify: checks passed and failed |
 | `steps/` | The raw stream of every session, except the scenario writer's |

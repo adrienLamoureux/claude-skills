@@ -99,10 +99,19 @@ can run on Claude Code or Codex.
   role prompt, tools, owned paths, and a model for each backend.
 - **Routing table:** role → backend and model. It changes on evidence, such as trial scores and
   allowance used per role, never on a model's own say.
-- **Different author and reviewer.** When both backends are available, a change is reviewed on a
-  different backend from the one that wrote it.
-- **One allowance per backend.** Each backend is paced separately. When one pool runs low, roles
-  that can move go to the other.
+- **A ladder instead of a review (factory-kit 0.7.0).** A change is not reviewed when it passes: the
+  0.7.0 plan found reviews of passing work harmful (stated there; not measured in this file). A ticket that fails its gate climbs
+  instead: build, a stronger retry, a first judge on another worker model (advice only, it never
+  drops a ticket), one more build, the Opus senior judge, one more build, then the user. With no
+  other model the first judge is skipped. The different model sits where a failure already proves
+  the first author is stuck.
+- **One allowance per pool.** A pool is one account on one tool (`claude-plan`, `chatgpt-plan`,
+  `vibe-plan`), paced and shown on its own. Each role lists its pools in order; a pool that is
+  out of allowance, signed out or not proven safe is skipped, and a step goes to Claude only when
+  `claude-plan` is in the role's list. Planner, scenario writer and senior judge stay on Claude.
+  The tools run on flat plans, so the cost is allowance, not money per use. Each worker runs in a
+  lock that blocks the hidden tests, other projects and browser data, and a pool is used only after
+  a real trial session (the canary) has shown the lock holds.
 - **Price tiers, for orientation only** (API list prices, **documented**): GPT-6.3 Astra $8/$40 per
   million tokens in and out, against Opus 5.5 at $4/$20; GPT-6.2 Sol $2/$10, the same as Sonnet 5.5;
   GPT-6 Luna $0.10/$0.50, the same as Haiku 5.5

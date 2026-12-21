@@ -26,6 +26,7 @@ One or two lines per event. Put these first, each with its fix:
 - `alert: auth-expired`: run `claude setup-token` once, then reset and kickstart as above.
 - `alert: step-failed`: read the newest log in `<repo>/.factory/steps/`, fix the cause, then reset and kickstart.
 - `stalled:`: no heartbeat. The Mac may be asleep, or the dispatcher died. Check `launchd.py status --slug <slug>` and `<repo parent>/<repo name>.logs/dispatcher.err.log`. Exit codes: 1 unexpected error, 2 dirty tree or usage error, 75 another dispatcher holds the lock.
+- `alert: pool-off`: a worker pool (Codex or Vibe) was switched off; the text is `<pool>: <why>; <what to run>`. Say which pool and why, and give the command from the text. Signing in again and the canary (`doctor.py canary`) are the user's to run, never yours; the factory goes on with the other pools, or asks the user when none is left. The only actions you may take stay pause and resume. The `pools:` line of `summary` and the `pool` lines of `report` show each pool as ready, waiting or off.
 - `alert: suite-red`: tests are red and the factory will not repair them again. Name them and say the user decides; the only actions you may take stay pause and resume.
 - `alert: files-moved`: a restart after a kill moved uncommitted files to a quarantine folder named in the text. One of them may be the user's edit. Say how many and where; take no action.
 - `launchd: started the job again`: the dispatcher failed and launchd restarted it. Give the last exit code and point to `dispatcher.err.log`.

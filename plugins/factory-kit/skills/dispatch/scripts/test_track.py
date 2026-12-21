@@ -301,6 +301,27 @@ class TrackCase(unittest.TestCase):
         self.assertIn("tracking started", lines[5])
         self.assertEqual(tree_hash(self.repo), before)
 
+    def test_summary_shows_pools_and_digest_counts_backends(self) -> None:
+        base = {"limits": {}, "blocked_until": 0, "why": "", "blind": 0, "off": "", "off_mark": "", "told": "",
+                "usage": None}
+        self.write_state(pools={"vibe-plan": {**base, "backend": "vibe"},
+                                "chatgpt-plan": {**base, "backend": "codex", "blocked_until": time.time() + 7300,
+                                                 "why": "limit"},
+                                "old": {**base, "backend": "codex", "off": "not-verified"}},
+                         step={"key": "a:build:1", "ticket": "a", "pool": "vibe-plan", "worker": "vibe"})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            track.summary(self.repo, None)
+        lines = buf.getvalue().splitlines()
+        self.assertIn("pools: vibe-plan ready, chatgpt-plan waiting 2 h, old off (not-verified)", lines)
+        self.assertIn("working: a on vibe-plan (vibe)", lines)
+        self.put("milestones.json", {"milestones": [{"id": "m1", "tickets": ["a"]}]})
+        self.put("tickets.json", {"tickets": [{"id": "a", "state": "done"}]})
+        for b in ("vibe", "codex", "vibe"):
+            self.append("runs.jsonl", json.dumps({"ticket": "a", "backend": b}) + "\n")
+        self.assertTrue(track.milestone_digest(self.repo, "m1").endswith("3 sessions, USD 0.00; codex 1, vibe 2"))
+        self.assertNotIn(";", track.milestone_digest(self.repo, "m2").split("USD")[1])
+
     def suite_line(self, **kw) -> str:
         rec = {"t": 1, "key": "suite:abc1234", "sha": "abc1234", "after": "t1", "ok": False, "red": 2,
                "new": ["a", "b"], "repair": "repair-1", "told": []}

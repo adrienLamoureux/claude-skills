@@ -84,7 +84,7 @@ class MilestoneFlow:
         return Step(f"{m['id']}:verify:{m['verify_rounds'] + 1}", "verify", "", m["id"])
 
     # ---- session requests
-    def request(self, step: Step, backend: str) -> tuple[StepRequest, int]:
+    def request(self, step: Step, backend: str, ladder: list | None = None) -> tuple[StepRequest, int]:
         try:
             m = self.ms.get(step.ticket)
             ident = load_identity(step.role, self.drv.identities)
@@ -99,7 +99,7 @@ class MilestoneFlow:
                 prompt = scenarios_prompt(self.repo, mdir, m, MAX_SCENARIOS)
             else:
                 prompt = fix_prompt(self.repo, m, self.max_fix_tickets)
-            req = session_request(ident, prompt, backend, 0, self.drv.budget_usd, self.places())
+            req = session_request(ident, prompt, backend, 0, self.drv.budget_usd, self.places(), ladder)
         except (IdentityError, MilestoneError, OSError) as exc:
             raise DriverError(self._hide(str(exc))) from None
         return req, self.drv.timeout_s or ident.timeout_s

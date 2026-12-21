@@ -27,13 +27,19 @@ DEFAULTS = {"state": "todo", "round": 1, "tier": 0, "gate_failures": 0, "judged"
             "restore": False,    # True: the next gate first puts the kept files back
             "waits_for": "",     # repair ticket id, only in state "wait"
             "repair_for": "",    # outside repair: the blocked ticket's id
-            "repairs": []}       # suite repair: the test ids that must turn green
-STATES = ("todo", "build", "trim", "gate", "judge", "wait", "split", "done", "dropped", "needs-user")
+            "repairs": [],       # suite repair: the test ids that must turn green
+            "pool": "", "worker": "", "model": "",  # who built it last (Store.assign); "" until a pool run sets them
+            "first_judged": False,  # the first judge (a worker) gave its one verdict, or was skipped
+            "advice": ""}           # the first judge's reason for `drop`: text of another model, for the senior's prompt only
+STATES = ("todo", "build", "trim", "gate", "first-judge", "judge", "wait", "split", "done", "dropped", "needs-user")
 TERMINAL = ("done", "dropped")
 ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 VERDICT_RE = re.compile(r"^```json verdict[ \t]*\r?\n(.*?)^```", re.S | re.M)
 MAX_FAILURE_LINES = 40
 SPLIT_RANGE = (2, 4)
+MAX_FIRST_TRIES = 2  # sessions of the first judge per ticket and round; then the senior judge takes the ticket
+MAX_PASSED = 2       # tickets that may stand in `judge` while the others are built
+MAX_ADVICE = 1000    # characters of the first judge's advice
 GLOB_CHARS = "*?[]{}"
 CONTRACT_RULE = ("Schemas, shared types and docs are the contract: never loosen them to make a test pass. "
                  "When test data no longer matches them, the test data is stale and is what must change.")
@@ -70,6 +76,11 @@ def _check_input(t: object, where: str) -> dict:
     out["owns"] = list(owns)
     out["max_lines"] = max_lines
     return out
+
+
+def _heard(first: bool) -> dict:
+    """Which judge was heard: the first judge's verdict leaves `judged` False, so the senior still has its turn."""
+    return {"first_judged": True} if first else {"judged": True}
 
 
 def is_repair(t: dict) -> bool:
@@ -168,7 +179,8 @@ class Store:
     def _children(self, tid: str) -> list[dict]:
         return [t for t in self.tickets if t["parent"] == tid]
 
-    def current(self) -> dict | None:
+    def current(self, pass_judge: bool = False) -> dict | None:
+        """The ticket that stands next. pass_judge: leave out tickets in `judge` that are not repairs."""
         for t in self.tickets:
             if t["state"] == "gate":
                 return t
@@ -189,9 +201,11 @@ class Store:
                 if repair is None or repair["state"] == "dropped":
                     t["state"], t["note"] = "needs-user", f"its repair {t['waits_for']} was dropped"
                     self.save()
-                    return self.current()
+                    return self.current(pass_judge)
         for t in self.tickets:
-            if t["state"] in ("todo", "build", "trim", "judge"):
+            if t["state"] == "judge" and pass_judge and not is_repair(t):
+                continue
+            if t["state"] in ("todo", "build", "trim", "first-judge", "judge"):
                 return t
         return None
 
@@ -214,6 +228,12 @@ class Store:
                 tries[i] = tries.get(i, 0) + 1
         return tries
 
+    def assign(self, tid: str, pool: str, worker: str, model: str) -> None:
+        """Who builds the ticket now: the three labels change together, in one save, before the session starts."""
+        t = self.get(tid)
+        t["pool"], t["worker"], t["model"] = pool, worker, model
+        self.save()
+
     def keep(self, tid: str, kept: str) -> None:
         t = self.get(tid)
         t["kept"], t["restore"] = kept, True
@@ -230,8 +250,18 @@ class Store:
         self.save()
 
     def reject_verdict(self, tid: str, reason: str) -> None:
-        self.get(tid)["note"] = f"verdict rejected: {reason}"
+        t = self.get(tid)
+        if t["state"] == "first-judge":  # the reason may quote a worker: no note, the next try is the last
+            return
+        t["note"] = f"verdict rejected: {reason}"
         self.save()
+
+    def skip_first_judge(self, tid: str) -> None:
+        """No first opinion (no pool, the same model, or two bad tries): the senior judge takes the ticket."""
+        t = self.get(tid)
+        if t["state"] == "first-judge":
+            t["state"], t["first_judged"] = "judge", True
+            self.save()
 
     def _new_repair(self, *, title: str, body: str, owns: list[str], test: str, repairs: object,
                     repair_for: str, taken: frozenset[str]) -> dict:
@@ -244,7 +274,7 @@ class Store:
         r.update({k: list(v) if isinstance(v, list) else v for k, v in DEFAULTS.items()})
         r.update(repairs=[str(i) for i in repairs], repair_for=repair_for)
         at = next((i for i, t in enumerate(self.tickets)
-                   if t["state"] in ("todo", "build", "trim", "judge", "wait")), len(self.tickets))
+                   if t["state"] in ("todo", "build", "trim", "first-judge", "judge", "wait")), len(self.tickets))
         self.tickets.insert(at, r)
         return r
 
@@ -272,7 +302,7 @@ class Store:
         t["state"], t["commit"], t["last_failure"] = "done", commit, []
         self.save()
 
-    def gate_failed(self, tid: str, lines: list[str], *, only_size: bool = False) -> str:
+    def gate_failed(self, tid: str, lines: list[str], *, only_size: bool = False, first_judge: bool = False) -> str:
         t = self.get(tid)
         t["last_failure"] = [str(x) for x in lines[:MAX_FAILURE_LINES]]
         t["restore"] = False
@@ -288,8 +318,10 @@ class Store:
                 t["state"], t["note"] = "dropped", "failed the gate after the judge"
             else:
                 t["state"], t["note"] = "needs-user", "failed the gate after the judge"
-        elif t["gate_failures"] >= 2:
+        elif t["first_judged"]:  # the first judge was heard (or skipped): the next failure goes to the senior at once
             t["state"] = "judge"
+        elif t["gate_failures"] >= 2:
+            t["state"] = "first-judge" if first_judge else "judge"
         else:
             t["state"] = "todo"
             t["round"] += 1
@@ -297,21 +329,29 @@ class Store:
         return t["state"]
 
     def apply_verdict(self, tid: str, verdict: dict, taken: frozenset[str] = frozenset()) -> str:
+        """The state tells who judged. The first judge (a worker) never drops a ticket: `drop` hands it to the
+        senior judge with its reason as `advice`; sharpen, split and outside mark `first_judged`, not `judged`."""
         t = self.get(tid)
         action = verdict.get("action") if isinstance(verdict, dict) else None
+        first = t["state"] == "first-judge"
         if action == "sharpen":
-            return self._sharpen(t, verdict)
+            return self._sharpen(t, verdict, first)
         if action == "split":
-            return self._split(t, verdict)
+            return self._split(t, verdict, first)
         if action == "outside":
-            return self._outside(t, verdict, taken)
+            return self._outside(t, verdict, taken, first)
         if action == "drop":
-            t["state"], t["note"] = "dropped", str(verdict.get("reason", ""))
+            if first:
+                t["state"], t["first_judged"] = "judge", True
+                t["advice"] = " ".join(str(verdict.get("reason") or "").replace("`", "'").split())[:MAX_ADVICE]
+                self.save()
+                return "judge"
+            t["state"], t["note"], t["advice"] = "dropped", str(verdict.get("reason", "")), ""
             self.save()
             return "dropped"
         raise StoreError(f"unknown verdict action {action!r}")
 
-    def _outside(self, t: dict, v: dict, taken: frozenset[str]) -> str:
+    def _outside(self, t: dict, v: dict, taken: frozenset[str], first: bool = False) -> str:
         if is_repair(t):
             raise StoreError("outside: a repair ticket may only be sharpened or dropped")
         for key in ("file", "change", "reason"):
@@ -333,12 +373,12 @@ class Store:
                             "do not edit them.", CONTRACT_RULE])
         r = self._new_repair(title=f"Repair {f} for {t['id']}", body=body, owns=[f], test=t["test"],
                              repairs=(), repair_for=t["id"], taken=taken)
-        t.update(state="wait", judged=True, gate_failures=0, waits_for=r["id"])
+        t.update(state="wait", gate_failures=0, waits_for=r["id"], advice="", **_heard(first))
         t["round"] += 1
         self.save()
         return "wait"
 
-    def _sharpen(self, t: dict, v: dict) -> str:
+    def _sharpen(self, t: dict, v: dict, first: bool = False) -> str:
         if not _text(v.get("body")):
             raise StoreError("sharpen: body must be a non-empty string")
         if "title" in v and not _text(v["title"]):
@@ -346,12 +386,12 @@ class Store:
         t["body"] = v["body"]
         if "title" in v:
             t["title"] = v["title"]
-        t.update(state="todo", judged=True, gate_failures=0, last_failure=[], trimmed=False, note="")
+        t.update(state="todo", gate_failures=0, last_failure=[], trimmed=False, note="", advice="", **_heard(first))
         t["round"] += 1
         self.save()
         return "todo"
 
-    def _split(self, t: dict, v: dict) -> str:
+    def _split(self, t: dict, v: dict, first: bool = False) -> str:
         if is_repair(t):
             raise StoreError("split: a repair ticket may only be sharpened or dropped")
         kids = v.get("tickets")
@@ -378,11 +418,11 @@ class Store:
                 raise StoreError(f"split: owns of {child['id']!r} must be a subset of {t['owns']}")
             taken.add(child["id"])
             child.update({kk: list(vv) if isinstance(vv, list) else vv for kk, vv in DEFAULTS.items()})
-            child.update(tier=t["tier"], judged=True, parent=t["id"])
+            child.update(tier=t["tier"], parent=t["id"], **_heard(first))
             made.append(child)
         at = self.tickets.index(t) + 1
         self.tickets[at:at] = made
-        t["state"], t["judged"] = "split", True
+        t.update(state="split", advice="", **_heard(first))
         self.save()
         return "split"
 
@@ -400,8 +440,8 @@ class Store:
         opened = []
         for t in self.tickets:
             if t["state"] == "needs-user":
-                t.update(state="todo", gate_failures=0, judged=False, trimmed=False, restore=False,
-                         waits_for="", note="")
+                t.update(state="todo", gate_failures=0, judged=False, first_judged=False, advice="", trimmed=False,
+                         restore=False, waits_for="", note="")
                 t["round"] += 1
                 opened.append(t["id"])
         if opened:

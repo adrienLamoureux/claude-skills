@@ -99,8 +99,13 @@ def milestone_digest(repo: Path, mid: str) -> str:
     retried = sum(1 for t in tickets if (t.get("tier") or 0) >= 1)
     judged = sum(1 for t in tickets if t.get("judged"))
     dropped = sum(1 for t in tickets if t.get("state") == "dropped")
-    return (f"{len(tickets)} tickets, {retried} retried, {judged} judged, {dropped} dropped; "
+    text = (f"{len(tickets)} tickets, {retried} retried, {judged} judged, {dropped} dropped; "
             f"{len(runs)} sessions, USD {cost:.2f}")
+    per = {}
+    for r in runs:
+        if isinstance(r.get("backend"), str) and r["backend"]:
+            per[r["backend"]] = per.get(r["backend"], 0) + 1
+    return text + ("; " + ", ".join(f"{b} {n}" for b, n in sorted(per.items())) if len(per) > 1 else "")
 
 
 def _launchd_events(lo: dict, ln: dict) -> list[str]:
@@ -205,12 +210,26 @@ def wait(repo: Path, label: str | None, interval: float, stall_s: float) -> int:
         time.sleep(interval)
 
 
+def _short(s: float) -> str:
+    s = int(s)
+    return f"{s // 3600} h" if s >= 3600 else f"{s // 60} min" if s >= 60 else f"{s} s"
+
+
+def pools_line(state: dict, fdir: Path, now: float) -> str:
+    """`vibe-plan ready, chatgpt-plan waiting 2 h, old off (not-verified)`: empty without pools."""
+    return ", ".join(p["name"] + " " + (
+        "ready" if p["state"] == "ready" else
+        "waiting" + (f" {_short(p['back_in_s'])}" if p["back_in_s"] is not None else "") if p["state"] == "waiting"
+        else "off" + (f" ({p['why']})" if p["why"] else "")) for p in report._pools(state, fdir, now))
+
+
 def summary(repo: Path, label: str | None) -> int:
     fdir = repo / ".factory"
     snap = snapshot(repo, label)
     tickets = _tickets(fdir)
     runs = _jsonl(fdir / "runs.jsonl")
-    usage = read_state(repo).get("usage", {})
+    state = read_state(repo)
+    usage = state.get("usage", {})
     print(f"status: {snap['status']} | {snap['message']}")
     print("milestones: " + ", ".join(f"{m} {s}" for m, s in snap["milestones"].items()))
     done = sum(1 for t in tickets if t.get("state") == "done")
@@ -228,6 +247,13 @@ def summary(repo: Path, label: str | None) -> int:
         w = u.get("windows", {}) if isinstance(u, dict) else {}
         print(f"usage {backend}: " + ", ".join(f"{k} {v.get('utilization')}" for k, v in w.items()
                                                if isinstance(v, dict)))
+    pools = pools_line(state, fdir, time.time())
+    if pools:
+        print(f"pools: {pools}")
+    step = state.get("step")
+    if isinstance(step, dict) and step.get("pool"):
+        print(f"working: {step.get('ticket') or step.get('key')} on {step['pool']}"
+              + (f" ({step['worker']})" if step.get("worker") else ""))
     if label:
         print(f"launchd {label}: {json.dumps(snap['launchd'])}")
     tail = _lines(logs_dir(repo) / "timeline.md")[-5:]

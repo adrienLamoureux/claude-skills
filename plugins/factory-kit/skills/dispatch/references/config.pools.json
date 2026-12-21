@@ -1,0 +1,7 @@
+{"version": 1,
+ "routing": {"default": "claude-plan",
+   "roles": {"builder": ["vibe-plan", "chatgpt-plan"], "verifier": ["vibe-plan", "chatgpt-plan", "claude-plan"],
+             "first-judge": ["chatgpt-plan", "vibe-plan"]}},
+ "pools": {"claude-plan": {"backend": "claude"},
+   "chatgpt-plan": {"backend": "codex", "network": true},
+   "vibe-plan": {"backend": "vibe"}}}

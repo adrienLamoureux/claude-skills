@@ -8,6 +8,7 @@ Run the tests: python3 -I plugins/factory-kit/skills/dispatch/scripts/test_backe
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -24,6 +25,22 @@ AUTH_MARKERS = (
     "oauth token has expired",
 )
 CLAUDE_WINDOWS = ("five_hour", "seven_day")
+RAW_ERROR_MAX = 2000
+# What a worker CLI's error text means; a limit wins when both match.
+LIMIT_MARKERS = re.compile(
+    r"usage limit|rate limit|limit reached|quota|too many requests|\b(?:402|429)\b")
+AUTH_TEXT_MARKERS = re.compile(
+    r"not logged in|log in|login required|unauthorized|\b401\b|invalid api key|token expired")
+
+
+def classify(text: str) -> str:
+    """"limit", "auth" or "": what an error text says. A limit wins over an auth match."""
+    low = text.lower() if isinstance(text, str) else ""
+    if LIMIT_MARKERS.search(low):
+        return "limit"
+    if AUTH_TEXT_MARKERS.search(low):
+        return "auth"
+    return ""
 
 
 @dataclass
@@ -55,6 +72,8 @@ class StepResult:
     rate_limited: bool = False
     final_text: str = ""  # claude: result["result"], else ""
     lines: int = 0  # JSON lines parsed
+    unavailable: bool = False  # could not start or reach its model: handled like a limit with no reset time
+    raw_error: str = ""  # the CLI's own error text, at most RAW_ERROR_MAX characters
 
 
 class EventParser(Protocol):
