@@ -1,13 +1,13 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.0 autonomous loop that coordinates Client specs/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, and a live run panel. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, and a live run panel. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
 # dispatch (`factory-kit` 1.0.0)
 
-`dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: spec, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
+`dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
 **Role boundary:** `Claude Code` never assumes, assigns, or supervises internal Engineering roles, models, or stages. The Engineering Orchestrator owns all architecture, design, review, decomposition, implementation, and testing decisions.
 
@@ -16,14 +16,17 @@ effort: low
 ## State Machine
 
 ```
-spec -> scenarios -> ready-for-engineering -> delivered -> accepted | rejected -> needs-user
+[research -> research-done ->] spec -> scenarios -> ready-for-engineering <-> needs-clarification -> delivered -> accepted | rejected -> needs-user
 ```
 
-- **`spec`**: `claude -p` (`opus`, `high`) writes `docs/spec.md` (`R1..Rn`, purely behavioral).
+- **`research`** *(optional)*: `agy` investigates `.handoff/research-brief.md` without editing product code, writes `.handoff/research.md`, and transitions to `research-done` (or `needs-clarification` if blocked).
+- **`research-done`**: advances automatically to `spec`.
+- **`spec`**: `claude -p` (`opus`, `high`) writes `docs/spec.md` (`R1..Rn`, purely behavioral; grounded in `.handoff/research.md` if present).
 - **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/`. Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
 - **`ready-for-engineering` / `rejected`**:
-  - In `headless` mode (default): checks native Gemini quota via `agy usage --json`, invokes `agy -p ... --no-server --output-format json` once with credential-stripped environment (`worker_env`), and advances to `delivered` on exit `0`.
+  - In `headless` mode (default): checks native Gemini quota via `agy usage --json` (including nested `command.data.groups[*].buckets[*]`), invokes `agy -p ... --no-server --output-format json` once with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
   - In `interactive` mode: stops with exit `0` and prints the handoff brief path so you can invoke `/craft` or `/remediate` in Antigravity.
+- **`needs-clarification`**: `claude -p` (`opus`, `high`) answers `.handoff/questions.md` into `.handoff/answers.md` (amending `docs/spec.md` if needed) **without burning a rejection round**, or escalates to `needs-user` if the answer starts with `NEEDS-USER:`.
 - **`delivered`**: runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
   - PASS + clean tree → regenerates `docs/map.md`, appends `.handoff/quality.csv`, commits `Factory-Accepted: <mid>`, marks `accepted`, and loops to the next milestone until all milestones are `done`.
   - FAIL → writes observable-only `.handoff/verdict.md` and rejects back to Engineering (up to `max_rounds`, then `needs-user`).
@@ -31,6 +34,8 @@ spec -> scenarios -> ready-for-engineering -> delivered -> accepted | rejected -
 ## Commands
 
 ```bash
+python3 -I <skill-dir>/scripts/factory_tool.py request-research <repo> (--brief-file FILE | --question TEXT)
+python3 -I <skill-dir>/scripts/factory_tool.py answer <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR]
 python3 -I <skill-dir>/scripts/dispatcher.py run <repo> [--slug SLUG] [--mode headless|interactive]
     [--scenarios-dir DIR] [--claude PATH] [--agy PATH] [--agy-model MODEL] [--agy-fallback-model MODEL]
     [--agy-effort EFFORT] [--agy-settings FILE] [--worker-wrapper CMD] [--min-quota F]

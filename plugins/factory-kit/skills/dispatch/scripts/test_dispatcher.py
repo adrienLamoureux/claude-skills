@@ -207,6 +207,165 @@ class DispatcherTests(unittest.TestCase):
             self.assertEqual(dispatcher.main(["resume", str(repo)]), 0)
             self.assertFalse((repo / ".factory/pause").is_file())
 
+    def test_check_gemini_quota_nested_agy_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scen_file = root / "scenario.json"
+            # Low partner (3p) quota with healthy Gemini quota must NOT pause
+            scen_file.write_text(json.dumps({
+                "usage": {
+                    "command": {
+                        "name": "usage",
+                        "data": {
+                            "groups": [
+                                {
+                                    "name": "Gemini Models",
+                                    "buckets": [
+                                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.60},
+                                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.80},
+                                    ],
+                                },
+                                {
+                                    "name": "Claude and GPT models",
+                                    "buckets": [
+                                        {"id": "3p-weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.02},
+                                        {"id": "3p-5h", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.05},
+                                    ],
+                                },
+                            ]
+                        },
+                    }
+                }
+            }), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
+                ok, reason, usage = dispatcher.check_gemini_quota(str(FAKE_CLI), 0.15, os.environ)
+            self.assertTrue(ok, reason)
+            self.assertIn("gemini-weekly", usage["agy"]["windows"])
+            self.assertNotIn("3p-weekly", usage["agy"]["windows"])
+
+            # Low Gemini quota MUST pause and name the bucket id
+            scen_file.write_text(json.dumps({
+                "usage": {
+                    "command": {
+                        "name": "usage",
+                        "data": {
+                            "groups": [
+                                {
+                                    "name": "Gemini Models",
+                                    "buckets": [
+                                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.60},
+                                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.05, "reset_time": "2099-01-01T00:00:00Z"},
+                                    ],
+                                },
+                            ]
+                        },
+                    }
+                }
+            }), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
+                ok, reason, _ = dispatcher.check_gemini_quota(str(FAKE_CLI), 0.15, os.environ)
+            self.assertFalse(ok)
+            self.assertIn("gemini-5h", reason)
+
+    def test_research_and_clarification_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "res-ms"
+            sroot = root / "res-ms.scenarios"
+            log = root / "cli.jsonl"
+            scen_file = root / "scenario.json"
+            charter = root / "charter.md"
+            charter.write_text(
+                '# Research Test\n\n```json charter\n{"version": 1, "slug": "res-ms", "stack": ["python"], "milestones": ["Greet from API"]}\n```\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(factory_tool.main(["init", str(charter), str(repo), "--scenarios-dir", str(sroot)]), 0)
+            self.assertEqual(factory_tool.main(["request-research", str(repo), "--question", "Check API mock strategy"]), 0)
+            self.assertEqual(handoff.MilestoneStore(repo).current()["state"], "research")
+
+            scenario = {
+                "spec": {"files": {"docs/spec.md": "# M1 Spec\n- **R1**: Print hello Ada\n"}},
+                "scenarios": {
+                    "files": {
+                        "scenarios.json": _scenario_manifest("s1.py", "greet"),
+                        "s1.py": (
+                            "import os, subprocess, sys\n"
+                            "out = subprocess.check_output([*os.environ['FACTORY_APP_CLI'].split()], cwd=os.environ['FACTORY_REPO'], text=True)\n"
+                            "if 'hello Ada' not in out:\n"
+                            "    print('SCENARIO: expected hello Ada')\n"
+                            "    sys.exit(1)\n"
+                        ),
+                    }
+                },
+                "clarify": {"files": {".handoff/answers.md": "Use name 'Ada' by default.\n"}},
+                "agy_calls": [
+                    {
+                        # 1. Research spike
+                        "files": {".handoff/research.md": "# Research\nLocal mock works cleanly.\n"},
+                        "milestone_state": "research-done",
+                    },
+                    {
+                        # 2. Engineering asks clarification instead of guessing
+                        "files": {".handoff/questions.md": "# Questions\n- Q1: Default name?\n"},
+                        "milestone_state": "needs-clarification",
+                    },
+                    {
+                        # 3. Engineering delivers after clarification (round still 1!)
+                        "files": {
+                            "app.py": "print('hello Ada')\n",
+                            "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+                            ".handoff/app.json": _app_json(),
+                            ".handoff/delivery.md": "# Delivery\n",
+                        },
+                        "commit": "m1: greet Ada",
+                        "milestone_state": "delivered",
+                    },
+                ],
+            }
+            scen_file.write_text(json.dumps(scenario), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file), "FAKE_CLI_LOG": str(log)}):
+                rc = dispatcher.main([
+                    "run", str(repo), "--slug", "res-ms", "--mode", "headless",
+                    "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI),
+                ])
+            self.assertEqual(rc, 0)
+            store = handoff.MilestoneStore(repo)
+            self.assertEqual(store.done_ids(), ["m1"])
+            # Clarification must NOT have burned a rejection round
+            self.assertEqual(store.milestones[0]["round"], 1)
+            entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            for e in entries:
+                if e["tool"] == "agy":
+                    for forbidden in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor"):
+                        self.assertNotIn(forbidden, e["prompt"])
+
+    def test_clarification_escalates_needs_user(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "esc-ms"
+            sroot = root / "esc-ms.scenarios"
+            scen_file = root / "scenario.json"
+            charter = root / "charter.md"
+            charter.write_text(
+                '# Escalate Test\n\n```json charter\n{"version": 1, "slug": "esc-ms", "stack": ["python"], "milestones": ["Connect paid API"]}\n```\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(factory_tool.main(["init", str(charter), str(repo), "--scenarios-dir", str(sroot)]), 0)
+            store = handoff.MilestoneStore(repo)
+            store.mark_state("needs-clarification")
+            (handoff.handoff_dir(repo) / handoff.QUESTIONS_FILE).write_text("Need paid API key?\n", encoding="utf-8")
+            scen_file.write_text(json.dumps({
+                "clarify": {"files": {".handoff/answers.md": "NEEDS-USER: Approve paid API subscription and provide key.\n"}},
+            }), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
+                rc = dispatcher.main([
+                    "run", str(repo), "--slug", "esc-ms", "--mode", "headless",
+                    "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(handoff.MilestoneStore(repo).current()["state"], "needs-user")
+            self.assertEqual(json.loads((repo / ".factory/state.json").read_text())["status"], "needs-user")
+
 
 if __name__ == "__main__":
     unittest.main()

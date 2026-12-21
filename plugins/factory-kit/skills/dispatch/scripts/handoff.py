@@ -21,6 +21,11 @@ from urllib.parse import urlparse
 
 HANDOFF_DIR = ".handoff"
 MILESTONE_FILE = "milestone.json"
+RESEARCH_BRIEF_FILE = "research-brief.md"
+RESEARCH_FILE = "research.md"
+QUESTIONS_FILE = "questions.md"
+ANSWERS_FILE = "answers.md"
+UX_REVIEW_FILE = "ux-review.md"
 BRIEF_FILE = "brief.md"
 APP_FILE = "app.json"
 DELIVERY_FILE = "delivery.md"
@@ -33,9 +38,12 @@ SPEC_PATH = "docs/spec.md"
 MAP_PATH = "docs/map.md"
 
 STATES = (
+    "research",
+    "research-done",
     "spec",
     "scenarios",
     "ready-for-engineering",
+    "needs-clarification",
     "delivered",
     "accepted",
     "rejected",
@@ -641,7 +649,40 @@ def validate_package_scripts(repo: Path) -> List[str]:
 
 # ---- Milestone state store --------------------------------------------------------------------
 
-def render_brief(milestone: Dict[str, object], slug: str, requirements: List[str], rejected: bool = False) -> str:
+def render_research_brief(milestone: Dict[str, object], slug: str, questions_text: str) -> str:
+    mid = milestone["id"]
+    outcome = milestone["outcome"]
+    lines = [
+        f"# Research Brief — {slug} / {mid}",
+        "",
+        f"**Milestone outcome:** {outcome}",
+        "",
+        "## Read first",
+        f"- `{CHARTER_PATH}` — product goal, non-goals, kill criteria, approved stack",
+        f"- `{MAP_PATH}` — generated repo map (if present)",
+        "",
+        "## Research Questions",
+        questions_text.strip(),
+        "",
+        "## Contract",
+        "1. Do NOT edit product source code, contract docs, pre-existing tests, or protected dirs (`.factory/`, `.claude/`, `.gemini/`, `.agents/`).",
+        "2. Engineering owns all technical investigation methods and sources.",
+        f"3. Write verified findings, options evaluated, technical constraints, local mock/test strategy, and open product/human decisions to `{HANDOFF_DIR}/{RESEARCH_FILE}`.",
+        "4. Mark milestone state `research-done` when finished.",
+        f"5. If the brief is contradictory or blocked on a product/human decision before research can finish, write concrete options to `{HANDOFF_DIR}/{QUESTIONS_FILE}` and mark milestone state `needs-clarification`.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_brief(
+    milestone: Dict[str, object],
+    slug: str,
+    requirements: List[str],
+    rejected: bool = False,
+    *,
+    has_research: bool = False,
+    has_answers: bool = False,
+) -> str:
     mid = milestone["id"]
     outcome = milestone["outcome"]
     rnd = milestone["round"]
@@ -658,6 +699,10 @@ def render_brief(milestone: Dict[str, object], slug: str, requirements: List[str
         f"- `{SPEC_PATH}` — behavioral requirements (source of truth; do NOT edit)",
         f"- `{MAP_PATH}` — generated repo map (if present)",
     ]
+    if has_research:
+        lines.append(f"- `{HANDOFF_DIR}/{RESEARCH_FILE}` — verified pre-spec research findings (if applicable)")
+    if has_answers:
+        lines.append(f"- `{HANDOFF_DIR}/{ANSWERS_FILE}` — Client answers to prior clarification questions")
     if rejected:
         lines += [
             f"- `{HANDOFF_DIR}/{VERDICT_FILE}` — **REJECTION FEEDBACK from Client QA/Judge** (fix root causes)",
@@ -673,6 +718,7 @@ def render_brief(milestone: Dict[str, object], slug: str, requirements: List[str
         f"6. Write `{HANDOFF_DIR}/{APP_FILE}` describing how to build, start/invoke, and run the full test suite.",
         f"7. Write `{HANDOFF_DIR}/{DELIVERY_FILE}` summarizing changes and requirement-to-test mapping.",
         "8. Commit all changes cleanly and mark milestone state `delivered` only after all tests and ratchets pass.",
+        f"9. If requirements are ambiguous, contradictory, or blocked by an external dependency/decision, write concrete options to `{HANDOFF_DIR}/{QUESTIONS_FILE}` and mark milestone state `needs-clarification` instead of guessing.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -696,6 +742,9 @@ class MilestoneStore:
         if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("milestones"), list):
             raise HandoffError(f"{self.path}: invalid format")
         return data
+
+    def reload(self) -> None:
+        self.data = self._load()
 
     def save(self) -> None:
         ensure_handoff_gitignore(self.repo)
@@ -748,6 +797,22 @@ class MilestoneStore:
     def done_ids(self) -> List[str]:
         return [str(m["id"]) for m in self.milestones if m["state"] == "accepted"]
 
+    def request_research(
+        self,
+        questions_text: str,
+        baseline: Optional[Dict[str, object]] = None,
+    ) -> Dict[str, object]:
+        m = self.current()
+        if m is None:
+            raise HandoffError("all milestones are already accepted")
+        if baseline is not None and not m.get("baseline"):
+            m["baseline"] = baseline
+        m["state"] = "research"
+        brief = render_research_brief(m, self.slug, questions_text)
+        atomic_write_text(handoff_dir(self.repo) / RESEARCH_BRIEF_FILE, brief)
+        self.save()
+        return m
+
     def prepare_handoff(
         self,
         requirements: List[str],
@@ -760,8 +825,50 @@ class MilestoneStore:
         m["baseline"] = baseline
         m["state"] = "ready-for-engineering"
         self.data["accepted_count"] = len(self.done_ids())
-        brief = render_brief(m, self.slug, requirements, rejected=False)
-        atomic_write_text(handoff_dir(self.repo) / BRIEF_FILE, brief)
+        hd = handoff_dir(self.repo)
+        brief = render_brief(
+            m,
+            self.slug,
+            requirements,
+            rejected=False,
+            has_research=(hd / RESEARCH_FILE).is_file(),
+            has_answers=(hd / ANSWERS_FILE).is_file(),
+        )
+        atomic_write_text(hd / BRIEF_FILE, brief)
+        self.save()
+        return m
+
+    def record_answers(
+        self,
+        answers_text: str,
+        *,
+        requirements: Optional[List[str]] = None,
+        baseline: Optional[Dict[str, object]] = None,
+        next_state: str = "ready-for-engineering",
+    ) -> Dict[str, object]:
+        if next_state not in STATES:
+            raise HandoffError(f"unknown state: {next_state}")
+        m = self.current()
+        if m is None:
+            raise HandoffError("no active milestone")
+        hd = handoff_dir(self.repo)
+        atomic_write_text(hd / ANSWERS_FILE, answers_text.rstrip() + "\n")
+        if requirements is not None:
+            m["requirements"] = list(requirements)
+        if baseline is not None:
+            m["baseline"] = baseline
+        m["state"] = next_state
+        if next_state == "ready-for-engineering":
+            reqs = [str(r) for r in m.get("requirements", [])]  # type: ignore[union-attr]
+            brief = render_brief(
+                m,
+                self.slug,
+                reqs,
+                rejected=int(m.get("round", 1)) > 1,
+                has_research=(hd / RESEARCH_FILE).is_file(),
+                has_answers=True,
+            )
+            atomic_write_text(hd / BRIEF_FILE, brief)
         self.save()
         return m
 
@@ -817,9 +924,17 @@ class MilestoneStore:
             m["round"] = rnd + 1
             m["state"] = "rejected"
             reqs = [str(r) for r in m.get("requirements", [])]  # type: ignore[union-attr]
+            hd = handoff_dir(self.repo)
             atomic_write_text(
-                handoff_dir(self.repo) / BRIEF_FILE,
-                render_brief(m, self.slug, reqs, rejected=True),
+                hd / BRIEF_FILE,
+                render_brief(
+                    m,
+                    self.slug,
+                    reqs,
+                    rejected=True,
+                    has_research=(hd / RESEARCH_FILE).is_file(),
+                    has_answers=(hd / ANSWERS_FILE).is_file(),
+                ),
             )
         self.save()
         return m
@@ -828,6 +943,10 @@ class MilestoneStore:
         m = self.current()
         if m is None:
             raise HandoffError("no active milestone")
+        if m.get("state") == "needs-clarification":
+            m["state"] = "ready-for-engineering"
+            self.save()
+            return m
         m["round"] = 1
         m["state"] = "rejected" if (handoff_dir(self.repo) / VERDICT_FILE).is_file() else "ready-for-engineering"
         self.save()

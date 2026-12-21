@@ -73,7 +73,12 @@ def main() -> int:
     })
 
     if tool == "claude":
-        key = "spec" if "Client PM/BA" in prompt else ("scenarios" if "Client QA" in prompt else "claude")
+        key = (
+            "clarify" if "questions.md" in prompt
+            else "spec" if "Client PM/BA" in prompt
+            else "scenarios" if "Client QA" in prompt
+            else "claude"
+        )
         cnt_path = Path(os.environ.get("FAKE_CLI_CLAUDE_COUNTER", str(cwd / ".handoff" / f".fake_{key}")))
         cnt = int(cnt_path.read_text(encoding="utf-8")) if cnt_path.exists() else 0
         steps = scenario.get(f"{key}_calls")
@@ -104,6 +109,14 @@ def main() -> int:
     step = calls[count] if count < len(calls) else scenario.get("agy", {})
     if step.get("files"):
         _write_files(cwd, step["files"])
+    if step.get("milestone_state"):
+        mpath = cwd / ".handoff" / "milestone.json"
+        if mpath.is_file():
+            mdata = json.loads(mpath.read_text(encoding="utf-8"))
+            cur = next((m for m in mdata.get("milestones", []) if m.get("state") != "accepted"), None)
+            if cur is not None:
+                cur["state"] = step["milestone_state"]
+                mpath.write_text(json.dumps(mdata, indent=2) + "\n", encoding="utf-8")
     if step.get("commit"):
         _commit(cwd, str(step["commit"]))
     print(json.dumps({"response": step.get("text", "delivered"), "conversation_id": step.get("conversation_id", f"conv-{count + 1}")}))

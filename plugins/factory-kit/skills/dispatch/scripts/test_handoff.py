@@ -187,6 +187,43 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(store.current()["state"], "spec")
             self.assertEqual(legacy_file.read_text(encoding="utf-8"), legacy_text)
 
+    def test_research_and_clarification_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "prod"
+            _init_repo(repo)
+            (repo / "docs").mkdir(parents=True)
+            (repo / "docs/charter.md").write_text(SAMPLE_CHARTER, encoding="utf-8")
+            _commit_all(repo)
+            store = handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER), max_rounds=3)
+
+            # Request pre-spec research
+            store.request_research("- Which API tier supports offline mocks?", baseline={"head": "abc", "files": {}, "protected": {}})
+            self.assertEqual(store.current()["state"], "research")
+            rbrief = (handoff.handoff_dir(repo) / handoff.RESEARCH_BRIEF_FILE).read_text(encoding="utf-8")
+            for forbidden in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor", "architecture.md", "design-review.md"):
+                self.assertNotIn(forbidden, rbrief)
+
+            # Complete research -> prepare handoff (references research.md)
+            (handoff.handoff_dir(repo) / handoff.RESEARCH_FILE).write_text("# Research\nUse mock server.\n", encoding="utf-8")
+            store.mark_state("research-done")
+            store.mark_state("spec")
+            store.prepare_handoff(["R1"], {"head": "abc", "files": {}, "protected": {}})
+            self.assertEqual(store.current()["state"], "ready-for-engineering")
+            brief = (handoff.handoff_dir(repo) / handoff.BRIEF_FILE).read_text(encoding="utf-8")
+            self.assertIn(".handoff/research.md", brief)
+            self.assertIn("needs-clarification", brief)
+
+            # Clarification round preserves round count and adds answers.md to brief.md
+            store.mark_state("needs-clarification")
+            store.record_answers("# Answers\nUse JSON output.\n", requirements=["R1"], baseline={"head": "def", "files": {}, "protected": {}})
+            self.assertEqual(store.current()["state"], "ready-for-engineering")
+            self.assertEqual(store.current()["round"], 1)
+            brief2 = (handoff.handoff_dir(repo) / handoff.BRIEF_FILE).read_text(encoding="utf-8")
+            self.assertIn(".handoff/answers.md", brief2)
+            self.assertIn(".handoff/research.md", brief2)
+            for forbidden in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor", "architecture.md", "design-review.md"):
+                self.assertNotIn(forbidden, brief2)
+
 
 if __name__ == "__main__":
     unittest.main()
