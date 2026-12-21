@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Thin deterministic outer loop for Client (Claude) <-> Engineering Shop (Gemini).
+"""Thin deterministic outer loop for Client (Claude) <-> Engineering Shop (Antigravity).
+
+Three-pool architecture:
+  Pool 1 — Claude Code (`claude`): PM / BA / Independent QA / Final Judge.
+  Pool 2 — AGY Native Gemini (`agy`, pool="gemini"): Orchestrator / CTO / Head Engineering.
+  Pool 3 — AGY Partner Pool (`agy`, pool="partner"): optional support & rate-limit overflow
+           for Client `spec`/`scenarios` (never silently falls back to the builder model).
 
 Modes:
-  interactive (default): runs Claude spec + scenarios + prepare, then stops with exit 0 and
+  interactive (default): runs Client spec + scenarios + prepare, then stops with exit 0 and
                          prints the prompt for running /craft in Antigravity Orchestrator.
                          Re-run after delivery to verify and accept/reject.
   headless:              runs the same loop end-to-end by calling `agy -p --no-server`
                          (optionally wrapped via --worker-wrapper for OS user / container isolation)
-                         with a pre-flight `agy usage --json` quota check.
+                         with separate native/partner `agy usage --json` quota checks.
 
 Standard library only, Python 3.9+.
 """
@@ -17,11 +23,11 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Tuple
 
@@ -53,6 +59,9 @@ SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIB
 SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
 SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 DEFAULT_MIN_QUOTA = 0.15
+PARTNER_MARKERS = ("partner", "third", "claude", "anthropic", "gpt", "openai")
+RATE_LIMIT_RE = re.compile(r"rate limit|usage limit|limit reached|too many requests|\b429\b|quota", re.I)
+UNKNOWN_MODEL_RE = re.compile(r"unknown model|model not found|unsupported model|invalid model", re.I)
 
 
 def worker_env(base: Mapping[str, str]) -> Dict[str, str]:
@@ -93,8 +102,45 @@ def _resolve_bin(explicit: Optional[str], env_key: str, name: str) -> str:
     return cand
 
 
-def check_agy_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str, str]) -> Tuple[bool, str]:
-    """Return (ok_to_run, reason). Fails closed to False only when JSON reports remaining < min_remaining."""
+def _is_rate_limit(text: str) -> bool:
+    return bool(RATE_LIMIT_RE.search(text or ""))
+
+
+def _is_unknown_model(text: str) -> bool:
+    return bool(UNKNOWN_MODEL_RE.search(text or ""))
+
+
+def _extract_windows(data: object) -> List[dict]:
+    if isinstance(data, list):
+        raw = data
+    elif isinstance(data, dict):
+        if "remaining_fraction" in data:
+            raw = [data]
+        else:
+            cand = data.get("windows") or data.get("buckets") or []
+            raw = list(cand.values()) if isinstance(cand, dict) else cand
+    else:
+        return []
+    return [w for w in raw if isinstance(w, dict)]
+
+
+def _is_partner_window(win: dict) -> bool:
+    fields = [str(win[k]).lower() for k in ("name", "window", "pool", "provider", "model") if isinstance(win.get(k), str)]
+    hay = " ".join(fields)
+    return any(marker in hay for marker in PARTNER_MARKERS)
+
+
+def check_agy_quota(
+    agy_bin: str,
+    min_remaining: float,
+    base_env: Mapping[str, str],
+    pool: str = "gemini",
+) -> Tuple[bool, str]:
+    """Check remaining quota for `gemini`, `partner`, or `all` buckets.
+
+    Exhausting `partner` never blocks `gemini`, and vice versa. Generic windows with no
+    pool qualifier apply to `gemini` (and `all`).
+    """
     proc = subprocess.run(
         [agy_bin, "usage", "--json"],
         capture_output=True,
@@ -109,20 +155,16 @@ def check_agy_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str, s
         data = json.loads(proc.stdout)
     except ValueError:
         return True, "usage JSON unreadable; proceeding"
-    windows = data if isinstance(data, list) else data.get("windows") or data.get("buckets") or []
-    if isinstance(data, dict) and "remaining_fraction" in data:
-        windows = [data]
-    if isinstance(windows, dict):
-        windows = list(windows.values())
-    for win in windows:
-        if not isinstance(win, dict):
+    for win in _extract_windows(data):
+        win_pool = "partner" if _is_partner_window(win) else "gemini"
+        if pool != "all" and win_pool != pool:
             continue
         rem = win.get("remaining_fraction")
         if isinstance(rem, (int, float)) and not isinstance(rem, bool) and rem < min_remaining:
             reset = win.get("reset_time") or "unknown reset"
             name = win.get("name") or win.get("window") or "quota"
-            return False, f"low agy quota on {name}: {rem:.2f} < {min_remaining:.2f} (reset: {reset})"
-    return True, "quota ok"
+            return False, f"low agy {win_pool} quota on {name}: {rem:.2f} < {min_remaining:.2f} (reset: {reset})"
+    return True, f"{pool} quota ok"
 
 
 def _run_claude(claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int) -> Tuple[bool, str]:
@@ -237,6 +279,58 @@ def _craft_prompt(repo: Path, m: Dict[str, object], rejected: bool) -> str:
     )
 
 
+def _run_client_step(
+    a: argparse.Namespace,
+    store: MilestoneStore,
+    m: Dict[str, object],
+    *,
+    label: str,
+    prompt: str,
+    claude_model: str,
+    claude_effort: str,
+    cwd: Path,
+) -> Tuple[str, str]:
+    """Run a Client PM/QA step on Pool 1 (`claude`), spilling over to Pool 3 (`agy` partner) on 429."""
+    claude_bin = _resolve_bin(a.claude, "CLIENT_CLAUDE", "claude")
+    ok, msg = _run_claude(claude_bin, prompt, claude_model, claude_effort, cwd, a.step_timeout_s)
+    if ok:
+        m["last_client_pool"] = "claude"
+        store.save()
+        return "ok", msg
+    if not (_is_rate_limit(msg) and a.partner_model):
+        print(f"shop_loop: {label} failed: {msg}", file=sys.stderr)
+        return "failed", msg
+    agy_bin = _resolve_bin(a.agy, "CLIENT_AGY", "agy")
+    ok_q, reason = check_agy_quota(agy_bin, a.min_partner_quota, os.environ, pool="partner")
+    if not ok_q:
+        print(f"shop_loop: paused — {reason}")
+        return "quota-paused", reason
+    effort = a.partner_effort or claude_effort
+    p_ok, p_out, _ = _run_agy(
+        agy_bin,
+        prompt,
+        cwd,
+        model=a.partner_model,
+        effort=effort,
+        settings=None,
+        wrapper=a.worker_wrapper,
+        conversation_id="",
+        timeout_s=a.step_timeout_s,
+    )
+    if not p_ok:
+        if _is_unknown_model(p_out):
+            print(
+                f"shop_loop: {label} partner model {a.partner_model!r} unavailable (rotated?): {p_out}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"shop_loop: {label} partner overflow failed: {p_out}", file=sys.stderr)
+        return "failed", p_out
+    m["last_client_pool"] = "agy-partner"
+    store.save()
+    return "ok", p_out
+
+
 def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: Path) -> str:
     """Execute one state transition. Returns: continue | waiting-for-shop | quota-paused | needs-user | done | failed."""
     m = store.current()
@@ -250,10 +344,14 @@ def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: 
         return "needs-user"
 
     if state == "spec":
-        claude_bin = _resolve_bin(a.claude, "CLIENT_CLAUDE", "claude")
-        ok, msg = _run_claude(claude_bin, _spec_prompt(repo, m), "opus", "high", repo, a.step_timeout_s)
-        if not ok or not (repo / SPEC_PATH).is_file():
-            print(f"shop_loop: spec failed: {msg}", file=sys.stderr)
+        status, _ = _run_client_step(
+            a, store, m, label="spec", prompt=_spec_prompt(repo, m),
+            claude_model="opus", claude_effort="high", cwd=repo,
+        )
+        if status != "ok":
+            return status
+        if not (repo / SPEC_PATH).is_file():
+            print(f"shop_loop: spec did not write {SPEC_PATH}", file=sys.stderr)
             return "failed"
         reqs = extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8"))
         if not reqs:
@@ -263,13 +361,14 @@ def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: 
         return "continue"
 
     if state == "scenarios":
-        claude_bin = _resolve_bin(a.claude, "CLIENT_CLAUDE", "claude")
         mdir = sroot / mid
         mdir.mkdir(parents=True, exist_ok=True)
-        ok, msg = _run_claude(claude_bin, _scenarios_prompt(repo, mdir, m), "sonnet", "medium", mdir, a.step_timeout_s)
-        if not ok:
-            print(f"shop_loop: scenarios failed: {msg}", file=sys.stderr)
-            return "failed"
+        status, _ = _run_client_step(
+            a, store, m, label="scenarios", prompt=_scenarios_prompt(repo, mdir, m),
+            claude_model="sonnet", claude_effort="medium", cwd=mdir,
+        )
+        if status != "ok":
+            return status
         try:
             load_manifest(mdir)
         except HandoffError as exc:
@@ -291,7 +390,7 @@ def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: 
             print(f"Brief: {handoff_dir(repo) / BRIEF_FILE}")
             return "waiting-for-shop"
         agy_bin = _resolve_bin(a.agy, "CLIENT_AGY", "agy")
-        ok_q, reason = check_agy_quota(agy_bin, a.min_quota, os.environ)
+        ok_q, reason = check_agy_quota(agy_bin, a.min_quota, os.environ, pool="gemini")
         if not ok_q:
             print(f"shop_loop: paused — {reason}")
             return "quota-paused"
@@ -306,6 +405,19 @@ def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: 
             conversation_id=str(m.get("shop_conversation_id") or ""),
             timeout_s=a.step_timeout_s,
         )
+        if not ok and _is_unknown_model(out) and a.agy_fallback_model and a.agy_fallback_model != a.agy_model:
+            print(f"shop_loop: model {a.agy_model!r} unavailable; retrying with fallback {a.agy_fallback_model!r}", file=sys.stderr)
+            ok, out, new_cid = _run_agy(
+                agy_bin,
+                _craft_prompt(repo, m, rejected=(state == "rejected")),
+                repo,
+                model=a.agy_fallback_model,
+                effort=a.agy_effort,
+                settings=a.agy_settings,
+                wrapper=a.worker_wrapper,
+                conversation_id=str(m.get("shop_conversation_id") or ""),
+                timeout_s=a.step_timeout_s,
+            )
         m["shop_conversation_id"] = new_cid
         store.save()
         if not ok:
@@ -367,10 +479,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--claude")
     p.add_argument("--agy")
     p.add_argument("--agy-model")
+    p.add_argument("--agy-fallback-model")
     p.add_argument("--agy-effort")
     p.add_argument("--agy-settings")
+    p.add_argument("--partner-model", help="AGY partner model slug for Client overflow when Claude hits a rate limit")
+    p.add_argument("--partner-effort", help="Effort level for AGY partner overflow calls")
     p.add_argument("--worker-wrapper")
     p.add_argument("--min-quota", type=float, default=DEFAULT_MIN_QUOTA)
+    p.add_argument("--min-partner-quota", type=float, default=DEFAULT_MIN_QUOTA)
     p.add_argument("--max-steps", type=int, default=24)
     p.add_argument("--step-timeout-s", type=int, default=1800)
     return p

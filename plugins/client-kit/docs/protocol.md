@@ -1,6 +1,12 @@
 # `.handoff/` Protocol (Client ↔ Engineering Shop)
 
-Both `client-kit` (`claude-skills`) and `craft-kit` (`gemini-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and the repository docs below. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
+Both `client-kit` (`claude-skills`) and `craft-kit` (`antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and the repository docs below. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
+
+## Three-Pool Mapping
+
+- **Pool 1 (`claude`):** Client PM / BA / QA / Final Judge.
+- **Pool 2 (`agy`, `gemini` bucket):** Engineering Shop (Orchestrator / CTO / Head Engineering & Crafters).
+- **Pool 3 (`agy`, `partner` bucket):** Support & overflow pool (Claude Opus/Sonnet or future rotated partners). Separate from Pool 2; exhausting Pool 3 never blocks Pool 2. Keep AI Credit overages OFF.
 
 ## Files
 

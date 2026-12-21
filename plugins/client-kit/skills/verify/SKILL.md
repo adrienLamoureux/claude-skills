@@ -25,5 +25,5 @@ Evaluate the Engineering Shop's milestone delivery objectively, without inspecti
 
 - Interactive handoff mode (default):
   `python3 -I scripts/shop_loop.py <repo> --mode interactive`
-- Headless mode (requires verified `agy` isolation wrapper + pre-flight `agy usage --json` check):
-  `python3 -I scripts/shop_loop.py <repo> --mode headless --worker-wrapper "<sandbox-or-user-cmd>"`
+- Headless mode (requires verified `agy` isolation wrapper + separate native/partner `agy usage --json` checks):
+  `python3 -I scripts/shop_loop.py <repo> --mode headless --worker-wrapper "<sandbox-or-user-cmd>" [--agy-model MODEL] [--agy-fallback-model MODEL] [--partner-model PARTNER_MODEL]`

@@ -213,14 +213,16 @@ little too long.
 
 ## Client ↔ Engineering Shop — `client-kit` 0.1.0 (branch `feat/client-shop`)
 
-**Goal:** pair Claude Code (Opus 5.5 PM/BA + Sonnet 5.5 black-box QA) with a Gemini Engineering Shop
-running Antigravity Orchestrator (`craft-kit` in `gemini-skills`), communicating strictly through
-the file-based `.handoff/` contract instead of micro-tickets.
+**Goal:** pair Claude Code (Pool 1: PM/BA/QA/Final Judge) with the Antigravity Engineering Shop
+(`craft-kit` in `antigravity-skills`, Pool 2: AGY native Gemini Orchestrator/CTO/Head Engineering),
+plus Pool 3 (AGY partner models such as Claude or future rotated partners) for support and rate-limit
+overflow — communicating strictly through the `.handoff/` contract instead of micro-tickets.
 
 - [x] 0.1.0: `charter`, `spec`, `scenarios`, and `verify` skills; `client-pm` and `client-qa` agents;
       stdlib scripts (`handoff.py`, `ratchets.py`, `verify_run.py`, `client_tool.py`, `shop_loop.py`)
       with tamper detection, deploy/`npx -y` guards, AST quality ratchets, repo map generation,
-      hidden scenario execution, and interactive + headless (`agy -p --no-server`) outer loop.
+      hidden scenario execution, interactive + headless (`agy -p --no-server`) outer loop, separate
+      native/partner quota checks, Pool 3 Client 429 overflow, and rotation-safe model fallback.
 - [ ] Live 1-milestone trial with Antigravity Orchestrator (interactive first, then headless with
       verified OS isolation wrapper and `agy usage --json` pacing).
 

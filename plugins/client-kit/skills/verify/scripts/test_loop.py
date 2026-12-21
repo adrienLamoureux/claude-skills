@@ -214,6 +214,100 @@ class ShopLoopTests(unittest.TestCase):
             self.assertEqual(handoff.MilestoneStore(repo).current()["state"], "ready-for-shop")
             self.assertFalse(any(c["tool"] == "agy" for c in calls))
 
+    def test_claude_limit_spills_over_to_agy_partner(self) -> None:
+        _make_exec(FAKE)
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            repo, sroot = self._setup_product(tmp)
+            scenario = {
+                "spec": {"exit": 1, "stderr": "usage limit reached (429)"},
+                "partner_spec": {"files": {"docs/spec.md": SPEC_MD}},
+                "scenarios": {"files": {"check.py": SCENARIO_PY, "scenarios.json": SCENARIOS_JSON}},
+                "usage": {
+                    "windows": [
+                        {"name": "gemini_five_hour", "remaining_fraction": 0.85},
+                        {"name": "claude_weekly", "provider": "anthropic", "remaining_fraction": 0.60},
+                    ]
+                },
+                "agy": {
+                    "files": {
+                        "app.py": "import sys\nprint(int(sys.argv[1]) * 2)\n",
+                        "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(2*4, 8)\n",
+                        ".handoff/app.json": APP_JSON,
+                    },
+                    "commit": "feat: double int",
+                },
+            }
+            rc, calls = self._run_with_scenario(
+                tmp,
+                scenario,
+                [
+                    str(repo), "--mode", "headless",
+                    "--claude", str(FAKE), "--agy", str(FAKE),
+                    "--partner-model", "claude-opus-5.5",
+                    "--scenarios-dir", str(sroot),
+                ],
+            )
+            self.assertEqual(rc, 0)
+            store = handoff.MilestoneStore(repo)
+            self.assertIsNone(store.current())
+            self.assertEqual(store.milestones[0]["last_client_pool"], "claude")
+            self.assertTrue(any(c["tool"] == "agy" and c["model"] == "claude-opus-5.5" for c in calls))
+
+    def test_partner_pool_low_does_not_block_gemini_shop(self) -> None:
+        _make_exec(FAKE)
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            repo, sroot = self._setup_product(tmp)
+            scenario = {
+                "spec": {"files": {"docs/spec.md": SPEC_MD}},
+                "scenarios": {"files": {"check.py": SCENARIO_PY, "scenarios.json": SCENARIOS_JSON}},
+                "usage": {
+                    "windows": [
+                        {"name": "gemini_five_hour", "remaining_fraction": 0.85},
+                        {"name": "claude_weekly", "provider": "anthropic", "remaining_fraction": 0.02},
+                    ]
+                },
+                "agy": {
+                    "files": {
+                        "app.py": "import sys\nprint(int(sys.argv[1]) * 2)\n",
+                        "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(2*4, 8)\n",
+                        ".handoff/app.json": APP_JSON,
+                    },
+                    "commit": "feat: double int",
+                },
+            }
+            rc, calls = self._run_with_scenario(
+                tmp, scenario, [str(repo), "--mode", "headless", "--claude", str(FAKE), "--agy", str(FAKE), "--scenarios-dir", str(sroot)]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIsNone(handoff.MilestoneStore(repo).current())
+            self.assertTrue(any(c["tool"] == "agy" for c in calls))
+
+    def test_partner_model_rotation_fails_cleanly(self) -> None:
+        _make_exec(FAKE)
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            repo, sroot = self._setup_product(tmp)
+            scenario = {
+                "spec": {"exit": 1, "stderr": "rate limit reached (429)"},
+                "unknown_models": ["retired-partner-model"],
+                "usage": {"windows": [{"name": "claude_weekly", "provider": "anthropic", "remaining_fraction": 0.8}]},
+            }
+            rc, calls = self._run_with_scenario(
+                tmp,
+                scenario,
+                [
+                    str(repo), "--mode", "headless",
+                    "--claude", str(FAKE), "--agy", str(FAKE),
+                    "--partner-model", "retired-partner-model",
+                    "--scenarios-dir", str(sroot),
+                ],
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(handoff.MilestoneStore(repo).current()["state"], "spec")
+            self.assertTrue(any(c["tool"] == "agy" and c["model"] == "retired-partner-model" for c in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

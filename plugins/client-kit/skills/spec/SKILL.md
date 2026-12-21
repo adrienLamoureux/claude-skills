@@ -1,6 +1,6 @@
 ---
 name: spec
-description: "Write the behavioral milestone spec (docs/spec.md), generate hidden acceptance scenarios via client-qa, and prepare the .handoff/ brief for Gemini Engineering Shop. Use for /client-kit:spec <repo>."
+description: "Write the behavioral milestone spec (docs/spec.md), generate hidden acceptance scenarios via client-qa, and prepare the .handoff/ brief for the Antigravity Engineering Shop. Use for /client-kit:spec <repo>."
 argument-hint: "<repo>"
 effort: high
 ---
