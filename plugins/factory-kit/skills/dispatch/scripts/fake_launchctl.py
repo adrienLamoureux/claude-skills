@@ -25,7 +25,9 @@ def _load(state: Path) -> dict:
 
 def _save(state: Path, data: dict) -> None:
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps(data), encoding="utf-8")
+    tmp = state.with_name(f"{state.name}.{os.getpid()}.tmp")  # a reader never sees a half-written file
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, state)
 
 
 def install_fake(case, root: Path) -> tuple[Path, Path]:

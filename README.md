@@ -8,7 +8,7 @@ claude-skills/
 ├─ plugins/
 │  ├─ dev-kit/       developer family: plan → implement → review, investigate, pick-model
 │  ├─ campaign-kit/  campaign family: interview → execute lanes → review and iterate (ReAct)
-│  ├─ factory-kit/   charter to milestones, hidden scenarios, script gates, judge, paced and restartable
+│  ├─ factory-kit/   autonomous Factory Client plane (charter, spec, hidden scenarios, .handoff/ loop, run panel)
 │  ├─ docs-kit/      skills/archon-document   twin HTML + MD engineering docs
 │  ├─ focus-kit/     attention: reader-first style, inbox, explain, runs page
 │  └─ career-kit/    skills/tailor-resume     truthful job-tailored résumés (resume-forge)
@@ -123,6 +123,53 @@ spend that attention well (research and options: `docs/ai-sdlc/cognitive-load.md
 session start), explanations and a personal vocabulary when you ask in your own words, pacing
 past three open runs, and a page of every run's state that hooks keep current. See
 `plugins/focus-kit/README.md`.
+
+## How the kits fit together
+
+There are **7 active custom kits** across two repositories (`claude-skills` and `antigravity-skills`):
+
+- **Tier 1 — One ticket:** `dev-kit` (`Claude Code`, human-in-the-loop plan → implement → review).
+- **Tier 2 — One open-ended goal:** `campaign-kit` (`Claude Code`, ReAct rounds until measurable criteria pass).
+- **Tier 3 — Autonomous product Factory:** `factory-kit` 1.0 (`Claude Code` Client/PM/QA/Judge + outer loop) paired with `antigravity-skills/plugins/craft-kit` 0.2 (`AGY-Gemini` Orchestrator as sole Engineering Lead + `AGY-Claude` Staff Reviewer).
+- **Utility kits (all in `claude-skills`):** `focus-kit` (attention & inbox), `docs-kit` (twin HTML + MD docs), `career-kit` (résumés).
+
+```mermaid
+flowchart TB
+    Human["Human (approves docs/charter.md, monitors focus-kit inbox & Run Panel)"]
+
+    subgraph CS["claude-skills — factory-kit 1.0 (Claude Code, Claude Pro)"]
+        PM["factory-pm (Opus): writes behavioral docs/spec.md (R1..Rn)"]
+        QA["factory-qa (Sonnet): writes hidden checks in repo.scenarios/"]
+        Loop["dispatcher.py + launchd + Run Panel (autonomous outer loop)"]
+        Verify["factory_tool.py verify / accept / reject (tamper, ratchets, suite, QA)"]
+    end
+
+    subgraph Contract["Black-Box Contract (inside product repo)"]
+        Handoff[".handoff/ (milestone.json, brief.md, app.json, delivery.md, verdict.md)"]
+        Protected[".factory/ (runtime state, pause, lock — protected from Engineering)"]
+    end
+
+    subgraph AGY["antigravity-skills — craft-kit 0.2 (Google AI Pro)"]
+        Orch["AGY-Gemini Orchestrator (sole Engineering Lead / CTO)"]
+        Arch["AGY-Gemini Carbon High (/architect — docs/architecture.md + ADRs)"]
+        Rev["AGY-Claude Partner (Design Review, side review, 3-milestone health check)"]
+        Craft["AGY-Gemini Neon High + Helium Medium Crafters (branch factory/mid)"]
+    end
+
+    Human -->|"1. approve charter"| PM
+    Loop -->|"only on needs-user / done"| Human
+    PM --> QA --> Handoff
+    Loop -->|"single opaque agy call"| Orch
+    Handoff --> Orch
+    Orch -->|"self-triages"| Arch
+    Arch --> Rev
+    Orch --> Craft
+    Craft -->|"optional non-blocking"| Rev
+    Craft -->|"craft_check.py --mark-delivered"| Handoff
+    Handoff --> Verify
+    Verify -->|"ACCEPTED -> next milestone"| Loop
+    Verify -->|"REJECTED (observable verdict.md)"| Handoff
+```
 
 ## Use it
 
