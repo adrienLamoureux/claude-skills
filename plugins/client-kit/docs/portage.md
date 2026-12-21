@@ -14,7 +14,7 @@ This guide moves an existing `factory-kit` product repository (for example `whis
 |---|---|
 | `tickets.json` + `owns` + `max_lines` + `trim` + `outside` + `first-judge` | Behavioral `docs/spec.md` (`R1..Rn`) — Antigravity Orchestrator owns architecture and decomposition |
 | Per-CLI `sandbox-exec` / Codex globs per micro-ticket | One milestone branch (`shop/<mid>`) + tamper/ratchet gates + optional OS user/container wrapper for headless runs |
-| Pool 1 Claude builds or judges most steps | **Pool 1 (Claude Code):** PM/BA/QA/Final Judge · **Pool 2 (AGY Gemini):** Orchestrator/CTO/Head Engineering · **Pool 3 (AGY Partner):** support & 429 overflow |
+| Pool 1 Claude builds or judges most steps | **`Claude Code`:** PM/BA/QA/Final Judge · **`AGY-Gemini`:** Carbon Architect + Neon/Helium Crafters · **`AGY-Claude`:** Engineering Staff Reviewer (Design Review, side review, arch health check) |
 
 ## Migration Steps
 

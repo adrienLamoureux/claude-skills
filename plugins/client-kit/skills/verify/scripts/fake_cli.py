@@ -108,6 +108,17 @@ def main() -> int:
         print(json.dumps({"response": step.get("text", "ok"), "conversation_id": "partner-qa"}))
         return int(step.get("exit", 0))
 
+    if "Principal Architect" in prompt and "architect" in scenario:
+        step = scenario["architect"]
+        if step.get("files"):
+            _write_files(cwd, step["files"])
+        print(json.dumps({"response": step.get("text", "architecture written"), "conversation_id": "arch-1"}))
+        return int(step.get("exit", 0))
+    if "Design Review" in prompt and "design_review" in scenario:
+        step = scenario["design_review"]
+        print(json.dumps({"response": step.get("text", "APPROVED"), "conversation_id": "drev-1"}))
+        return int(step.get("exit", 0))
+
     # agy Engineering Shop worker
     calls = scenario.get("agy_calls", [])
     counter_path = Path(os.environ.get("FAKE_CLI_COUNTER", str(cwd / ".handoff" / ".fake_count")))

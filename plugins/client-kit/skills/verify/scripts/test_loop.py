@@ -308,6 +308,91 @@ class ShopLoopTests(unittest.TestCase):
             self.assertEqual(handoff.MilestoneStore(repo).current()["state"], "spec")
             self.assertTrue(any(c["tool"] == "agy" and c["model"] == "retired-partner-model" for c in calls))
 
+    def test_proposition_b_architect_and_agy_claude_design_review(self) -> None:
+        _make_exec(FAKE)
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            repo, sroot = self._setup_product(tmp)
+            scenario = {
+                "spec": {"files": {"docs/spec.md": SPEC_MD + "\narchitect_needed: true\n"}},
+                "scenarios": {"files": {"check.py": SCENARIO_PY, "scenarios.json": SCENARIOS_JSON}},
+                "architect": {"files": {"docs/architecture.md": "# Architecture\nSimple CLI module.\n"}},
+                "design_review": {"text": "APPROVED: clean minimal design."},
+                "usage": {
+                    "windows": [
+                        {"name": "gemini_five_hour", "remaining_fraction": 0.90},
+                        {"name": "claude_weekly", "provider": "anthropic", "remaining_fraction": 0.70},
+                    ]
+                },
+                "agy": {
+                    "files": {
+                        "app.py": "import sys\nprint(int(sys.argv[1]) * 2)\n",
+                        "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(2*4, 8)\n",
+                        ".handoff/app.json": APP_JSON,
+                    },
+                    "commit": "feat: double int",
+                },
+            }
+            rc, calls = self._run_with_scenario(
+                tmp,
+                scenario,
+                [
+                    str(repo), "--mode", "headless",
+                    "--claude", str(FAKE), "--agy", str(FAKE),
+                    "--architect-model", "gemini-4-carbon",
+                    "--review-model", "claude-opus-5.5",
+                    "--scenarios-dir", str(sroot),
+                ],
+            )
+            self.assertEqual(rc, 0)
+            store = handoff.MilestoneStore(repo)
+            self.assertIsNone(store.current())
+            self.assertTrue((repo / "docs/architecture.md").is_file())
+            self.assertTrue((handoff.handoff_dir(repo) / "design-review.md").is_file())
+            self.assertEqual(store.milestones[0]["last_design_review_pool"], "agy-claude")
+            self.assertTrue(any(c["model"] == "gemini-4-carbon" for c in calls))
+            self.assertTrue(any(c["model"] == "claude-opus-5.5" for c in calls))
+
+    def test_agy_claude_low_quota_skips_design_review_without_blocking_gemini(self) -> None:
+        _make_exec(FAKE)
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            repo, sroot = self._setup_product(tmp)
+            scenario = {
+                "spec": {"files": {"docs/spec.md": SPEC_MD + "\narchitect_needed: true\n"}},
+                "scenarios": {"files": {"check.py": SCENARIO_PY, "scenarios.json": SCENARIOS_JSON}},
+                "architect": {"files": {"docs/architecture.md": "# Architecture\nSimple CLI.\n"}},
+                "usage": {
+                    "windows": [
+                        {"name": "gemini_five_hour", "remaining_fraction": 0.85},
+                        {"name": "claude_weekly", "provider": "anthropic", "remaining_fraction": 0.02},
+                    ]
+                },
+                "agy": {
+                    "files": {
+                        "app.py": "import sys\nprint(int(sys.argv[1]) * 2)\n",
+                        "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(2*4, 8)\n",
+                        ".handoff/app.json": APP_JSON,
+                    },
+                    "commit": "feat: double int",
+                },
+            }
+            rc, _ = self._run_with_scenario(
+                tmp,
+                scenario,
+                [
+                    str(repo), "--mode", "headless",
+                    "--claude", str(FAKE), "--agy", str(FAKE),
+                    "--architect-model", "gemini-4-carbon",
+                    "--review-model", "claude-opus-5.5",
+                    "--scenarios-dir", str(sroot),
+                ],
+            )
+            self.assertEqual(rc, 0)
+            store = handoff.MilestoneStore(repo)
+            self.assertIsNone(store.current())
+            self.assertEqual(store.milestones[0]["last_design_review_pool"], "skipped-low-quota")
+
 
 if __name__ == "__main__":
     unittest.main()

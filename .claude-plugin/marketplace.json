@@ -29,7 +29,7 @@
     {
       "name": "client-kit",
       "source": "./plugins/client-kit",
-      "description": "Client family (PM / BA / QA / Judge): Claude Opus crafts charters and behavioral milestone specs, Sonnet writes hidden black-box acceptance scenarios, and deterministic scripts verify, ratchet quality, and accept or reject deliveries from an Antigravity Engineering Shop (craft-kit), with optional AGY partner-model overflow.",
+      "description": "Client family for Proposition B (Claude Code = PM/BA/QA/Judge): crafts charters and behavioral milestone specs, writes hidden acceptance scenarios, coordinates AGY-Gemini (Carbon Architect + Neon/Helium Crafters) and AGY-Claude (Design Review & side reviews) via .handoff/.",
       "category": "development"
     },
     {

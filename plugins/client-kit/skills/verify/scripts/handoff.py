@@ -30,11 +30,15 @@ QUALITY_CSV = "quality.csv"
 
 CHARTER_PATH = "docs/charter.md"
 SPEC_PATH = "docs/spec.md"
+ARCH_PATH = "docs/architecture.md"
 MAP_PATH = "docs/map.md"
+DESIGN_REVIEW_FILE = "design-review.md"
 
 STATES = (
     "spec",
     "scenarios",
+    "architect",
+    "design-review",
     "ready-for-shop",
     "delivered",
     "accepted",
@@ -51,6 +55,7 @@ DEFAULT_READY_TIMEOUT_S = 60
 
 CHARTER_FENCE = re.compile(r"^```json charter[ \t]*\r?\n(.*?)^```[ \t]*$", re.S | re.M)
 REQ_RE = re.compile(r"(?m)^(?:#+\s+|-\s+|\*\s+|\|\s*)\**(R[0-9]+)\**\b")
+ARCH_NEEDED_RE = re.compile(r"(?im)^(?:-\s+)?(?:\*\*)?architect_needed(?:\*\*)?\s*:\s*(true|false)\b")
 MID_RE = re.compile(r"^m[0-9]+$")
 YES_SHORT = re.compile(r"^-[A-Za-z]*y[A-Za-z]*$")
 NPM_CONFIG_YES = re.compile(r"(?:--npm[_-]config[_-]yes|npm_config_yes=)", re.I)
@@ -298,6 +303,25 @@ def extract_requirements(spec_text: str) -> List[str]:
         if rid not in seen:
             seen.append(rid)
     return seen
+
+
+def extract_architect_needed(spec_text: str) -> bool:
+    """Return True when docs/spec.md explicitly sets `architect_needed: true`."""
+    match = ARCH_NEEDED_RE.search(spec_text or "")
+    return bool(match and match.group(1).lower() == "true")
+
+
+def should_run_architect(milestone: Dict[str, object], done_count: int = 0) -> bool:
+    """Deterministic triggers for the AGY-Gemini (Carbon High) Architect + AGY-Claude Design Review."""
+    if str(milestone.get("id")) == "m1":
+        return True
+    if bool(milestone.get("architect_needed")):
+        return True
+    if int(milestone.get("round", 1)) >= 2:  # type: ignore[arg-type]
+        return True
+    if bool(milestone.get("arch_health_due")) or (done_count > 0 and done_count % 3 == 0):
+        return True
+    return False
 
 
 def is_protected_path(rel_path: str) -> bool:
@@ -641,27 +665,33 @@ def render_brief(milestone: Dict[str, object], slug: str, requirements: List[str
         "",
         f"**Milestone outcome:** {outcome}",
         f"**Requirements in scope:** {reqs}",
+        "**Actors (Proposition B):** `Claude Code` = Client (PM/BA/QA/Judge) · "
+        "`AGY-Gemini` = Engineering Lead & Crafters (Carbon Architect / Neon+Helium Orchestrator) · "
+        "`AGY-Claude` = Engineering Staff Reviewer (Design Review, side review, arch health check)",
         "",
         "## Read first",
-        f"- `{CHARTER_PATH}` — product goal, non-goals, kill criteria, approved stack",
-        f"- `{SPEC_PATH}` — behavioral requirements (source of truth; do NOT edit)",
+        f"- `{CHARTER_PATH}` — product goal, non-goals, kill criteria, approved stack (`Claude Code`)",
+        f"- `{SPEC_PATH}` — behavioral requirements (source of truth; do NOT edit) (`Claude Code`)",
+        f"- `{ARCH_PATH}` — module boundaries & internal contracts (if present; `AGY-Gemini` Carbon Architect)",
+        f"- `{HANDOFF_DIR}/{DESIGN_REVIEW_FILE}` — design review notes (if present; `AGY-Claude`)",
         f"- `{MAP_PATH}` — generated repo map (if present)",
     ]
     if rejected:
         lines += [
-            f"- `{HANDOFF_DIR}/{VERDICT_FILE}` — **REJECTION FEEDBACK from Client QA/PM** (fix root causes)",
+            f"- `{HANDOFF_DIR}/{VERDICT_FILE}` — **REJECTION FEEDBACK from `Claude Code` QA/PM** (fix root causes)",
         ]
     lines += [
         "",
-        "## Your contract as Engineering Shop",
+        "## Your contract as Engineering Team (`AGY-Gemini` + `AGY-Claude`)",
         f"1. Work on branch `shop/{mid}` (create from current HEAD if absent) and commit logical checkpoints.",
         "2. Own architecture, decomposition, implementation, unit/integration tests, and refactoring freely.",
         f"3. Do NOT modify `{CHARTER_PATH}`, `{SPEC_PATH}`, pre-existing tests, or agent config files.",
         "4. Do NOT search outside the repo for hidden acceptance scenarios.",
         "5. Do NOT run deploy/provisioning commands or `npx -y`.",
-        f"6. Write `{HANDOFF_DIR}/{APP_FILE}` describing how to build, start/invoke, and run the full test suite.",
-        f"7. Write `{HANDOFF_DIR}/{DELIVERY_FILE}` summarizing changes, requirement-to-test mapping, and ADRs.",
-        "8. Run `craft_check.py --mark-delivered` (or mark state `delivered`) only after tests and ratchets pass.",
+        f"6. Run an `AGY-Claude` pre-delivery side review (`crafter-auditor`) when available (non-blocking if low quota).",
+        f"7. Write `{HANDOFF_DIR}/{APP_FILE}` describing how to build, start/invoke, and run the full test suite.",
+        f"8. Write `{HANDOFF_DIR}/{DELIVERY_FILE}` summarizing changes, requirement-to-test mapping, and ADRs.",
+        "9. Run `craft_check.py --mark-delivered` (or mark state `delivered`) only after tests and ratchets pass.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -702,6 +732,8 @@ class MilestoneStore:
                 "round": 1,
                 "max_rounds": max_rounds,
                 "requirements": [],
+                "architect_needed": False,
+                "arch_health_due": False,
                 "baseline": {},
                 "last_verify": None,
                 "history": [],
@@ -736,15 +768,53 @@ class MilestoneStore:
     def done_ids(self) -> List[str]:
         return [str(m["id"]) for m in self.milestones if m["state"] == "accepted"]
 
-    def prepare_handoff(self, requirements: List[str], baseline: Dict[str, object]) -> Dict[str, object]:
+    def prepare_handoff(
+        self,
+        requirements: List[str],
+        baseline: Dict[str, object],
+        *,
+        architect_needed: bool = False,
+        enable_architect: bool = False,
+    ) -> Dict[str, object]:
         m = self.current()
         if m is None:
             raise HandoffError("all milestones are already accepted")
+        done_count = len(self.done_ids())
         m["requirements"] = list(requirements)
         m["baseline"] = baseline
-        m["state"] = "ready-for-shop"
+        m["architect_needed"] = bool(architect_needed)
+        m["arch_health_due"] = done_count > 0 and done_count % 3 == 0
+        if enable_architect and should_run_architect(m, done_count):
+            m["state"] = "architect"
+        else:
+            m["state"] = "ready-for-shop"
         brief = render_brief(m, self.slug, requirements, rejected=False)
         atomic_write_text(handoff_dir(self.repo) / BRIEF_FILE, brief)
+        self.save()
+        return m
+
+    def mark_architecture_ready(self) -> Dict[str, object]:
+        m = self.current()
+        if m is None:
+            raise HandoffError("no active milestone")
+        m["state"] = "design-review"
+        self.save()
+        return m
+
+    def mark_design_reviewed(self, baseline: Dict[str, object], review_text: str = "") -> Dict[str, object]:
+        m = self.current()
+        if m is None:
+            raise HandoffError("no active milestone")
+        m["baseline"] = baseline
+        m["state"] = "ready-for-shop"
+        if review_text:
+            atomic_write_text(handoff_dir(self.repo) / DESIGN_REVIEW_FILE, review_text.rstrip() + "\n")
+        reqs = [str(r) for r in m.get("requirements", [])]  # type: ignore[union-attr]
+        rejected = int(m.get("round", 1)) >= 2  # type: ignore[arg-type]
+        atomic_write_text(
+            handoff_dir(self.repo) / BRIEF_FILE,
+            render_brief(m, self.slug, reqs, rejected=rejected),
+        )
         self.save()
         return m
 

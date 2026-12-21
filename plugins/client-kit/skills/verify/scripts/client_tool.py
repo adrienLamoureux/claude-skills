@@ -2,14 +2,16 @@
 """client-kit CLI: manage the Client (Claude PM/BA/QA) side of the .handoff/ contract.
 
 Subcommands:
-  init    <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
-  migrate <repo> [--scenarios-dir DIR] [--max-rounds N]
-  prepare <repo> [--scenarios-dir DIR]
-  verify  <repo> [--scenarios-dir DIR] [--json]
-  accept  <repo> [--note TEXT]
-  reject  <repo> (--verdict-file FILE | --reason TEXT)
-  status  <repo> [--json]
-  map     <repo>
+  init      <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
+  migrate   <repo> [--scenarios-dir DIR] [--max-rounds N]
+  prepare   <repo> [--scenarios-dir DIR] [--architect | --no-architect]
+  arch-done <repo>
+  design-ok <repo> [--note TEXT]
+  verify    <repo> [--scenarios-dir DIR] [--json]
+  accept    <repo> [--note TEXT]
+  reject    <repo> (--verdict-file FILE | --reason TEXT)
+  status    <repo> [--json]
+  map       <repo>
 
 Standard library only, Python 3.9+.
 """
@@ -40,6 +42,7 @@ from handoff import (  # noqa: E402
     MilestoneStore,
     atomic_write_text,
     check_tamper,
+    extract_architect_needed,
     extract_requirements,
     git,
     git_changed,
@@ -117,6 +120,8 @@ def cmd_prepare(a: argparse.Namespace) -> int:
     reqs = extract_requirements(spec_text)
     if not reqs:
         raise HandoffError(f"{SPEC_PATH} must define numbered requirements (e.g. R1, R2, ...)")
+    spec_arch = extract_architect_needed(spec_text)
+    enable_arch = (a.architect or spec_arch) and not a.no_architect
     sroot = scenarios_root(repo, a.scenarios_dir)
     mid = str(m["id"])
     load_manifest(sroot / mid)
@@ -126,9 +131,43 @@ def cmd_prepare(a: argparse.Namespace) -> int:
         git(repo, "add", *changed)
         git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec", "-m", f"Client-Spec: {mid}")
     baseline = snapshot_baseline(repo)
-    store.prepare_handoff(reqs, baseline)
-    print(f"prepared {mid}: {len(reqs)} requirement(s), baseline {str(baseline['head'])[:7]}")
+    updated = store.prepare_handoff(
+        reqs, baseline, architect_needed=(a.architect or spec_arch), enable_architect=enable_arch
+    )
+    print(f"prepared {mid} ({updated['state']}): {len(reqs)} requirement(s), baseline {str(baseline['head'])[:7]}")
     print(f"brief: {handoff_dir(repo) / BRIEF_FILE}")
+    return 0
+
+
+def cmd_arch_done(a: argparse.Namespace) -> int:
+    repo = _check_product_repo(Path(a.repo))
+    store = MilestoneStore(repo)
+    m = store.current()
+    if m is None:
+        raise HandoffError("no active milestone")
+    mid = str(m["id"])
+    arch_changed = [p for p in git_changed(repo) if p.startswith(("docs/architecture.md", "docs/decisions/"))]
+    if arch_changed:
+        git(repo, "add", *arch_changed)
+        git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: architecture design", "-m", f"Shop-Architect: {mid}")
+    store.mark_architecture_ready()
+    print(f"{mid}: architecture recorded (state: design-review)")
+    print("next: run AGY-Claude Design Review, then `client_tool.py design-ok`")
+    return 0
+
+
+def cmd_design_ok(a: argparse.Namespace) -> int:
+    repo = _check_product_repo(Path(a.repo))
+    store = MilestoneStore(repo)
+    m = store.current()
+    if m is None:
+        raise HandoffError("no active milestone")
+    mid = str(m["id"])
+    baseline = snapshot_baseline(repo)
+    note = f"# Design Review — {mid}\n\n**Reviewer:** `AGY-Claude`\n**Status:** APPROVED\n\n{a.note}\n" if a.note else ""
+    store.mark_design_reviewed(baseline, note)
+    print(f"{mid}: design reviewed (state: ready-for-shop)")
+    print("next: open in Antigravity (AGY-Gemini Orchestrator) and run /craft")
     return 0
 
 
@@ -309,6 +348,8 @@ def cmd_status(a: argparse.Namespace) -> int:
             "round": m["round"],
             "max_rounds": m["max_rounds"],
             "requirements": m.get("requirements", []),
+            "architect_needed": bool(m.get("architect_needed")),
+            "arch_health_due": bool(m.get("arch_health_due")),
         },
         "handoff_dir": HANDOFF_DIR,
     }
@@ -317,7 +358,17 @@ def cmd_status(a: argparse.Namespace) -> int:
     elif m is None:
         print(f"{store.slug}: done ({len(store.done_ids())}/{len(store.milestones)} milestones accepted)")
     else:
+        actor = {
+            "spec": "Claude Code (PM/BA)",
+            "scenarios": "Claude Code (QA)",
+            "architect": "AGY-Gemini (Carbon High Architect)",
+            "design-review": "AGY-Claude (Design Review)",
+            "ready-for-shop": "AGY-Gemini (Orchestrator: Neon+Helium)",
+            "rejected": "AGY-Gemini (Orchestrator /remediate)",
+            "delivered": "Claude Code (verify + Final Judge)",
+        }.get(str(m["state"]), "user")
         print(f"{store.slug}: {m['id']} ({m['state']}, round {m['round']}/{m['max_rounds']}) — {m['outcome']}")
+        print(f"next actor: {actor}")
     return 0
 
 
@@ -347,6 +398,16 @@ def build_parser() -> argparse.ArgumentParser:
     s_prep = sub.add_parser("prepare")
     s_prep.add_argument("repo")
     s_prep.add_argument("--scenarios-dir")
+    arch_grp = s_prep.add_mutually_exclusive_group()
+    arch_grp.add_argument("--architect", action="store_true")
+    arch_grp.add_argument("--no-architect", action="store_true")
+
+    s_arch = sub.add_parser("arch-done")
+    s_arch.add_argument("repo")
+
+    s_dok = sub.add_parser("design-ok")
+    s_dok.add_argument("repo")
+    s_dok.add_argument("--note")
 
     s_ver = sub.add_parser("verify")
     s_ver.add_argument("repo")
@@ -379,6 +440,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "init": cmd_init,
             "migrate": cmd_migrate,
             "prepare": cmd_prepare,
+            "arch-done": cmd_arch_done,
+            "design-ok": cmd_design_ok,
             "verify": cmd_verify,
             "accept": cmd_accept,
             "reject": cmd_reject,

@@ -170,6 +170,30 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(store.current()["state"], "spec")
             self.assertEqual(legacy_file.read_text(encoding="utf-8"), legacy_text)
 
+    def test_deterministic_architect_triggers(self) -> None:
+        self.assertTrue(handoff.extract_architect_needed("# Spec\n- **architect_needed**: true\n- **R1**: ok\n"))
+        self.assertFalse(handoff.extract_architect_needed("# Spec\n- **architect_needed**: false\n- **R1**: ok\n"))
+        self.assertTrue(handoff.should_run_architect({"id": "m1", "round": 1, "architect_needed": False}, 0))
+        self.assertFalse(handoff.should_run_architect({"id": "m2", "round": 1, "architect_needed": False}, 1))
+        self.assertTrue(handoff.should_run_architect({"id": "m2", "round": 1, "architect_needed": True}, 1))
+        self.assertTrue(handoff.should_run_architect({"id": "m2", "round": 2, "architect_needed": False}, 1))
+        self.assertTrue(handoff.should_run_architect({"id": "m4", "round": 1, "architect_needed": False}, 3))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "prod"
+            _init_repo(repo)
+            (repo / "docs").mkdir()
+            (repo / "docs/charter.md").write_text(SAMPLE_CHARTER, encoding="utf-8")
+            _commit_all(repo)
+            store = handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER))
+            store.prepare_handoff(["R1"], {"head": "a", "files": {}, "protected": {}}, enable_architect=True)
+            self.assertEqual(store.current()["state"], "architect")
+            store.mark_architecture_ready()
+            self.assertEqual(store.current()["state"], "design-review")
+            store.mark_design_reviewed({"head": "b", "files": {}, "protected": {}}, "APPROVED")
+            self.assertEqual(store.current()["state"], "ready-for-shop")
+            self.assertTrue((handoff.handoff_dir(repo) / handoff.DESIGN_REVIEW_FILE).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

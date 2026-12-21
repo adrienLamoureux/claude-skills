@@ -213,18 +213,17 @@ little too long.
 
 ## Client ↔ Engineering Shop — `client-kit` 0.1.0 (branch `feat/client-shop`)
 
-**Goal:** pair Claude Code (Pool 1: PM/BA/QA/Final Judge) with the Antigravity Engineering Shop
-(`craft-kit` in `antigravity-skills`, Pool 2: AGY native Gemini Orchestrator/CTO/Head Engineering),
-plus Pool 3 (AGY partner models such as Claude or future rotated partners) for support and rate-limit
-overflow — communicating strictly through the `.handoff/` contract instead of micro-tickets.
+**Goal (Proposition B — proactive token saving across 3 distinct actors):**
+- **`Claude Code`** (Claude Pro): PM / BA / Independent QA / Final Judge (`docs/charter.md`, `docs/spec.md`, hidden scenarios, acceptance).
+- **`AGY-Gemini`** (Google AI Pro native Gemini bucket): Principal Architect (**Carbon High**, triggered deterministically) + Orchestrator Crafters (**Neon High + Helium Medium**).
+- **`AGY-Claude`** (Google AI Pro separate Partner bucket): Engineering Staff Reviewer (Design Review, pre-delivery side review, periodic architecture health check every 3 milestones) — saves both `Claude Code` and `AGY-Gemini` tokens without blocking `AGY-Gemini` if low quota or rotated.
 
 - [x] 0.1.0: `charter`, `spec`, `scenarios`, and `verify` skills; `client-pm` and `client-qa` agents;
       stdlib scripts (`handoff.py`, `ratchets.py`, `verify_run.py`, `client_tool.py`, `shop_loop.py`)
-      with tamper detection, deploy/`npx -y` guards, AST quality ratchets, repo map generation,
-      hidden scenario execution, interactive + headless (`agy -p --no-server`) outer loop, separate
-      native/partner quota checks, Pool 3 Client 429 overflow, and rotation-safe model fallback.
-- [ ] Live 1-milestone trial with Antigravity Orchestrator (interactive first, then headless with
-      verified OS isolation wrapper and `agy usage --json` pacing).
+      with deterministic 4-trigger architect stage + non-blocking `AGY-Claude` Design Review,
+      `O_NOFOLLOW`/`mkstemp` file-safety hardening, `client_tool.py migrate` for `factory-kit` repos,
+      and separate `AGY-Gemini` / `AGY-Claude` quota checks.
+- [ ] Live 1-milestone trial (interactive first, then headless with verified OS isolation wrapper).
 
 ## Factory — still open (0.4.x and later)
 

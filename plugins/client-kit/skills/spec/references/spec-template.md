@@ -1,5 +1,7 @@
 # Spec — <milestone-id>: <milestone-outcome>
 
+- **architect_needed**: false (set `true` for greenfield subsystems, storage/auth/security boundaries, or breaking contract changes so `AGY-Gemini` Carbon High runs `/architect` + `AGY-Claude` reviews the design before coding)
+
 ## Requirements
 
 - **R1**: Clear, externally observable behavior and acceptance condition.

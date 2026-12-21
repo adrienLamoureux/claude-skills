@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Thin deterministic outer loop for Client (Claude) <-> Engineering Shop (Antigravity).
+"""Thin deterministic outer loop for Proposition B:
 
-Three-pool architecture:
-  Pool 1 — Claude Code (`claude`): PM / BA / Independent QA / Final Judge.
-  Pool 2 — AGY Native Gemini (`agy`, pool="gemini"): Orchestrator / CTO / Head Engineering.
-  Pool 3 — AGY Partner Pool (`agy`, pool="partner"): optional support & rate-limit overflow
-           for Client `spec`/`scenarios` (never silently falls back to the builder model).
+  Claude Code  (Anthropic CLI / Claude Pro)              -> Client: PM / BA / Independent QA / Final Judge
+  AGY-Gemini   (Google Antigravity native Gemini bucket) -> Engineering Lead & Crafters:
+                                                            Carbon High Architect (deterministic triggers)
+                                                            Neon High + Helium Medium Orchestrator Crafters
+  AGY-Claude   (Google Antigravity Partner bucket)       -> Engineering Staff Reviewer:
+                                                            Design Review, side review, arch health check
+                                                            (plus optional Client overflow on 429)
 
 Modes:
   interactive (default): runs Client spec + scenarios + prepare, then stops with exit 0 and
@@ -36,6 +38,7 @@ sys.path.insert(0, str(HERE))
 
 from client_tool import GIT_ID, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
+    ARCH_PATH,
     BRIEF_FILE,
     CHARTER_PATH,
     HANDOFF_DIR,
@@ -45,6 +48,7 @@ from handoff import (  # noqa: E402
     HandoffError,
     MilestoneStore,
     atomic_write_text,
+    extract_architect_needed,
     extract_requirements,
     git,
     git_changed,
@@ -263,6 +267,25 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
     )
 
 
+def _architect_prompt(repo: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are the Principal Architect (AGY-Gemini Carbon High) for {repo}. "
+        f"Read {CHARTER_PATH}, {SPEC_PATH}, and {MAP_PATH} (if present). "
+        f"Do NOT write product source code. Write {ARCH_PATH} (<= 100 lines: module boundaries, "
+        "data flow, internal contracts, test strategy) and an ADR under docs/decisions/ if structural "
+        f"boundaries change for milestone {m['id']}: {m['outcome']}."
+    )
+
+
+def _design_review_prompt(repo: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are the AGY-Claude Design Review staff reviewer for {repo}. "
+        f"Read ONLY {CHARTER_PATH}, {SPEC_PATH}, and {ARCH_PATH} (do not edit product code). "
+        f"Review the architecture for milestone {m['id']}: flag wrong abstractions, over-engineering, "
+        "or contract drift. Reply with APPROVED or REVISE followed by concise bullets."
+    )
+
+
 def _craft_prompt(repo: Path, m: Dict[str, object], rejected: bool) -> str:
     if rejected:
         return (
@@ -378,8 +401,82 @@ def _step_once(a: argparse.Namespace, repo: Path, store: MilestoneStore, sroot: 
         if changed:
             git(repo, "add", *changed)
             git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec", "-m", f"Client-Spec: {mid}")
-        reqs = extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8"))
-        store.prepare_handoff(reqs, snapshot_baseline(repo))
+        spec_text = (repo / SPEC_PATH).read_text(encoding="utf-8")
+        reqs = extract_requirements(spec_text)
+        spec_arch = extract_architect_needed(spec_text)
+        enable_arch = bool(a.architect_model) or spec_arch
+        store.prepare_handoff(
+            reqs, snapshot_baseline(repo), architect_needed=spec_arch, enable_architect=enable_arch
+        )
+        return "continue"
+
+    if state == "architect":
+        if a.mode == "interactive":
+            print(f"shop_loop: {mid} needs Principal Architect design ({ARCH_PATH} + ADR).")
+            print(f"Open {repo} in Antigravity as AGY-Gemini (Carbon High) and run: /architect")
+            return "waiting-for-shop"
+        agy_bin = _resolve_bin(a.agy, "CLIENT_AGY", "agy")
+        ok_q, reason = check_agy_quota(agy_bin, a.min_quota, os.environ, pool="gemini")
+        if not ok_q:
+            print(f"shop_loop: paused — {reason}")
+            return "quota-paused"
+        ok, out, _ = _run_agy(
+            agy_bin,
+            _architect_prompt(repo, m),
+            repo,
+            model=a.architect_model or a.agy_model,
+            effort=a.architect_effort,
+            settings=a.agy_settings,
+            wrapper=a.worker_wrapper,
+            conversation_id="",
+            timeout_s=a.step_timeout_s,
+        )
+        if not ok:
+            print(f"shop_loop: AGY-Gemini architect failed: {out}", file=sys.stderr)
+            return "failed"
+        arch_changed = [p for p in git_changed(repo) if p.startswith((ARCH_PATH, "docs/decisions/"))]
+        if arch_changed:
+            git(repo, "add", *arch_changed)
+            git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: architecture design", "-m", f"Shop-Architect: {mid}")
+        store.mark_architecture_ready()
+        return "continue"
+
+    if state == "design-review":
+        if a.mode == "interactive":
+            print(f"shop_loop: {mid} is ready for AGY-Claude Design Review.")
+            print(f"Run AGY-Claude Design Review in Antigravity, then: client_tool.py design-ok {repo}")
+            return "waiting-for-shop"
+        if not a.review_model:
+            store.mark_design_reviewed(snapshot_baseline(repo), "Skipped: no --review-model configured.")
+            return "continue"
+        agy_bin = _resolve_bin(a.agy, "CLIENT_AGY", "agy")
+        ok_q, reason = check_agy_quota(agy_bin, a.min_partner_quota, os.environ, pool="partner")
+        if not ok_q:
+            print(f"shop_loop: skipping AGY-Claude design-review ({reason}); proceeding to AGY-Gemini craft")
+            m["last_design_review_pool"] = "skipped-low-quota"
+            store.mark_design_reviewed(snapshot_baseline(repo), f"Skipped: {reason}.")
+            return "continue"
+        ok, out, _ = _run_agy(
+            agy_bin,
+            _design_review_prompt(repo, m),
+            repo,
+            model=a.review_model,
+            effort=a.review_effort,
+            settings=None,
+            wrapper=a.worker_wrapper,
+            conversation_id="",
+            timeout_s=a.step_timeout_s,
+        )
+        if not ok:
+            if _is_unknown_model(out):
+                print(f"shop_loop: skipping AGY-Claude design-review (model {a.review_model!r} unavailable/rotated)")
+                m["last_design_review_pool"] = "skipped-rotated"
+                store.mark_design_reviewed(snapshot_baseline(repo), f"Skipped: model {a.review_model} unavailable.")
+                return "continue"
+            print(f"shop_loop: AGY-Claude design-review failed: {out}", file=sys.stderr)
+            return "failed"
+        m["last_design_review_pool"] = "agy-claude"
+        store.mark_design_reviewed(snapshot_baseline(repo), f"# Design Review — {mid} (`AGY-Claude`)\n\n{out}")
         return "continue"
 
     if state in ("ready-for-shop", "rejected"):
@@ -482,7 +579,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agy-fallback-model")
     p.add_argument("--agy-effort")
     p.add_argument("--agy-settings")
-    p.add_argument("--partner-model", help="AGY partner model slug for Client overflow when Claude hits a rate limit")
+    p.add_argument("--architect-model", help="AGY-Gemini model slug for Principal Architect stage (e.g. gemini-4-carbon)")
+    p.add_argument("--architect-effort", default="high")
+    p.add_argument("--review-model", help="AGY-Claude partner model slug for Design Review stage (e.g. claude-opus-5.5)")
+    p.add_argument("--review-effort", default="high")
+    p.add_argument("--partner-model", help="Optional AGY-Claude partner model slug for Client overflow")
     p.add_argument("--partner-effort", help="Effort level for AGY partner overflow calls")
     p.add_argument("--worker-wrapper")
     p.add_argument("--min-quota", type=float, default=DEFAULT_MIN_QUOTA)
