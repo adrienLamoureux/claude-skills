@@ -10,7 +10,9 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,24 +149,59 @@ def ensure_handoff_gitignore(repo: Path) -> Path:
     return d
 
 
-def atomic_write_json(path: Path, data: object) -> None:
+def read_own(path: Path, limit: Optional[int] = None) -> Optional[bytes]:
+    """Read a regular file without following symlinks or blocking on FIFO pipes."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        chunks: List[bytes] = []
+        left = limit
+        while left is None or left > 0:
+            chunk = os.read(fd, 1 << 20 if left is None else min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left = None if left is None else left - len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _write_own_bytes(path: Path, payload: bytes, mode: int = 0o600) -> None:
+    """Write atomically via a random temp name in path.parent; refuse symlink parent."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    if path.parent.is_symlink():
+        raise HandoffError(f"refusing to write through symlink directory: {path.parent}")
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), mode)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_json(path: Path, data: object) -> None:
+    _write_own_bytes(Path(path), (json.dumps(data, indent=2) + "\n").encode("utf-8"))
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    _write_own_bytes(Path(path), text.encode("utf-8"))
 
 
 def sha256_file(path: Path) -> str:
@@ -560,11 +597,14 @@ def validate_app_data(data: object) -> AppConfig:
 
 def validate_app(path: Path) -> AppConfig:
     path = Path(path)
+    if not os.path.lexists(path):
+        raise HandoffError(f"missing {path.name}")
+    raw_bytes = read_own(path, limit=1 << 20)
+    if raw_bytes is None:
+        raise HandoffError(f"{path.name} must be a regular file (not a symlink or pipe)")
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise HandoffError(f"missing {path.name}") from None
-    except (OSError, ValueError) as exc:
+        raw = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
         raise HandoffError(f"invalid JSON in {path.name}: {exc}") from None
     return validate_app_data(raw)
 
@@ -633,11 +673,14 @@ class MilestoneStore:
         self.data = self._load()
 
     def _load(self) -> Dict[str, object]:
+        if not os.path.lexists(self.path):
+            raise HandoffError(f"missing {self.path}; run init first")
+        raw_bytes = read_own(self.path, limit=4 << 20)
+        if raw_bytes is None:
+            raise HandoffError(f"{self.path} must be a regular file (not a symlink or pipe)")
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raise HandoffError(f"missing {self.path}; run init first") from None
-        except (OSError, ValueError) as exc:
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
             raise HandoffError(f"cannot read {self.path}: {exc}") from None
         if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("milestones"), list):
             raise HandoffError(f"{self.path}: invalid format")
@@ -771,3 +814,39 @@ class MilestoneStore:
         m["state"] = "rejected" if (handoff_dir(self.repo) / VERDICT_FILE).is_file() else "ready-for-shop"
         self.save()
         return m
+
+
+def migrate_from_factory(repo: Path, max_rounds: int = DEFAULT_MAX_ROUNDS) -> Tuple["MilestoneStore", int]:
+    """Non-destructively initialize .handoff/milestone.json from a factory-kit repo.
+
+    Reads docs/charter.md and optional .factory/milestones.json (read-only). Milestones marked
+    `done` in factory-kit are preserved as `accepted`; the first unfinished milestone starts at
+    `spec`. Refuses if .handoff/milestone.json already exists.
+    """
+    repo = Path(repo).resolve()
+    target = handoff_dir(repo) / MILESTONE_FILE
+    if os.path.lexists(target):
+        raise HandoffError(f"{target} already exists; refusing to overwrite")
+    charter = load_charter(repo)
+    done_ids = set()
+    legacy_path = repo / ".factory" / "milestones.json"
+    if os.path.lexists(legacy_path):
+        raw = read_own(legacy_path, limit=4 << 20)
+        if raw is None:
+            raise HandoffError(f"{legacy_path} must be a regular file (not a symlink or pipe)")
+        try:
+            legacy = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise HandoffError(f"invalid JSON in {legacy_path}: {exc}") from None
+        for entry in legacy.get("milestones", []) if isinstance(legacy, dict) else []:
+            if isinstance(entry, dict) and entry.get("state") == "done" and isinstance(entry.get("id"), str):
+                done_ids.add(entry["id"])
+    store = MilestoneStore.init(repo, charter, max_rounds=max_rounds)
+    preserved = 0
+    for m in store.milestones:
+        if str(m["id"]) in done_ids:
+            m["state"] = "accepted"
+            m["history"] = [{"t": time.time(), "round": 0, "verdict": "ACCEPTED", "note": "Preserved from factory-kit"}]
+            preserved += 1
+    store.save()
+    return store, preserved

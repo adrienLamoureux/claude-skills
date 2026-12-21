@@ -107,6 +107,69 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(store.current()["id"], "m2")
             self.assertEqual(store.done_ids(), ["m1"])
 
+    def test_hostile_handoff_symlinks_and_pipes_rejected(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            victim = root / "victim.txt"
+            victim.write_text("KEEP\n", encoding="utf-8")
+            hd = root / ".handoff"
+            hd.mkdir()
+            # Planted symlink at app.json must be refused
+            app_link = hd / "app.json"
+            os.symlink(victim, app_link)
+            with self.assertRaises(handoff.HandoffError):
+                handoff.validate_app(app_link)
+            app_link.unlink()
+            # Planted FIFO pipe at app.json must be refused without blocking
+            os.mkfifo(app_link)
+            with self.assertRaises(handoff.HandoffError):
+                handoff.validate_app(app_link)
+            app_link.unlink()
+            # Planted predictable .tmp symlink must not be followed by atomic_write_json
+            os.symlink(victim, hd / "milestone.json.tmp")
+            handoff.atomic_write_json(hd / "milestone.json", {"version": 1})
+            self.assertEqual(victim.read_text(encoding="utf-8"), "KEEP\n")
+
+    def test_migrate_from_factory_kit_preserves_done_milestones(self) -> None:
+        import client_tool
+
+        charter = """# Whisk Next
+
+```json charter
+{"version": 1, "slug": "whisk-next", "stack": ["python"], "milestones": ["M1", "M2", "M3"]}
+```
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "whisk-next"
+            sroot = root / "whisk-next.scenarios"
+            _init_repo(repo)
+            (repo / "docs").mkdir()
+            (repo / "docs/charter.md").write_text(charter, encoding="utf-8")
+            (repo / ".factory").mkdir()
+            legacy = {
+                "version": 1,
+                "milestones": [
+                    {"id": "m1", "outcome": "M1", "state": "done"},
+                    {"id": "m2", "outcome": "M2", "state": "done"},
+                    {"id": "m3", "outcome": "M3", "state": "plan"},
+                ],
+            }
+            legacy_file = repo / ".factory/milestones.json"
+            legacy_text = json.dumps(legacy, indent=2) + "\n"
+            legacy_file.write_text(legacy_text, encoding="utf-8")
+            _commit_all(repo)
+
+            rc = client_tool.main(["migrate", str(repo), "--scenarios-dir", str(sroot)])
+            self.assertEqual(rc, 0)
+            store = handoff.MilestoneStore(repo)
+            self.assertEqual(store.done_ids(), ["m1", "m2"])
+            self.assertEqual(store.current()["id"], "m3")
+            self.assertEqual(store.current()["state"], "spec")
+            self.assertEqual(legacy_file.read_text(encoding="utf-8"), legacy_text)
+
 
 if __name__ == "__main__":
     unittest.main()

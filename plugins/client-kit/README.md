@@ -17,4 +17,4 @@
 3. Hand off to Antigravity Orchestrator (`/craft` in `craft-kit`), or run `shop_loop.py <repo> --mode headless` (optionally with `--partner-model` and `--agy-fallback-model`).
 4. `/client-kit:verify <repo>` — run tamper checks, ratchets, suite, and hidden scenarios, then accept or reject.
 
-Protocol details: [`docs/protocol.md`](docs/protocol.md).
+Protocol details: [`docs/protocol.md`](docs/protocol.md). Migrating from `factory-kit`: [`docs/portage.md`](docs/portage.md).

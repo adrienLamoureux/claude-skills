@@ -27,3 +27,5 @@ Evaluate the Engineering Shop's milestone delivery objectively, without inspecti
   `python3 -I scripts/shop_loop.py <repo> --mode interactive`
 - Headless mode (requires verified `agy` isolation wrapper + separate native/partner `agy usage --json` checks):
   `python3 -I scripts/shop_loop.py <repo> --mode headless --worker-wrapper "<sandbox-or-user-cmd>" [--agy-model MODEL] [--agy-fallback-model MODEL] [--partner-model PARTNER_MODEL]`
+
+Migrating an existing `factory-kit` repo: see `<plugin-root>/docs/portage.md` and `python3 -I scripts/client_tool.py migrate <repo>`.

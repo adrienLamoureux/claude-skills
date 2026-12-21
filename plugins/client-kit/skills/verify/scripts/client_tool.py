@@ -3,6 +3,7 @@
 
 Subcommands:
   init    <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
+  migrate <repo> [--scenarios-dir DIR] [--max-rounds N]
   prepare <repo> [--scenarios-dir DIR]
   verify  <repo> [--scenarios-dir DIR] [--json]
   accept  <repo> [--note TEXT]
@@ -45,6 +46,7 @@ from handoff import (  # noqa: E402
     git_head,
     git_toplevel,
     handoff_dir,
+    migrate_from_factory,
     parse_charter_text,
     snapshot_baseline,
     validate_app,
@@ -87,6 +89,18 @@ def cmd_init(a: argparse.Namespace) -> int:
     print(f"repo: {dest}")
     print(f"scenarios: {sroot}")
     print(f"milestone: m1 ({charter.milestones[0][1]})")
+    return 0
+
+
+def cmd_migrate(a: argparse.Namespace) -> int:
+    repo = _check_product_repo(Path(a.repo))
+    sroot = scenarios_root(repo, a.scenarios_dir)
+    store, preserved = migrate_from_factory(repo, max_rounds=a.max_rounds)
+    sroot.mkdir(parents=True, exist_ok=True)
+    nxt = store.current()
+    tail = "all milestones accepted" if nxt is None else f"{nxt['id']} ({nxt['outcome']})"
+    print(f"migrated {store.slug}: {preserved} accepted milestone(s) preserved, next: {tail}")
+    print(f"scenarios: {sroot}")
     return 0
 
 
@@ -325,6 +339,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_init.add_argument("--scenarios-dir")
     s_init.add_argument("--max-rounds", type=int, default=DEFAULT_MAX_ROUNDS)
 
+    s_mig = sub.add_parser("migrate")
+    s_mig.add_argument("repo")
+    s_mig.add_argument("--scenarios-dir")
+    s_mig.add_argument("--max-rounds", type=int, default=DEFAULT_MAX_ROUNDS)
+
     s_prep = sub.add_parser("prepare")
     s_prep.add_argument("repo")
     s_prep.add_argument("--scenarios-dir")
@@ -358,6 +377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         return {
             "init": cmd_init,
+            "migrate": cmd_migrate,
             "prepare": cmd_prepare,
             "verify": cmd_verify,
             "accept": cmd_accept,
