@@ -10,5 +10,10 @@
 ## Public Interface
 - CLI command or HTTP endpoints (paths, methods, request/response shapes).
 
+## UX Journeys & States (UI milestones only)
+- Core user flows (step-by-step observable outcomes)
+- Loading, empty, and error states
+- Responsive and accessibility expectations (strictly behavioral, no CSS implementation details)
+
 ## Out of Scope / Non-Goals
 - <Explicitly excluded items so Engineering does not over-build.>

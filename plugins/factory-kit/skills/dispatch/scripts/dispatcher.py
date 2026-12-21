@@ -35,10 +35,14 @@ sys.path.insert(0, str(HERE))
 
 from factory_tool import GIT_ID, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
+    ANSWERS_FILE,
     BRIEF_FILE,
     CHARTER_PATH,
     HANDOFF_DIR,
     MAP_PATH,
+    QUESTIONS_FILE,
+    RESEARCH_BRIEF_FILE,
+    RESEARCH_FILE,
     SPEC_PATH,
     VERDICT_FILE,
     HandoffError,
@@ -50,6 +54,7 @@ from handoff import (  # noqa: E402
     git_changed,
     git_toplevel,
     handoff_dir,
+    read_own,
     snapshot_baseline,
 )
 from pause import clear_pause, pause_requested, request_pause  # noqa: E402
@@ -60,7 +65,7 @@ SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIB
 SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
 SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 DEFAULT_MIN_QUOTA = 0.15
-PARTNER_MARKERS = ("partner", "third", "claude", "anthropic", "gpt", "openai")
+PARTNER_MARKERS = ("partner", "third", "3p", "claude", "anthropic", "gpt", "openai")
 _STOP_REQUESTED = False
 
 
@@ -165,10 +170,42 @@ def _resolve_bin(explicit: Optional[str], env_key: str, name: str) -> str:
     return cand
 
 
+def _extract_group_buckets(groups: object) -> List[dict]:
+    out: List[dict] = []
+    if not isinstance(groups, list):
+        return out
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        group_name = group.get("name")
+        buckets = group.get("buckets") or group.get("windows") or []
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            win = dict(bucket)
+            if "pool" not in win and isinstance(group_name, str):
+                win["pool"] = group_name
+            out.append(win)
+    return out
+
+
 def _extract_windows(data: object) -> List[dict]:
     if isinstance(data, list):
         raw = data
     elif isinstance(data, dict):
+        cmd = data.get("command")
+        cmd_data = cmd.get("data") if isinstance(cmd, dict) else None
+        top_data = data.get("data")
+        groups = (
+            cmd_data.get("groups") if isinstance(cmd_data, dict) and isinstance(cmd_data.get("groups"), list)
+            else top_data.get("groups") if isinstance(top_data, dict) and isinstance(top_data.get("groups"), list)
+            else data.get("groups") if isinstance(data.get("groups"), list)
+            else None
+        )
+        if groups is not None:
+            return _extract_group_buckets(groups)
         if "remaining_fraction" in data:
             raw = [data]
         else:
@@ -180,7 +217,7 @@ def _extract_windows(data: object) -> List[dict]:
 
 
 def _is_partner_window(win: dict) -> bool:
-    fields = [str(win[k]).lower() for k in ("name", "window", "pool", "provider", "model") if isinstance(win.get(k), str)]
+    fields = [str(win[k]).lower() for k in ("id", "name", "window", "pool", "provider", "model") if isinstance(win.get(k), str)]
     hay = " ".join(fields)
     return any(marker in hay for marker in PARTNER_MARKERS)
 
@@ -206,7 +243,7 @@ def check_gemini_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str
         if _is_partner_window(win):
             continue
         rem = win.get("remaining_fraction")
-        name = str(win.get("name") or win.get("window") or "quota")
+        name = str(win.get("id") or win.get("name") or win.get("window") or "quota")
         if isinstance(rem, (int, float)) and not isinstance(rem, bool):
             windows_out[name] = {"utilization": round(1.0 - float(rem), 4)}
             if rem < min_remaining:
@@ -298,13 +335,35 @@ def _run_agy(
     return True, text, new_cid
 
 
-def _spec_prompt(repo: Path, m: Dict[str, object]) -> str:
+def _research_prompt(repo: Path, m: Dict[str, object]) -> str:
+    return (
+        f"Research milestone {m['id']} in {repo}. "
+        f"Read {HANDOFF_DIR}/{RESEARCH_BRIEF_FILE}, {CHARTER_PATH}, and {MAP_PATH} (if present). "
+        "Do NOT edit product code or contract docs. You own all research methods and sources. "
+        f"Write verified findings to {HANDOFF_DIR}/{RESEARCH_FILE} and mark research-done, "
+        f"or write concrete options to {HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification if blocked."
+    )
+
+
+def _spec_prompt(repo: Path, m: Dict[str, object], *, has_research: bool = False) -> str:
+    extra = f" Read {HANDOFF_DIR}/{RESEARCH_FILE} first and ground requirements in verified findings." if has_research else ""
     return (
         f"You are the Client PM/BA for {repo}. "
-        f"Read {CHARTER_PATH} and {MAP_PATH} (if present). "
+        f"Read {CHARTER_PATH} and {MAP_PATH} (if present).{extra} "
         f"Write {SPEC_PATH} for milestone {m['id']}: {m['outcome']}. "
         "Use numbered behavioral requirements (R1, R2, ...), public interfaces, edge cases, and non-goals. "
+        "For UI milestones, include observable UX journeys and loading/empty/error states. "
         "Do NOT prescribe internal architecture, tickets, roles, or file ownership."
+    )
+
+
+def _clarify_prompt(repo: Path, m: Dict[str, object]) -> str:
+    return (
+        f"You are the Client PM/BA for {repo}. "
+        f"Read {HANDOFF_DIR}/{QUESTIONS_FILE}, {CHARTER_PATH}, and {SPEC_PATH} (if present). "
+        f"Write clear product/spec resolutions to {HANDOFF_DIR}/{ANSWERS_FILE} (and amend {SPEC_PATH} if needed). "
+        f"If a human decision (budget, credentials, legal/ToS, or major scope change) is required, start {HANDOFF_DIR}/{ANSWERS_FILE} with 'NEEDS-USER:' and list the options. "
+        "Do NOT prescribe internal Engineering architecture, roles, or models."
     )
 
 
@@ -316,19 +375,24 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
     )
 
 
-def _engineering_prompt(repo: Path, m: Dict[str, object], rejected: bool) -> str:
+def _engineering_prompt(repo: Path, m: Dict[str, object], rejected: bool, *, has_answers: bool = False) -> str:
+    ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if has_answers else ""
+    clarify = (
+        f" If blocked by ambiguous or contradictory requirements, write concrete options to "
+        f"{HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification instead of guessing."
+    )
     if rejected:
         return (
             f"Remediate milestone {m['id']} (round {m['round']}) in {repo}. "
-            f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}. "
+            f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}.{ans} "
             "You own all engineering decisions. Fix root causes cleanly, keep protected files untouched, "
-            "commit your changes, and mark delivered."
+            f"commit your changes, and mark delivered.{clarify}"
         )
     return (
         f"Deliver milestone {m['id']} in {repo}. "
-        f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}. "
+        f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}.{ans} "
         f"Work on branch factory/{m['id']}. You own all engineering decisions. "
-        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
+        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered.{clarify}"
     )
 
 
@@ -353,6 +417,66 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
         _notify(fdir, slug, "needs-user", msg)
         return "needs-user"
 
+    if state == "research":
+        if a.mode == "interactive":
+            msg = f"{mid} (research) ready for Antigravity Orchestrator: run /research"
+            _write_state(fdir, slug, "stopped", msg)
+            print(f"factory: {msg}")
+            print(f"brief: {handoff_dir(repo) / RESEARCH_BRIEF_FILE}")
+            return "waiting"
+        agy_bin = _resolve_bin(a.agy, "FACTORY_AGY", "agy")
+        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ)
+        if not ok_q:
+            _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
+            print(f"factory: paused — {reason}")
+            return "quota-paused"
+        key = f"{mid}:research:{rnd}"
+        started = time.time()
+        _write_state(
+            fdir, slug, "running", f"researching {mid}",
+            step={"key": key, "kind": "research", "ticket": mid, "role": "engineering",
+                  "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
+                  "attempt": rnd, "started": started},
+            usage=usage,
+        )
+        ok, out, new_cid = _run_agy(
+            agy_bin,
+            _research_prompt(repo, m),
+            repo,
+            model=a.agy_model,
+            effort=a.agy_effort,
+            settings=a.agy_settings,
+            wrapper=a.worker_wrapper,
+            conversation_id=str(m.get("engineering_conversation_id") or ""),
+            timeout_s=a.step_timeout_s,
+        )
+        _append_jsonl(fdir / "runs.jsonl", {
+            "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
+            "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
+            "attempt": rnd, "start": started, "end": time.time(),
+            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+        })
+        store.reload()
+        m = store.current() or m
+        m["engineering_conversation_id"] = new_cid
+        store.save()
+        if not ok:
+            _write_state(fdir, slug, "stopped", f"research failed for {mid}", failures=1)
+            _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
+            return "failed"
+        if m.get("state") == "needs-clarification" and (handoff_dir(repo) / QUESTIONS_FILE).is_file():
+            return "continue"
+        if (handoff_dir(repo) / RESEARCH_FILE).is_file():
+            if m.get("state") != "research-done":
+                store.mark_state("research-done")
+            return "continue"
+        _write_state(fdir, slug, "stopped", f"research did not write {HANDOFF_DIR}/{RESEARCH_FILE}", failures=1)
+        return "failed"
+
+    if state == "research-done":
+        store.mark_state("spec")
+        return "continue"
+
     if state == "spec":
         key = f"{mid}:spec:{rnd}"
         started = time.time()
@@ -362,7 +486,10 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "effort": "high", "attempt": rnd, "started": started},
         )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
-        ok, out = _run_claude(claude_bin, _spec_prompt(repo, m), "opus", "high", repo, a.step_timeout_s)
+        has_research = (handoff_dir(repo) / RESEARCH_FILE).is_file()
+        ok, out = _run_claude(
+            claude_bin, _spec_prompt(repo, m, has_research=has_research), "opus", "high", repo, a.step_timeout_s
+        )
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
             "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
@@ -435,9 +562,10 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "attempt": rnd, "started": started},
             usage=usage,
         )
+        has_answers = (handoff_dir(repo) / ANSWERS_FILE).is_file()
         ok, out, new_cid = _run_agy(
             agy_bin,
-            _engineering_prompt(repo, m, rejected=rejected),
+            _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers),
             repo,
             model=a.agy_model,
             effort=a.agy_effort,
@@ -451,7 +579,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
         ):
             ok, out, new_cid = _run_agy(
                 agy_bin,
-                _engineering_prompt(repo, m, rejected=rejected),
+                _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers),
                 repo,
                 model=a.agy_fallback_model,
                 effort=a.agy_effort,
@@ -466,13 +594,57 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             "attempt": rnd, "start": started, "end": time.time(),
             "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
         })
+        store.reload()
+        m = store.current() or m
         m["engineering_conversation_id"] = new_cid
         store.save()
         if not ok:
             _write_state(fdir, slug, "stopped", f"engineering failed for {mid}", failures=1)
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
             return "failed"
+        if m.get("state") == "needs-clarification" and (handoff_dir(repo) / QUESTIONS_FILE).is_file():
+            return "continue"
         store.mark_state("delivered")
+        return "continue"
+
+    if state == "needs-clarification":
+        key = f"{mid}:clarify:{rnd}"
+        started = time.time()
+        _write_state(
+            fdir, slug, "running", f"answering clarification for {mid}",
+            step={"key": key, "kind": "clarify", "ticket": mid, "role": "client-pm", "model": "opus",
+                  "effort": "high", "attempt": rnd, "started": started},
+        )
+        claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
+        ok, out = _run_claude(claude_bin, _clarify_prompt(repo, m), "opus", "high", repo, a.step_timeout_s)
+        _append_jsonl(fdir / "runs.jsonl", {
+            "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
+            "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
+            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+        })
+        if not ok:
+            _write_state(fdir, slug, "stopped", f"clarification failed for {mid}", failures=1)
+            _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
+            return "failed"
+        ans_raw = read_own(handoff_dir(repo) / ANSWERS_FILE, limit=4 << 20)
+        answers_text = ans_raw.decode("utf-8", errors="replace") if ans_raw else ""
+        if not answers_text.strip():
+            _write_state(fdir, slug, "stopped", f"clarification did not write {HANDOFF_DIR}/{ANSWERS_FILE}", failures=1)
+            return "failed"
+        if answers_text.lstrip().startswith("NEEDS-USER:"):
+            store.mark_state("needs-user")
+            msg = f"{mid} clarification escalated to user (see {HANDOFF_DIR}/{ANSWERS_FILE})"
+            _write_state(fdir, slug, "needs-user", msg)
+            _notify(fdir, slug, "needs-user", msg)
+            return "needs-user"
+        changed = [p for p in git_changed(repo) if p.startswith("docs/")]
+        if changed:
+            git(repo, "add", *changed)
+            git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec clarification", "-m", f"Factory-Spec-Clarification: {mid}")
+        spec_file = repo / SPEC_PATH
+        reqs = extract_requirements(spec_file.read_text(encoding="utf-8")) if spec_file.is_file() else None
+        next_state = "ready-for-engineering" if spec_file.is_file() else "research"
+        store.record_answers(answers_text, requirements=reqs, baseline=snapshot_baseline(repo), next_state=next_state)
         return "continue"
 
     if state == "delivered":

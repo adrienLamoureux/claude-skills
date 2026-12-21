@@ -2,15 +2,17 @@
 """factory-kit CLI: manage the Client (PM/BA/QA/Judge) side of the .handoff/ contract.
 
 Subcommands:
-  check-charter <draft.md>
-  init          <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
-  migrate       <repo> [--scenarios-dir DIR] [--max-rounds N]
-  prepare       <repo> [--scenarios-dir DIR]
-  verify        <repo> [--scenarios-dir DIR] [--json]
-  accept        <repo> [--note TEXT]
-  reject        <repo> (--verdict-file FILE | --reason TEXT)
-  status        <repo> [--json]
-  map           <repo>
+  check-charter    <draft.md>
+  init             <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
+  migrate          <repo> [--scenarios-dir DIR] [--max-rounds N]
+  request-research <repo> (--brief-file FILE | --question TEXT)
+  prepare          <repo> [--scenarios-dir DIR]
+  answer           <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR]
+  verify           <repo> [--scenarios-dir DIR] [--json]
+  accept           <repo> [--note TEXT]
+  reject           <repo> (--verdict-file FILE | --reason TEXT)
+  status           <repo> [--json]
+  map              <repo>
 
 Standard library only, Python 3.9+.
 """
@@ -33,6 +35,7 @@ from handoff import (  # noqa: E402
     DEFAULT_MAX_ROUNDS,
     MAP_PATH,
     QUALITY_CSV,
+    RESEARCH_BRIEF_FILE,
     SPEC_PATH,
     HandoffError,
     MilestoneStore,
@@ -108,6 +111,58 @@ def cmd_migrate(a: argparse.Namespace) -> int:
     tail = "all milestones accepted" if nxt is None else f"{nxt['id']} ({nxt['outcome']})"
     print(f"migrated {store.slug}: {preserved} accepted milestone(s) preserved, next: {tail}")
     print(f"scenarios: {sroot}")
+    return 0
+
+
+def cmd_request_research(a: argparse.Namespace) -> int:
+    repo = _check_product_repo(Path(a.repo))
+    store = MilestoneStore(repo)
+    m = store.current()
+    if m is None:
+        raise HandoffError("all milestones are already accepted")
+    if m.get("state") not in ("spec", "research"):
+        raise HandoffError(f"cannot request research in state {m.get('state')!r} (expected 'spec' or 'research')")
+    text = Path(a.brief_file).read_text(encoding="utf-8") if a.brief_file else str(a.question or "")
+    if not text.strip():
+        raise HandoffError("research brief must not be empty")
+    baseline = snapshot_baseline(repo)
+    updated = store.request_research(text, baseline=baseline)
+    print(f"research requested for {updated['id']} ({updated['state']})")
+    print(f"brief: {handoff_dir(repo) / RESEARCH_BRIEF_FILE}")
+    return 0
+
+
+def cmd_answer(a: argparse.Namespace) -> int:
+    repo = _check_product_repo(Path(a.repo))
+    store = MilestoneStore(repo)
+    m = store.current()
+    if m is None:
+        raise HandoffError("no active milestone")
+    if m.get("state") not in ("needs-clarification", "needs-user"):
+        raise HandoffError(f"cannot answer clarification in state {m.get('state')!r}")
+    text = Path(a.answers_file).read_text(encoding="utf-8") if a.answers_file else str(a.text or "")
+    if not text.strip():
+        raise HandoffError("answers must not be empty")
+    mid = str(m["id"])
+    changed = [p for p in git_changed(repo) if p.startswith("docs/")]
+    if changed:
+        git(repo, "add", *changed)
+        git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec clarification", "-m", f"Factory-Spec-Clarification: {mid}")
+    spec_file = repo / SPEC_PATH
+    reqs: Optional[List[str]] = None
+    if spec_file.is_file():
+        reqs = extract_requirements(spec_file.read_text(encoding="utf-8"))
+        if not reqs:
+            raise HandoffError(f"{SPEC_PATH} must define numbered requirements (e.g. R1, R2, ...)")
+        sroot = scenarios_root(repo, a.scenarios_dir)
+        if (sroot / mid).exists():
+            load_manifest(sroot / mid)
+        next_state = "ready-for-engineering"
+    else:
+        next_state = "research"
+    baseline = snapshot_baseline(repo)
+    updated = store.record_answers(text, requirements=reqs, baseline=baseline, next_state=next_state)
+    print(f"answered {mid}: moved to {updated['state']} (round {updated['round']} preserved)")
     return 0
 
 
@@ -359,10 +414,25 @@ def build_parser() -> argparse.ArgumentParser:
     mig.add_argument("--max-rounds", type=int, default=DEFAULT_MAX_ROUNDS)
     mig.set_defaults(fn=cmd_migrate)
 
+    rr = sub.add_parser("request-research")
+    rr.add_argument("repo")
+    rg = rr.add_mutually_exclusive_group(required=True)
+    rg.add_argument("--brief-file")
+    rg.add_argument("--question")
+    rr.set_defaults(fn=cmd_request_research)
+
     pr = sub.add_parser("prepare")
     pr.add_argument("repo")
     pr.add_argument("--scenarios-dir")
     pr.set_defaults(fn=cmd_prepare)
+
+    an = sub.add_parser("answer")
+    an.add_argument("repo")
+    ag = an.add_mutually_exclusive_group(required=True)
+    ag.add_argument("--answers-file")
+    ag.add_argument("--text")
+    an.add_argument("--scenarios-dir")
+    an.set_defaults(fn=cmd_answer)
 
     v = sub.add_parser("verify")
     v.add_argument("repo")
