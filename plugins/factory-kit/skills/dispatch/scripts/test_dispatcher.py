@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import agy_guard  # noqa: E402
 import dispatcher  # noqa: E402
 import factory_tool  # noqa: E402
 import handoff  # noqa: E402
@@ -145,6 +147,7 @@ class DispatcherTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env):
                 rc = dispatcher.main([
                     "run", str(repo), "--slug", "two-ms", "--mode", "headless",
+                    "--no-agy-sandbox",
                     "--scenarios-dir", str(sroot),
                     "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI),
                 ])
@@ -196,6 +199,7 @@ class DispatcherTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
                 rc = dispatcher.main([
                     "run", str(repo), "--slug", "two-ms", "--mode", "headless",
+                    "--no-agy-sandbox",
                     "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI),
                 ])
             self.assertEqual(rc, 0)
@@ -326,6 +330,7 @@ class DispatcherTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file), "FAKE_CLI_LOG": str(log)}):
                 rc = dispatcher.main([
                     "run", str(repo), "--slug", "res-ms", "--mode", "headless",
+                    "--no-agy-sandbox",
                     "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI),
                 ])
             self.assertEqual(rc, 0)
@@ -365,6 +370,74 @@ class DispatcherTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(handoff.MilestoneStore(repo).current()["state"], "needs-user")
             self.assertEqual(json.loads((repo / ".factory/state.json").read_text())["status"], "needs-user")
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
+    def test_agy_sandbox_gate_and_turbo_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            repo = root / "sb-ms"
+            sroot = root / "sb-ms.scenarios"
+            log = root / "cli.jsonl"
+            scen_file = root / "scenario.json"
+            fake_agy = root / "fake_agy.py"
+            shutil.copy2(FAKE_CLI, fake_agy)
+            fake_agy.chmod(0o755)
+            charter = root / "charter.md"
+            charter.write_text(
+                '# Sandbox Test\n\n```json charter\n{"version": 1, "slug": "sb-ms", "stack": ["python"], "milestones": ["Greet"]}\n```\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(factory_tool.main(["init", str(charter), str(repo), "--scenarios-dir", str(sroot)]), 0)
+            sroot.mkdir(parents=True, exist_ok=True)
+            secret_file = sroot / "hidden.txt"
+            secret_file.write_text("TOP_SECRET\n", encoding="utf-8")
+
+            scenario = {
+                "spec": {"files": {"docs/spec.md": "# M1 Spec\n- **R1**: Print hello\n"}},
+                "scenarios": {"files": {"scenarios.json": _scenario_manifest("s1.py", "ok"), "s1.py": "pass\n"}},
+                "agy_calls": [{
+                    "probe_read": str(secret_file),
+                    "files": {
+                        "app.py": "print('hello')\n",
+                        "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+                        ".handoff/app.json": _app_json(),
+                        ".handoff/delivery.md": "# Delivery\n",
+                    },
+                    "commit": "m1: greet",
+                }],
+            }
+            scen_file.write_text(json.dumps(scenario), encoding="utf-8")
+            env = {"FAKE_CLI_SCENARIO": str(scen_file), "FAKE_CLI_LOG": str(log)}
+
+            # 1. Without canary verification, dispatcher must fail closed before invoking agy.
+            with mock.patch.dict(os.environ, env):
+                rc1 = dispatcher.main([
+                    "run", str(repo), "--slug", "sb-ms", "--mode", "headless",
+                    "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(fake_agy),
+                ])
+            self.assertEqual(rc1, 0)
+            self.assertEqual(json.loads((repo / ".factory/state.json").read_text())["status"], "needs-user")
+            if log.exists():
+                self.assertFalse(any(json.loads(l)["tool"] == "agy" for l in log.read_text().splitlines()))
+
+            # 2. Record canary pass -> dispatcher runs agy inside real Seatbelt with Turbo flags.
+            iso = agy_guard.plan(repo, state_dir=repo / ".factory", scenarios_dir=sroot)
+            fp = agy_guard.fingerprint(iso, str(fake_agy))
+            agy_guard.record_verified(repo / ".factory", fp, agy_bin=str(fake_agy), agy_version="fake-agy 1.0.0", model="fake")
+            with mock.patch.dict(os.environ, env):
+                rc2 = dispatcher.main([
+                    "run", str(repo), "--slug", "sb-ms", "--mode", "headless",
+                    "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(fake_agy),
+                ])
+            self.assertEqual(rc2, 0)
+            self.assertEqual(handoff.MilestoneStore(repo).done_ids(), ["m1"])
+            entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            agy_entry = next(e for e in entries if e["tool"] == "agy")
+            self.assertIn("--dangerously-skip-permissions", agy_entry["argv"])
+            self.assertIn("--mode", agy_entry["argv"])
+            self.assertIn("auto", agy_entry["argv"])
+            probe_entry = next(e for e in entries if e["tool"] == "agy-probe")
+            self.assertTrue(probe_entry["probe_read_blocked"])
 
 
 if __name__ == "__main__":
