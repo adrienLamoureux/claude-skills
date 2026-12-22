@@ -4,7 +4,7 @@ Autonomous Factory control plane for `Claude Code`:
 
 - **Client role (`Claude Code`)**: PM / BA (optional research briefs, `docs/charter.md`, `docs/spec.md`, clarification answers), Independent Black-Box QA (`<repo>.scenarios/`), and Final Acceptance Judge (`verify`, independent product/functional UX on UI milestones, `accept`, `reject`).
 - **Strict black-box boundary**: never prescribes internal Engineering roles, models, or stages. Invokes the external Engineering Orchestrator (`agy`, e.g., `antigravity-skills`'s `craft-kit`) as a single opaque call per round via `.handoff/`.
-- **Autonomous outer loop**: `dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel (`hooks/`).
+- **Autonomous outer loop**: `dispatcher.py`, `agy_guard.py` (macOS Seatbelt sandbox + canary gate), `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel (`hooks/`).
 
 ```mermaid
 flowchart TB

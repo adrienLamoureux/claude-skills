@@ -69,7 +69,7 @@ PROTECTED_DIRS = (".claude", ".gemini", ".agents", ".git", ".factory")
 PROTECTED_FILES = (".mcp.json", "claude.md", "claude.local.md", "gemini.md", "agents.md")
 TEST_DIRS = {"tests", "test", "__tests__"}
 SKIP_DIRS = {".git", ".handoff", ".factory", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
-FACTORY_RUNTIME_FILES = frozenset(("state.json", "runs.jsonl", "verify.jsonl", "notify.log", "lock", "pause", ".gitignore"))
+FACTORY_RUNTIME_FILES = frozenset(("state.json", "runs.jsonl", "verify.jsonl", "notify.log", "lock", "pause", ".gitignore", "agy.sb", "agy-guard-verified.json"))
 
 
 def _is_factory_runtime(rel_path: str) -> bool:

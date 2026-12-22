@@ -28,11 +28,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import agy_guard  # noqa: E402
 from factory_tool import GIT_ID, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
     ANSWERS_FILE,
@@ -286,6 +287,39 @@ def _run_claude(claude_bin: str, prompt: str, model: str, effort: str, cwd: Path
         return True, proc.stdout
 
 
+def _prepare_agy_sandbox(
+    a: argparse.Namespace,
+    repo: Path,
+    fdir: Path,
+    sroot: Path,
+    agy_bin: str,
+) -> Tuple[Optional[List[str]], bool, Optional[str]]:
+    """Return (sandbox_prefix, turbo_enabled, error_msg). Fails closed on error."""
+    if a.worker_wrapper:
+        return shlex.split(a.worker_wrapper), True, None
+    if getattr(a, "no_agy_sandbox", False):
+        return [], False, None
+    if sys.platform != "darwin":
+        return None, False, "built-in AGY sandbox requires macOS sandbox-exec (pass --worker-wrapper or --no-agy-sandbox)"
+    try:
+        iso = agy_guard.plan(repo, state_dir=fdir, scenarios_dir=sroot)
+        profile = agy_guard.write_profile(iso)
+        ok_p, why_p = agy_guard.free_probe(iso, profile)
+        if not ok_p:
+            return None, False, f"AGY sandbox free probe failed: {why_p}"
+        if not getattr(a, "skip_canary", False):
+            fp = agy_guard.fingerprint(iso, agy_bin)
+            if not agy_guard.is_verified(fdir, fp):
+                return (
+                    None,
+                    False,
+                    f"AGY sandbox canary not verified for this repo/profile; run: python3 -I {HERE / 'agy_guard.py'} canary {repo}",
+                )
+        return [agy_guard.sandbox_exec_path(), "-f", str(profile)], True, None
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        return None, False, f"AGY sandbox setup failed: {exc}"
+
+
 def _run_agy(
     agy_bin: str,
     prompt: str,
@@ -294,14 +328,15 @@ def _run_agy(
     model: Optional[str],
     effort: Optional[str],
     settings: Optional[str],
-    wrapper: Optional[str],
+    sandbox_prefix: Sequence[str] = (),
+    turbo: bool = False,
     conversation_id: str,
     timeout_s: int,
-) -> Tuple[bool, str, str]:
-    argv: List[str] = []
-    if wrapper:
-        argv.extend(shlex.split(wrapper))
+) -> Tuple[bool, str, str, Optional[int]]:
+    argv: List[str] = list(sandbox_prefix)
     argv.extend([agy_bin, "-p", prompt, "--no-server", "--output-format", "json"])
+    if turbo:
+        argv.extend(["--dangerously-skip-permissions", "--mode", "auto"])
     if model:
         argv.extend(["--model", model])
     if effort:
@@ -320,9 +355,10 @@ def _run_agy(
         check=False,
     )
     if proc.returncode != 0:
-        return False, (proc.stderr or proc.stdout).strip()[:2000], conversation_id
+        return False, (proc.stderr or proc.stdout).strip()[:2000], conversation_id, None
     new_cid = conversation_id
     text = proc.stdout
+    tokens: Optional[int] = None
     try:
         data = json.loads(proc.stdout)
         if isinstance(data, dict):
@@ -330,9 +366,12 @@ def _run_agy(
             cid = data.get("conversation_id") or data.get("conversationId")
             if isinstance(cid, str) and cid:
                 new_cid = cid
+            usage = data.get("usage")
+            if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
+                tokens = usage["total_tokens"]
     except ValueError:
         pass
-    return True, text, new_cid
+    return True, text, new_cid, tokens
 
 
 def _research_prompt(repo: Path, m: Dict[str, object]) -> str:
@@ -425,6 +464,12 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             print(f"brief: {handoff_dir(repo) / RESEARCH_BRIEF_FILE}")
             return "waiting"
         agy_bin = _resolve_bin(a.agy, "FACTORY_AGY", "agy")
+        sb_prefix, turbo, sb_err = _prepare_agy_sandbox(a, repo, fdir, sroot, agy_bin)
+        if sb_err:
+            _write_state(fdir, slug, "needs-user", sb_err)
+            _notify(fdir, slug, "sandbox-refused", sb_err)
+            print(f"factory: {sb_err}", file=sys.stderr)
+            return "needs-user"
         ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ)
         if not ok_q:
             _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
@@ -439,14 +484,15 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "attempt": rnd, "started": started},
             usage=usage,
         )
-        ok, out, new_cid = _run_agy(
+        ok, out, new_cid, tokens = _run_agy(
             agy_bin,
             _research_prompt(repo, m),
             repo,
             model=a.agy_model,
             effort=a.agy_effort,
             settings=a.agy_settings,
-            wrapper=a.worker_wrapper,
+            sandbox_prefix=sb_prefix or (),
+            turbo=turbo,
             conversation_id=str(m.get("engineering_conversation_id") or ""),
             timeout_s=a.step_timeout_s,
         )
@@ -454,7 +500,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
             "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
             "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+            "outcome": "progressed" if ok else "failed", "tokens": tokens, "cost_usd": None,
         })
         store.reload()
         m = store.current() or m
@@ -548,6 +594,12 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             print(f"brief: {handoff_dir(repo) / BRIEF_FILE}")
             return "waiting"
         agy_bin = _resolve_bin(a.agy, "FACTORY_AGY", "agy")
+        sb_prefix, turbo, sb_err = _prepare_agy_sandbox(a, repo, fdir, sroot, agy_bin)
+        if sb_err:
+            _write_state(fdir, slug, "needs-user", sb_err)
+            _notify(fdir, slug, "sandbox-refused", sb_err)
+            print(f"factory: {sb_err}", file=sys.stderr)
+            return "needs-user"
         ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ)
         if not ok_q:
             _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
@@ -563,28 +615,30 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             usage=usage,
         )
         has_answers = (handoff_dir(repo) / ANSWERS_FILE).is_file()
-        ok, out, new_cid = _run_agy(
+        ok, out, new_cid, tokens = _run_agy(
             agy_bin,
             _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers),
             repo,
             model=a.agy_model,
             effort=a.agy_effort,
             settings=a.agy_settings,
-            wrapper=a.worker_wrapper,
+            sandbox_prefix=sb_prefix or (),
+            turbo=turbo,
             conversation_id=str(m.get("engineering_conversation_id") or ""),
             timeout_s=a.step_timeout_s,
         )
         if not ok and a.agy_fallback_model and a.agy_fallback_model != a.agy_model and re.search(
             r"unknown model|model not found|unsupported model|invalid model", out, re.I
         ):
-            ok, out, new_cid = _run_agy(
+            ok, out, new_cid, tokens = _run_agy(
                 agy_bin,
                 _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers),
                 repo,
                 model=a.agy_fallback_model,
                 effort=a.agy_effort,
                 settings=a.agy_settings,
-                wrapper=a.worker_wrapper,
+                sandbox_prefix=sb_prefix or (),
+                turbo=turbo,
                 conversation_id=str(m.get("engineering_conversation_id") or ""),
                 timeout_s=a.step_timeout_s,
             )
@@ -592,7 +646,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
             "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
             "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+            "outcome": "progressed" if ok else "failed", "tokens": tokens, "cost_usd": None,
         })
         store.reload()
         m = store.current() or m
@@ -817,6 +871,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--agy-effort")
     r.add_argument("--agy-settings")
     r.add_argument("--worker-wrapper")
+    r.add_argument("--no-agy-sandbox", action="store_true", help="Disable macOS Seatbelt sandbox and Turbo flags")
+    r.add_argument("--skip-canary", action="store_true", help="Skip canary verification check (still runs Seatbelt + free probe)")
     r.add_argument("--min-quota", type=float, default=DEFAULT_MIN_QUOTA)
     r.add_argument("--max-steps", type=int, default=40)
     r.add_argument("--step-timeout-s", type=int, default=1800)

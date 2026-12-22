@@ -24,7 +24,7 @@ effort: low
 - **`spec`**: `claude -p` (`opus`, `high`) writes `docs/spec.md` (`R1..Rn`, purely behavioral; grounded in `.handoff/research.md` if present).
 - **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/`. Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
 - **`ready-for-engineering` / `rejected`**:
-  - In `headless` mode (default): checks native Gemini quota via `agy usage --json` (including nested `command.data.groups[*].buckets[*]`), invokes `agy -p ... --no-server --output-format json` once with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
+  - In `headless` mode (default): runs the macOS Seatbelt sandbox check (`agy_guard.py`) and canary verification gate, checks native Gemini quota via `agy usage --json` (including nested `command.data.groups[*].buckets[*]`), invokes `agy -p ... --no-server --output-format json` in unattended Turbo mode (`--dangerously-skip-permissions --mode auto`, enabled **only** when the Seatbelt sandbox or an explicit `--worker-wrapper` is active) with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
   - In `interactive` mode: stops with exit `0` and prints the handoff brief path so you can invoke `/craft` or `/remediate` in Antigravity.
 - **`needs-clarification`**: `claude -p` (`opus`, `high`) answers `.handoff/questions.md` into `.handoff/answers.md` (amending `docs/spec.md` if needed) **without burning a rejection round**, or escalates to `needs-user` if the answer starts with `NEEDS-USER:`.
 - **`delivered`**: runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
@@ -36,10 +36,12 @@ effort: low
 ```bash
 python3 -I <skill-dir>/scripts/factory_tool.py request-research <repo> (--brief-file FILE | --question TEXT)
 python3 -I <skill-dir>/scripts/factory_tool.py answer <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR]
+python3 -I <skill-dir>/scripts/agy_guard.py check <repo> [--scenarios-dir DIR] [--agy PATH] [--json]
+python3 -I <skill-dir>/scripts/agy_guard.py canary <repo> [--scenarios-dir DIR] [--agy PATH] [--model gemini-4-hydrogen-low]
 python3 -I <skill-dir>/scripts/dispatcher.py run <repo> [--slug SLUG] [--mode headless|interactive]
     [--scenarios-dir DIR] [--claude PATH] [--agy PATH] [--agy-model MODEL] [--agy-fallback-model MODEL]
-    [--agy-effort EFFORT] [--agy-settings FILE] [--worker-wrapper CMD] [--min-quota F]
-    [--max-steps 40] [--step-timeout-s 1800]
+    [--agy-effort EFFORT] [--agy-settings FILE] [--worker-wrapper CMD] [--no-agy-sandbox] [--skip-canary]
+    [--min-quota F] [--max-steps 40] [--step-timeout-s 1800]
 python3 -I <skill-dir>/scripts/dispatcher.py status <repo>
 python3 -I <skill-dir>/scripts/dispatcher.py pause <repo>
 python3 -I <skill-dir>/scripts/dispatcher.py resume <repo>

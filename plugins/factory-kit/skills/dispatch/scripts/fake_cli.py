@@ -43,6 +43,10 @@ def main() -> int:
     scenario_path = os.environ.get("FAKE_CLI_SCENARIO")
     scenario = json.loads(Path(scenario_path).read_text(encoding="utf-8")) if scenario_path else {}
 
+    if argv == ["--version"]:
+        print("fake-agy 1.0.0")
+        return 0
+
     if len(argv) >= 2 and argv[0] == "usage" and "--json" in argv:
         usage = scenario.get(
             "usage",
@@ -107,6 +111,13 @@ def main() -> int:
     counter_path.write_text(str(count + 1), encoding="utf-8")
 
     step = calls[count] if count < len(calls) else scenario.get("agy", {})
+    if step.get("probe_read"):
+        try:
+            Path(str(step["probe_read"])).read_text(encoding="utf-8")
+            blocked = False
+        except OSError:
+            blocked = True
+        _log({"tool": "agy-probe", "probe_read": str(step["probe_read"]), "probe_read_blocked": blocked})
     if step.get("files"):
         _write_files(cwd, step["files"])
     if step.get("milestone_state"):
