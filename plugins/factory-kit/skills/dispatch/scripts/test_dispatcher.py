@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -438,6 +439,97 @@ class DispatcherTests(unittest.TestCase):
             self.assertIn("auto", agy_entry["argv"])
             probe_entry = next(e for e in entries if e["tool"] == "agy-probe")
             self.assertTrue(probe_entry["probe_read_blocked"])
+
+    def _one_milestone(self, root: Path, scenario: dict) -> tuple:
+        repo, log, scen_file = root / "one", root / "cli.jsonl", root / "scenario.json"
+        charter = root / "charter.md"
+        charter.write_text(CHARTER_2M.replace("two-ms", "one").replace(', "Support --shout"', ""), encoding="utf-8")
+        self.assertEqual(factory_tool.main(["init", str(charter), str(repo)]), 0)
+        scen_file.write_text(json.dumps(scenario), encoding="utf-8")
+        env = {"FAKE_CLI_SCENARIO": str(scen_file), "FAKE_CLI_LOG": str(log)}
+
+        def run(*extra: str) -> int:
+            with mock.patch.dict(os.environ, env):
+                return dispatcher.main(["run", str(repo), "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI), "--no-agy-sandbox", *extra])
+
+        def calls() -> list:
+            return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+        return repo, run, calls
+
+    def test_a_step_that_keeps_failing_stops_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), {"spec": {"exit": 1, "stderr": "boom"}})
+            state = lambda: json.loads((repo / ".factory/state.json").read_text())  # noqa: E731
+            self.assertEqual([run(), run()], [1, 1])  # launchd starts it again
+            self.assertEqual((state()["status"], state()["failures"]), ("stopped", 2))
+            self.assertEqual(run(), 0)  # third failure: exit 0, so launchd leaves it stopped
+            self.assertEqual((state()["status"], state()["failures"]), ("needs-user", 3))
+            self.assertIn("reset", state()["message"])
+            self.assertEqual(run(), 0)  # a login or a manual start pays for nothing
+            self.assertEqual(len(calls()), 3)
+            self.assertEqual(dispatcher.main(["reset", str(repo)]), 0)
+            self.assertEqual(run(), 1)
+            self.assertEqual(state()["failures"], 1)
+
+    def test_client_sessions_may_write_only_their_own_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            files = {"docs/spec.md": "# S\n- **R1**: greet\n", "docs/charter.md": "changed", "app.py": "x"}
+            repo, run, calls = self._one_milestone(root, {"spec": {"files": files}, "scenarios": {"exit": 1}})
+            charter = (repo / "docs/charter.md").read_text()
+            self.assertEqual(run(), 1)
+            self.assertTrue((repo / "docs/spec.md").is_file())
+            self.assertFalse((repo / "app.py").exists())
+            self.assertEqual((repo / "docs/charter.md").read_text(), charter)
+            spec, scen = (c["argv"] for c in calls())
+            for argv in (spec, scen):
+                self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep,Write,Edit")
+                self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
+                self.assertIn("--strict-mcp-config", argv)
+            self.assertEqual(spec[spec.index("--allowedTools") + 1:], [f"Edit(/{repo}/docs/spec.md)"])
+            self.assertEqual(
+                scen[scen.index("--allowedTools") + 1:],
+                [f"Edit(/{root}/one.scenarios/m1/**)", f"Read(/{repo}/docs/charter.md)", f"Read(/{repo}/docs/spec.md)"],
+            )
+
+    def test_scenarios_prompt_shows_a_format_that_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = dispatcher._scenarios_prompt(Path(tmp), Path(tmp), {"id": "m1", "outcome": "Greet"})
+            sample = prompt[prompt.index('{"version"'):prompt.index("}]}") + 3]
+            (Path(tmp) / "scenarios.json").write_text(sample, encoding="utf-8")
+            (Path(tmp) / "check_greets.py").write_text("", encoding="utf-8")
+            self.assertEqual([s.id for s in dispatcher.load_manifest(Path(tmp))], ["greets-by-name"])
+
+    def test_a_hanging_session_is_stopped_with_its_children(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "child"
+            done = dispatcher._run_session(["/bin/sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], Path(tmp), os.environ, 1)
+            self.assertEqual(done.returncode, 124)
+            self.assertIn("time limit", done.stderr)
+            child = int(pid_file.read_text())
+            for _ in range(40):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("the child is still running")
+
+    def test_engineering_cannot_accept_its_own_milestone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), {
+                "spec": {"files": {"docs/spec.md": "# S\n- **R1**: greet\n"}},
+                "scenarios": {"files": {"scenarios.json": _scenario_manifest("s1.py", "greet"), "s1.py": "import sys\nsys.exit(1)\n"}},
+                "agy": {"files": {".handoff/app.json": _app_json(), "app.py": "pass\n"}, "milestone_state": "accepted", "commit": "m1"},
+            })
+            self.assertEqual(run(), 0)
+            store = handoff.MilestoneStore(repo)
+            self.assertEqual((store.done_ids(), store.current()["state"], store.current()["round"]), ([], "needs-user", 3))
+            self.assertEqual(len((repo / ".factory/verify.jsonl").read_text().splitlines()), 3)
+            self.assertIn("record-restored", (repo / ".factory/notify.log").read_text())
+            self.assertEqual(json.loads((repo / ".factory/state.json").read_text())["status"], "needs-user")
 
 
 if __name__ == "__main__":

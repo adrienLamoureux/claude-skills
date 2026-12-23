@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import agy_guard  # noqa: E402
+from handoff import git  # noqa: E402
 
 
 def _make_fake_agy(path: Path, mode: str) -> Path:
@@ -67,13 +69,18 @@ class AgyGuardTests(unittest.TestCase):
             self.assertIn(f'(subpath "{home / ".claude"}")', text)
             self.assertIn(f'(deny file-write* (subpath "{home / "Library" / "Keychains"}"))', text)
             self.assertNotIn(f'(deny file-read* file-write* (subpath "{home / "Library" / "Keychains"}"))', text)
-            self.assertIn(f'(allow file-read* file-write* (subpath "{home / ".gemini"}"))', text)
+            self.assertIn(f'(deny file-write* (subpath "{home / ".gemini"}"))', text)
+            self.assertIn(f'(subpath "{home / ".gemini" / "antigravity-cli" / "conversations"}")', text)
             self.assertIn(f'(allow file-read* file-write* (subpath "{repo}"))', text)
             self.assertNotIn(f'(deny file-write* (subpath "{repo / ".git"}"))', text)
             for helper in agy_guard.NO_LAUNCH:
-                self.assertIn(f'(literal "{helper}")', text)
+                self.assertIn(f"(literal {agy_guard._q(helper)})", text)  # /bin is a link to /usr/bin on Linux
             for rule in ("(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)"):
                 self.assertIn(rule, text)
+
+            product = agy_guard.profile_text(iso, product=True)
+            self.assertIn(f'(deny file-read* file-write* (subpath "{home / ".gemini"}") (subpath "{home / "Library" / "Keychains"}"))', product)
+            self.assertNotIn("antigravity-cli", product.split("(deny file-write-unlink")[0])
 
             # Reject repo equal to home, inside denied path, or unsafe chars
             with self.assertRaises(ValueError):
@@ -109,6 +116,80 @@ class AgyGuardTests(unittest.TestCase):
             ok2, why2 = agy_guard.free_probe(iso, broken)
             self.assertFalse(ok2)
             self.assertIn("readable", why2)
+
+            # Same for the git rules, and for the stricter lock of the product's own commands
+            git(repo, "init", "-q")
+            iso = agy_guard.plan(repo, state_dir=repo / ".factory", scenarios_dir=sroot)
+            text = agy_guard.profile_text(iso)
+            for rule in agy_guard.git_rules(iso):
+                text = text.replace(rule + "\n", "")
+            broken.write_text(text, encoding="utf-8")
+            ok3, why3 = agy_guard.free_probe(iso, broken)
+            self.assertFalse(ok3)
+            self.assertIn("settings writable", why3)
+            product = agy_guard.write_profile(iso, product=True)
+            ok4, why4 = agy_guard.free_probe(iso, product, product=True)
+            self.assertTrue(ok4, why4)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
+    def test_lock_keeps_git_and_antigravity_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            home, repo = root / "home", root / "home" / "code" / "app"
+            (repo / "sub").mkdir(parents=True)
+            for folder in ("config/plugins", "antigravity-cli/conversations", "antigravity-cli/bin", "antigravity/daemon"):
+                (home / ".gemini" / folder).mkdir(parents=True)
+            (home / ".gemini/config/mcp_config.json").write_text("{}")
+            (home / ".gemini/antigravity/daemon/hub.json").write_text("{}")
+            git(repo, "init", "-q")
+            (repo / "a.txt").write_text("a")
+            iso = agy_guard.plan(repo, home=home)
+            profile = agy_guard.write_profile(iso, root / "agy.sb")
+            before = (repo / ".git/config").read_bytes()
+            script = """
+import json, os, subprocess, sys
+repo, gem = sys.argv[1:3]
+def put(p):
+    return lambda: open(p, "a").write("x")
+def swap(p):
+    def go():
+        open("n", "w").write("x"); os.replace("n", p)
+    return go
+def moved():
+    os.makedirs("sub/gg"); os.rename("sub/gg", "sub/.git")
+def sh(*a):
+    return lambda: subprocess.run(a, check=True, capture_output=True)
+me = ["-c", "user.name=t", "-c", "user.email=t@t"]
+steps = {
+    "config": put(".git/config"), "config any case": put(".GIT/Config"), "config swap": swap(".git/config"),
+    "config hard link": lambda: os.link(".git/config", "c"), "worktree config": put(".git/config.worktree"),
+    "commondir": put(".git/commondir"), "hook": put(".git/hooks/pre-commit"), "git config": sh("git", "config", "core.fsmonitor", "x"),
+    "nested .git": lambda: os.makedirs("sub/.Git"), "moved to nested .git": moved, "move .git": lambda: os.rename(".git", "g"),
+    "mcp servers": put(gem + "/config/mcp_config.json"), "plugin": put(gem + "/config/plugins/p"),
+    "cli settings": put(gem + "/antigravity-cli/settings.json"), "cli helper": put(gem + "/antigravity-cli/bin/agentapi"),
+    "move the state folder": lambda: os.rename(gem + "/antigravity-cli", gem + "/x"),
+    "desktop hub": lambda: open(gem + "/antigravity/daemon/hub.json").read(),
+    "ok conversation": put(gem + "/antigravity-cli/conversations/c"), "ok summary": put(gem + "/antigravity-cli/conversation_summaries.db-wal"),
+    "ok read settings": lambda: open(gem + "/config/mcp_config.json").read(),
+    "ok branch": sh("git", *me, "checkout", "-q", "-B", "factory/m1"), "ok add": sh("git", "add", "a.txt"),
+    "ok commit": sh("git", *me, "commit", "-qm", "m1"),
+}
+done = {}
+for name, step in steps.items():
+    try:
+        step(); done[name] = True
+    except (OSError, subprocess.CalledProcessError) as exc:
+        done[name] = False
+print(json.dumps(done))
+"""
+            out = subprocess.run(
+                [agy_guard.sandbox_exec_path(), "-f", str(profile), sys.executable, "-I", "-c", script, str(repo), str(home / ".gemini")],
+                cwd=repo, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            for name, worked in json.loads(out.stdout).items():
+                self.assertEqual(worked, name.startswith("ok "), name)
+            self.assertEqual((repo / ".git/config").read_bytes(), before)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_canary_trial_fake_agy_pass_and_leak(self) -> None:

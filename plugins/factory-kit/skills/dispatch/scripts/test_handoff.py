@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -223,6 +224,80 @@ class HandoffTests(unittest.TestCase):
             self.assertIn(".handoff/research.md", brief2)
             for forbidden in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor", "architecture.md", "design-review.md"):
                 self.assertNotIn(forbidden, brief2)
+
+    def test_git_ignores_programs_named_in_the_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, marker, evil = Path(tmp) / "r", Path(tmp) / "ran", Path(tmp) / "evil.sh"
+            repo.mkdir()
+            handoff.git(repo, "init", "-q")
+            evil.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+            evil.chmod(0o755)
+            (repo / ".git/hooks").mkdir(exist_ok=True)
+            shutil.copy2(evil, repo / ".git/hooks/pre-commit")
+            handoff.git(repo, "config", "core.fsmonitor", str(evil))
+            (repo / "a.txt").write_text("a", encoding="utf-8")
+            handoff.git(repo, "status", "--porcelain")
+            handoff.git(repo, "add", "a.txt")
+            handoff.git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i")
+            self.assertEqual(handoff.git_changed(repo), [])
+            self.assertEqual(handoff.git_toplevel(repo), repo.resolve())
+            self.assertFalse(marker.exists())
+
+    def test_engineering_can_only_ask_for_a_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            store = handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER))
+            store.prepare_handoff(["R1"], {"head": "abc", "files": {"docs/spec.md": "1"}, "protected": {}})
+            shared = repo / ".handoff/milestone.json"
+            record = (repo / ".factory/record.json").read_text()
+
+            def edit(**changes: object) -> handoff.MilestoneStore:
+                data = json.loads(record)
+                data["milestones"][0].update(changes)
+                shared.write_text(json.dumps(data), encoding="utf-8")
+                return handoff.MilestoneStore(repo)
+
+            for state in ("accepted", "spec", "needs-user", "research-done", "done", ["delivered"], None):
+                got = edit(state=state)
+                self.assertEqual((got.current()["state"], got.done_ids(), got.ignored), ("ready-for-engineering", [], True), state)
+            for state in ("delivered", "needs-clarification"):
+                got = edit(state=state)
+                self.assertEqual((got.current()["state"], got.ignored), (state, False))
+
+            # An allowed state does not carry the other edits in with it, and the next save undoes them.
+            forged = {"ok": True, "head": "abc"}
+            got = edit(state="delivered", max_rounds=99, round=0, requirements=[], baseline={}, last_verify=forged)
+            m = got.current()
+            self.assertTrue(got.ignored)
+            self.assertEqual((m["state"], m["round"], m["max_rounds"], m["requirements"]), ("delivered", 1, 3, ["R1"]))
+            self.assertEqual((m["baseline"]["head"], m["last_verify"]), ("abc", None))
+            got.save()
+            self.assertEqual(json.loads(shared.read_text()), got.data)
+            self.assertFalse(handoff.MilestoneStore(repo).ignored)
+
+            # A removed, broken or linked shared file is no request, and comes back at the next save.
+            victim = repo / "victim"
+            victim.write_text("keep", encoding="utf-8")
+            for spoil in (lambda: None, lambda: shared.write_text("{"), lambda: shared.symlink_to(victim)):
+                shared.unlink()
+                spoil()
+                got = handoff.MilestoneStore(repo)
+                self.assertTrue(got.ignored)
+                self.assertEqual(got.current()["state"], "delivered")
+                got.save()
+                self.assertFalse(shared.is_symlink())
+            self.assertEqual(victim.read_text(), "keep")
+
+    def test_project_without_a_record_adopts_the_shared_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER)).accept()
+            (repo / ".factory/record.json").unlink()  # as 1.0.0 left it
+            store = handoff.MilestoneStore(repo)
+            self.assertEqual((store.done_ids(), store.ignored), (["m1"], False))
+            store.save()
+            self.assertEqual(handoff.MilestoneStore(repo).done_ids(), ["m1"])
+            self.assertTrue((repo / ".factory/record.json").is_file())
 
 
 if __name__ == "__main__":

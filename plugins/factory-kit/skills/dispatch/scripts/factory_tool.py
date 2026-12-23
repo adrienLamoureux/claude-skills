@@ -23,7 +23,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -53,6 +53,7 @@ from handoff import (  # noqa: E402
     validate_app,
     validate_package_scripts,
 )
+import agy_guard  # noqa: E402
 from ratchets import append_quality_csv, check_ratchets, generate_map  # noqa: E402
 from verify_run import failure_lines, load_manifest, run_suite, run_verify, scenarios_root  # noqa: E402
 
@@ -116,7 +117,7 @@ def cmd_migrate(a: argparse.Namespace) -> int:
 
 def cmd_request_research(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     m = store.current()
     if m is None:
         raise HandoffError("all milestones are already accepted")
@@ -134,7 +135,7 @@ def cmd_request_research(a: argparse.Namespace) -> int:
 
 def cmd_answer(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     m = store.current()
     if m is None:
         raise HandoffError("no active milestone")
@@ -168,7 +169,7 @@ def cmd_answer(a: argparse.Namespace) -> int:
 
 def cmd_prepare(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     m = store.current()
     if m is None:
         raise HandoffError("all milestones are already accepted")
@@ -193,7 +194,15 @@ def cmd_prepare(a: argparse.Namespace) -> int:
     return 0
 
 
-def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path) -> Dict[str, object]:
+def _open_store(repo: Path) -> MilestoneStore:
+    store = MilestoneStore(repo)
+    if store.ignored:
+        print(f"factory: ignored changes to {store.path} beyond the state Engineering may ask for", file=sys.stderr)
+    return store
+
+
+def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path, lock: Sequence[str] = ()) -> Dict[str, object]:
+    """`lock` prefixes every command Engineering wrote (build, tests, app); see agy_guard.product_lock()."""
     m = store.current()
     if m is None:
         raise HandoffError("no active milestone")
@@ -214,14 +223,14 @@ def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path) -> Dict[st
     ratchet = check_ratchets(repo, base_head)
     suite_ok, suite_lines = (True, [])
     if app is not None and app.suite:
-        suite_ok, suite_lines = run_suite(repo, app.suite)
+        suite_ok, suite_lines = run_suite(repo, app.suite, lock=lock)
 
     scenario_ok = False
     scenario_passed: List[str] = []
     scenario_failed: List[str] = []
     if app is not None:
         mids = store.done_ids() + [mid]
-        v_res = run_verify(repo, sroot, mids, app, rnd)
+        v_res = run_verify(repo, sroot, mids, app, rnd, lock=lock)
         scenario_ok = v_res.ok
         scenario_passed = v_res.passed
         scenario_failed = failure_lines(v_res)
@@ -279,9 +288,10 @@ def _print_verify_text(summary: Dict[str, object]) -> None:
 
 def cmd_verify(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     sroot = scenarios_root(repo, a.scenarios_dir)
-    summary = run_verify_checks(repo, store, sroot)
+    lock = [] if a.no_sandbox else agy_guard.product_lock(repo, scenarios_dir=sroot)
+    summary = run_verify_checks(repo, store, sroot, lock)
     if a.json:
         print(json.dumps(summary, indent=2))
     else:
@@ -291,7 +301,7 @@ def cmd_verify(a: argparse.Namespace) -> int:
 
 def cmd_accept(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     m = store.current()
     if m is None:
         raise HandoffError("no active milestone")
@@ -322,7 +332,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
 
 def cmd_reject(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     if a.verdict_file:
         text = Path(a.verdict_file).read_text(encoding="utf-8")
     else:
@@ -357,7 +367,7 @@ def cmd_reject(a: argparse.Namespace) -> int:
 
 def cmd_status(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
-    store = MilestoneStore(repo)
+    store = _open_store(repo)
     m = store.current()
     payload = {
         "slug": store.slug,
@@ -438,6 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("repo")
     v.add_argument("--scenarios-dir")
     v.add_argument("--json", action="store_true")
+    v.add_argument("--no-sandbox", action="store_true", help="run the product's build, tests and app without the macOS lock")
     v.set_defaults(fn=cmd_verify)
 
     ac = sub.add_parser("accept")

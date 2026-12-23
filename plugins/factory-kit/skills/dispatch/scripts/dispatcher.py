@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""factory-kit 1.0.0 autonomous outer loop.
+"""factory-kit autonomous outer loop.
 
 Drives the strict black-box Client <-> Engineering Orchestrator contract:
   - Client (`Claude Code`): writes behavioral milestone specs (docs/spec.md),
@@ -41,6 +41,7 @@ from handoff import (  # noqa: E402
     CHARTER_PATH,
     HANDOFF_DIR,
     MAP_PATH,
+    MILESTONE_FILE,
     QUESTIONS_FILE,
     RESEARCH_BRIEF_FILE,
     RESEARCH_FILE,
@@ -51,53 +52,83 @@ from handoff import (  # noqa: E402
     atomic_write_json,
     atomic_write_text,
     extract_requirements,
+    factory_dir as _state_dir,
     git,
     git_changed,
     git_toplevel,
     handoff_dir,
     read_own,
     snapshot_baseline,
+    strip_env as worker_env,
 )
 from pause import clear_pause, pause_requested, request_pause  # noqa: E402
 from ratchets import append_quality_csv, generate_map  # noqa: E402
-from verify_run import load_manifest, scenarios_root  # noqa: E402
+from verify_run import _kill_group, load_manifest, scenarios_root  # noqa: E402
 
-SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIBE_", "AWS_")
-SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
-SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 DEFAULT_MIN_QUOTA = 0.15
+MAX_STEP_FAILURES = 3
+FAILURES_FILE = "failures.json"
+CLIENT_TOOLS = "Read,Glob,Grep,Write,Edit"
 PARTNER_MARKERS = ("partner", "third", "3p", "claude", "anthropic", "gpt", "openai")
 _STOP_REQUESTED = False
+_SESSION_PGID = 0
 
 
 def _on_signal(signum: int, frame: object) -> None:
     global _STOP_REQUESTED
     _STOP_REQUESTED = True
+    if _SESSION_PGID:
+        try:
+            os.killpg(_SESSION_PGID, signal.SIGTERM)
+        except OSError:
+            pass
 
 
-def worker_env(base: Mapping[str, str]) -> Dict[str, str]:
-    """Strip credentials, PAYG API keys, and unrelated tool settings before calling Engineering."""
-    out: Dict[str, str] = {}
-    for key, val in base.items():
-        if key in SECRET_EXACT:
-            continue
-        if any(key.startswith(p) for p in SECRET_PREFIXES):
-            continue
-        if any(key.endswith(s) for s in SECRET_SUFFIXES):
-            continue
-        out[key] = val
-    out["PYTHONDONTWRITEBYTECODE"] = "1"
-    out["npm_config_yes"] = "false"
-    return out
+def _run_session(argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout_s: float) -> subprocess.CompletedProcess:
+    """Run one claude or agy session. Over its time limit, it and everything it started is stopped (rc 124)."""
+    global _SESSION_PGID
+    with subprocess.Popen(
+        list(argv), cwd=str(cwd), env=dict(env), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    ) as proc:
+        _SESSION_PGID = proc.pid
+        try:
+            out, err = proc.communicate(timeout=timeout_s)
+            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc.pid)
+            return subprocess.CompletedProcess(argv, 124, "", f"stopped after its time limit of {timeout_s:g} s")
+        finally:
+            _SESSION_PGID = 0
 
 
-def _state_dir(repo: Path) -> Path:
-    d = Path(repo).resolve() / ".factory"
-    d.mkdir(parents=True, exist_ok=True)
-    gi = d / ".gitignore"
-    if not gi.exists():
-        gi.write_text("*\n", encoding="utf-8")
-    return d
+def _step_key(store: MilestoneStore) -> str:
+    m = store.current()
+    return f"{m['id']}:{m['state']}:{m['round']}" if m else "end"
+
+
+def _failures(fdir: Path) -> dict:
+    data = _read_json(fdir / FAILURES_FILE, {})
+    return data if isinstance(data.get("count"), int) else {"key": "", "count": 0}
+
+
+def _give_up(fdir: Path, slug: str, repo: Path, why: str) -> int:
+    """Exit 0, so launchd leaves the run stopped instead of paying for the same failure every few minutes."""
+    msg = f"{why} — failed {MAX_STEP_FAILURES} times in a row; fix the cause, then: dispatcher.py reset {repo}"
+    _write_state(fdir, slug, "needs-user", msg, failures=MAX_STEP_FAILURES)
+    _notify(fdir, slug, "needs-user", msg)
+    return 0
+
+
+def _count_failure(fdir: Path, slug: str, repo: Path, key: str) -> int:
+    prev = _failures(fdir)
+    count = prev["count"] + 1 if prev.get("key") == key else 1
+    why = str(_read_json(fdir / "state.json", {}).get("message") or f"{key} failed")
+    atomic_write_json(fdir / FAILURES_FILE, {"key": key, "count": count, "why": why})
+    if count >= MAX_STEP_FAILURES:
+        return _give_up(fdir, slug, repo, why)
+    _write_state(fdir, slug, "stopped", why, failures=count)
+    return 1
 
 
 def _read_json(path: Path, default: dict) -> dict:
@@ -120,6 +151,19 @@ def _notify(fdir: Path, slug: str, kind: str, text: str) -> None:
     with open(fdir / "notify.log", "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
     print(line, file=sys.stderr, flush=True)
+
+
+def _take_request(store: MilestoneStore, fdir: Path, slug: str, conversation_id: str) -> Dict[str, object]:
+    """After an Engineering session: take the state it asks for and write the Client's record back over the rest."""
+    store.reload()
+    if store.ignored:
+        _notify(fdir, slug, "record-restored", f"Engineering changed {HANDOFF_DIR}/{MILESTONE_FILE} beyond its state; ignored")
+    m = store.current()
+    if m is None:
+        raise HandoffError("no active milestone")
+    m["engineering_conversation_id"] = conversation_id
+    store.save()
+    return m
 
 
 def _write_state(
@@ -258,26 +302,29 @@ def check_gemini_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str
     return True, "gemini quota ok", usage
 
 
-def _run_claude(claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int) -> Tuple[bool, str]:
+def _run_claude(
+    claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int,
+    *, write: Sequence[str], read: Sequence[Path] = (),
+) -> Tuple[bool, str]:
+    """One Client session. `dontAsk` refuses whatever is not listed, so it writes only `write` (absolute paths or `/**`
+    globs) and reads only `cwd` and `read`. It loads no project settings: Engineering can write those, hooks included."""
+    rules = [f"Edit(/{p})" for p in write] + [f"Read(/{p})" for p in read]
     argv = [
         claude_bin, "-p", prompt,
         "--model", model,
         "--effort", effort,
         "--output-format", "json",
         "--permission-mode", "dontAsk",
+        "--setting-sources", "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--tools", CLIENT_TOOLS,
+        "--allowedTools", *rules,
     ]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", npm_config_yes="false")
     env.pop("CLAUDE_EFFORT", None)
     env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
-    proc = subprocess.run(
-        argv,
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
+    proc = _run_session(argv, cwd, env, timeout_s)
     if proc.returncode != 0:
         return False, (proc.stderr or proc.stdout).strip()[:2000]
     try:
@@ -320,6 +367,15 @@ def _prepare_agy_sandbox(
         return None, False, f"AGY sandbox setup failed: {exc}"
 
 
+def _product_lock(a: argparse.Namespace, repo: Path, fdir: Path, sroot: Path) -> List[str]:
+    """The lock for the build, tests and app that Engineering wrote: same choice as for `agy` itself."""
+    if a.worker_wrapper:
+        return shlex.split(a.worker_wrapper)
+    if getattr(a, "no_agy_sandbox", False):
+        return []
+    return agy_guard.product_lock(repo, state_dir=fdir, scenarios_dir=sroot)
+
+
 def _run_agy(
     agy_bin: str,
     prompt: str,
@@ -345,15 +401,7 @@ def _run_agy(
         argv.extend(["--settings", settings])
     if conversation_id:
         argv.extend(["--conversation", conversation_id])
-    proc = subprocess.run(
-        argv,
-        cwd=str(repo),
-        env=worker_env(os.environ),
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
+    proc = _run_session(argv, repo, worker_env(os.environ), timeout_s)
     if proc.returncode != 0:
         return False, (proc.stderr or proc.stdout).strip()[:2000], conversation_id, None
     new_cid = conversation_id
@@ -410,7 +458,13 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
     return (
         f"You are independent Client QA. Read ONLY {repo / CHARTER_PATH} and {repo / SPEC_PATH} (never source code). "
         f"Write black-box stdlib Python checks and scenarios.json (version 1) into {mdir} "
-        f"for milestone {m['id']}: {m['outcome']}. Print `SCENARIO: ...` on failure."
+        f"for milestone {m['id']}: {m['outcome']}. "
+        'scenarios.json is exactly {"version": 1, "scenarios": [{"id": "greets-by-name", "title": "one line", '
+        '"run": "python3 check_greets.py"}]}: lower-case kebab ids, each script directly in that folder. '
+        "Scripts must reach the app ONLY through the environment: FACTORY_APP_URL (http apps), or FACTORY_APP_CLI "
+        "(cli apps: a command to split on spaces, add arguments to, and run with cwd=os.environ['FACTORY_REPO']). "
+        "Never start the app's own files: that would run them outside their lock. "
+        "Exit 0 on success; on failure print one `SCENARIO: ...` line on what was seen and exit 1, never source or tracebacks."
     )
 
 
@@ -502,10 +556,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             "attempt": rnd, "start": started, "end": time.time(),
             "outcome": "progressed" if ok else "failed", "tokens": tokens, "cost_usd": None,
         })
-        store.reload()
-        m = store.current() or m
-        m["engineering_conversation_id"] = new_cid
-        store.save()
+        m = _take_request(store, fdir, slug, new_cid)
         if not ok:
             _write_state(fdir, slug, "stopped", f"research failed for {mid}", failures=1)
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
@@ -516,7 +567,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             if m.get("state") != "research-done":
                 store.mark_state("research-done")
             return "continue"
-        _write_state(fdir, slug, "stopped", f"research did not write {HANDOFF_DIR}/{RESEARCH_FILE}", failures=1)
+        _write_state(fdir, slug, "stopped", f"research did not write {HANDOFF_DIR}/{RESEARCH_FILE}: {out[:200]}", failures=1)
         return "failed"
 
     if state == "research-done":
@@ -534,7 +585,8 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
         has_research = (handoff_dir(repo) / RESEARCH_FILE).is_file()
         ok, out = _run_claude(
-            claude_bin, _spec_prompt(repo, m, has_research=has_research), "opus", "high", repo, a.step_timeout_s
+            claude_bin, _spec_prompt(repo, m, has_research=has_research), "opus", "high", repo, a.step_timeout_s,
+            write=[str(repo / SPEC_PATH)],
         )
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
@@ -546,7 +598,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
             return "failed"
         if not (repo / SPEC_PATH).is_file():
-            _write_state(fdir, slug, "stopped", f"spec did not write {SPEC_PATH}", failures=1)
+            _write_state(fdir, slug, "stopped", f"spec did not write {SPEC_PATH}: {out[:200]}", failures=1)
             return "failed"
         if not extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8")):
             _write_state(fdir, slug, "stopped", f"{SPEC_PATH} has no R1.. requirements", failures=1)
@@ -565,7 +617,10 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "effort": "medium", "attempt": rnd, "started": started},
         )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
-        ok, out = _run_claude(claude_bin, _scenarios_prompt(repo, mdir, m), "sonnet", "medium", mdir, a.step_timeout_s)
+        ok, out = _run_claude(
+            claude_bin, _scenarios_prompt(repo, mdir, m), "sonnet", "medium", mdir, a.step_timeout_s,
+            write=[f"{mdir.resolve()}/**"], read=[repo / CHARTER_PATH, repo / SPEC_PATH],
+        )
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "client-qa", "backend": "claude", "model": "sonnet",
             "effort": "medium", "attempt": rnd, "start": started, "end": time.time(),
@@ -648,10 +703,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             "attempt": rnd, "start": started, "end": time.time(),
             "outcome": "progressed" if ok else "failed", "tokens": tokens, "cost_usd": None,
         })
-        store.reload()
-        m = store.current() or m
-        m["engineering_conversation_id"] = new_cid
-        store.save()
+        m = _take_request(store, fdir, slug, new_cid)
         if not ok:
             _write_state(fdir, slug, "stopped", f"engineering failed for {mid}", failures=1)
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
@@ -670,7 +722,10 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "effort": "high", "attempt": rnd, "started": started},
         )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
-        ok, out = _run_claude(claude_bin, _clarify_prompt(repo, m), "opus", "high", repo, a.step_timeout_s)
+        ok, out = _run_claude(
+            claude_bin, _clarify_prompt(repo, m), "opus", "high", repo, a.step_timeout_s,
+            write=[str(handoff_dir(repo) / ANSWERS_FILE), str(repo / SPEC_PATH)],
+        )
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
             "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
@@ -683,7 +738,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
         ans_raw = read_own(handoff_dir(repo) / ANSWERS_FILE, limit=4 << 20)
         answers_text = ans_raw.decode("utf-8", errors="replace") if ans_raw else ""
         if not answers_text.strip():
-            _write_state(fdir, slug, "stopped", f"clarification did not write {HANDOFF_DIR}/{ANSWERS_FILE}", failures=1)
+            _write_state(fdir, slug, "stopped", f"clarification did not write {HANDOFF_DIR}/{ANSWERS_FILE}: {out[:200]}", failures=1)
             return "failed"
         if answers_text.lstrip().startswith("NEEDS-USER:"):
             store.mark_state("needs-user")
@@ -704,7 +759,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
     if state == "delivered":
         key = f"{mid}:verify:{rnd}"
         _write_state(fdir, slug, "running", f"verifying {mid} (round {rnd})")
-        summary = run_verify_checks(repo, store, sroot)
+        summary = run_verify_checks(repo, store, sroot, _product_lock(a, repo, fdir, sroot))
         sc = summary.get("scenarios", {}) if isinstance(summary.get("scenarios"), dict) else {}
         passed = sc.get("passed", []) if isinstance(sc.get("passed"), list) else []
         failed_lines = sc.get("failed_lines", []) if isinstance(sc.get("failed_lines"), list) else []
@@ -773,6 +828,10 @@ def cmd_run(a: argparse.Namespace) -> int:
         store = MilestoneStore(repo)
         slug = a.slug or store.slug
         sroot = scenarios_root(repo, a.scenarios_dir)
+        store.save()  # the record exists before Engineering first runs, also in a project from before 1.0.1
+        failed = _failures(fdir)
+        if failed["count"] >= MAX_STEP_FAILURES:
+            return _give_up(fdir, slug, repo, str(failed.get("why") or failed["key"]))
         _write_state(fdir, slug, "running", "started")
         for _ in range(a.max_steps):
             if _STOP_REQUESTED:
@@ -783,11 +842,21 @@ def cmd_run(a: argparse.Namespace) -> int:
                 _write_state(fdir, slug, "paused", msg)
                 _notify(fdir, slug, "paused", msg)
                 return 0
-            outcome = _step_once(a, repo, fdir, store, sroot)
+            key = _step_key(store)
+            try:
+                outcome = _step_once(a, repo, fdir, store, sroot)
+            except (HandoffError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                _write_state(fdir, slug, "stopped", f"{key}: {str(exc)[:400]}")
+                _notify(fdir, slug, "step-failed", f"{key}: {str(exc)[:160]}")
+                outcome = "failed"
+            if outcome == "failed" and _STOP_REQUESTED:
+                _write_state(fdir, slug, "stopped", "stopped by signal")
+                return 0
             if outcome in ("done", "waiting", "quota-paused", "needs-user"):
                 return 0
             if outcome == "failed":
-                return 1
+                return _count_failure(fdir, slug, repo, key)
+            (fdir / FAILURES_FILE).unlink(missing_ok=True)
         _write_state(fdir, slug, "stopped", f"reached max-steps ({a.max_steps})")
         return 0
     finally:
@@ -849,6 +918,7 @@ def cmd_reset(a: argparse.Namespace) -> int:
     m = store.current()
     if m is not None and m.get("state") == "needs-user":
         store.reopen()
+    (fdir / FAILURES_FILE).unlink(missing_ok=True)
     slug = store.slug
     _write_state(fdir, slug, "stopped", "reset", failures=0)
     print(f"factory: reset {slug}")
@@ -856,7 +926,7 @@ def cmd_reset(a: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="dispatcher.py", description="factory-kit 1.0.0 autonomous outer loop")
+    p = argparse.ArgumentParser(prog="dispatcher.py", description="factory-kit autonomous outer loop")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("run")

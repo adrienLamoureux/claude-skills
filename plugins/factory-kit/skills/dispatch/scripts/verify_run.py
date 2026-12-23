@@ -18,9 +18,9 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from handoff import AppConfig, HandoffError
+from handoff import AppConfig, HandoffError, _write_own_bytes, strip_env
 
 MAX_SCENARIOS = 12
 MAX_TITLE_CHARS = 200
@@ -178,7 +178,19 @@ def _ready(url: str) -> bool:
         return False
 
 
-def _start_app(repo: Path, app: AppConfig, runs: Path, round_num: int, build_timeout_s: float) -> Tuple[Optional[subprocess.Popen], str]:
+def _cli_command(repo: Path, app: AppConfig, lock: Sequence[str]) -> str:
+    """What FACTORY_APP_CLI holds. Locked: a small script in .factory/, which Engineering can neither read nor write."""
+    if not lock:
+        return app.cli
+    script = repo / ".factory" / "app-cli"
+    _write_own_bytes(script, f'#!/bin/sh\nexec {shlex.join([*lock, *shlex.split(app.cli)])} "$@"\n'.encode("utf-8"), mode=0o700)
+    # Scenario scripts may split this on spaces, so a repo path that has one is written relative to FACTORY_REPO.
+    return str(script) if not re.search(r"\s", str(script)) else ".factory/app-cli"
+
+
+def _start_app(
+    repo: Path, app: AppConfig, runs: Path, round_num: int, build_timeout_s: float, lock: Sequence[str] = ()
+) -> Tuple[Optional[subprocess.Popen], str]:
     from urllib.parse import urlparse
 
     parsed = urlparse(app.url)
@@ -189,7 +201,8 @@ def _start_app(repo: Path, app: AppConfig, runs: Path, round_num: int, build_tim
     with open(log_path, "wb") as log:
         if app.build:
             try:
-                built = _run_group(shlex.split(app.build), build_timeout_s, cwd=str(repo), stdout=log, stderr=subprocess.STDOUT)
+                built = _run_group([*lock, *shlex.split(app.build)], build_timeout_s, cwd=str(repo), env=strip_env(os.environ),
+                                   stdout=log, stderr=subprocess.STDOUT)
             except subprocess.TimeoutExpired:
                 return None, f"app: build timed out after {build_timeout_s:g} s"
             except OSError:
@@ -198,8 +211,9 @@ def _start_app(repo: Path, app: AppConfig, runs: Path, round_num: int, build_tim
                 return None, f"app: build exited {built.returncode}"
         try:
             proc = subprocess.Popen(
-                shlex.split(app.start),
+                [*lock, *shlex.split(app.start)],
                 cwd=str(repo),
+                env=strip_env(os.environ),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -223,16 +237,15 @@ def _start_app(repo: Path, app: AppConfig, runs: Path, round_num: int, build_tim
         time.sleep(POLL_S)
 
 
-def run_suite(repo: Path, cmd: str, timeout_s: float = SUITE_TIMEOUT_S) -> Tuple[bool, List[str]]:
+def run_suite(repo: Path, cmd: str, timeout_s: float = SUITE_TIMEOUT_S, lock: Sequence[str] = ()) -> Tuple[bool, List[str]]:
     if not cmd:
         return True, []
-    env = dict(os.environ, npm_config_yes="false", PYTHONDONTWRITEBYTECODE="1")
     try:
         proc = _run_group(
-            shlex.split(cmd),
+            [*lock, *shlex.split(cmd)],
             timeout_s,
             cwd=str(repo),
-            env=env,
+            env=strip_env(os.environ),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
@@ -278,7 +291,9 @@ def run_verify(
     *,
     scenario_timeout_s: float = SCENARIO_TIMEOUT_S,
     build_timeout_s: float = BUILD_TIMEOUT_S,
+    lock: Sequence[str] = (),
 ) -> VerifyResult:
+    """Run the hidden checks. `lock` is the command prefix for everything Engineering wrote; the checks run without it."""
     repo, root = Path(repo).resolve(), Path(root).resolve()
     runs = root / mids[-1] / "runs"
     runs.mkdir(parents=True, exist_ok=True)
@@ -292,13 +307,13 @@ def run_verify(
             failed.append({"id": mid, "title": "scenario manifest", "lines": [f"{LINE_PREFIX}{exc}"[:MAX_LINE_CHARS]]})
     proc: Optional[subprocess.Popen] = None
     try:
-        env = dict(os.environ, FACTORY_REPO=str(repo), PYTHONDONTWRITEBYTECODE="1", npm_config_yes="false")
+        env = dict(strip_env(os.environ), FACTORY_REPO=str(repo))
         problem = ""
         if app.kind == "http":
-            proc, problem = _start_app(repo, app, runs, round_num, build_timeout_s)
+            proc, problem = _start_app(repo, app, runs, round_num, build_timeout_s, lock)
             env["FACTORY_APP_URL"] = app.url
         else:
-            env["FACTORY_APP_CLI"] = app.cli
+            env["FACTORY_APP_CLI"] = _cli_command(repo, app, lock)
         if problem:
             failed = [{"id": "app", "title": "app start", "lines": [problem]}]
         else:

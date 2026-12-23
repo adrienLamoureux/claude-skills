@@ -11,3 +11,4 @@ What this does:
 - Preserves any milestone marked `done` as `accepted` in `.handoff/milestone.json`.
 - Starts the first unfinished milestone at `spec`.
 - Refuses to overwrite an existing `.handoff/milestone.json`.
+- Writes the Client's own record to `.factory/record.json`. A 1.0.0 project gets it at the next `dispatcher.py run`.
