@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -111,7 +112,7 @@ def main() -> int:
             _write_files(cwd, step["files"], client_argv=argv)
         if step.get("stderr"):
             print(step["stderr"], file=sys.stderr)
-        print(json.dumps({"result": step.get("text", "ok")}))
+        print(json.dumps({"result": step.get("text", "ok"), **step.get("extra", {})}))
         return int(step.get("exit", 0))
 
     unknown = scenario.get("unknown_models", [])
@@ -145,7 +146,11 @@ def main() -> int:
                 mpath.write_text(json.dumps(mdata, indent=2) + "\n", encoding="utf-8")
     if step.get("commit"):
         _commit(cwd, str(step["commit"]))
-    print(json.dumps({"response": step.get("text", "delivered"), "conversation_id": step.get("conversation_id", f"conv-{count + 1}")}))
+    if step.get("replace_repo"):  # the folder is moved away and a copy takes its place mid-step
+        os.rename(cwd, f"{cwd}.old")
+        shutil.copytree(f"{cwd}.old", cwd, symlinks=True)
+    print(json.dumps({"response": step.get("text", "delivered"),
+                      "conversation_id": step.get("conversation_id", f"conv-{count + 1}"), **step.get("extra", {})}))
     return int(step.get("exit", 0))
 
 

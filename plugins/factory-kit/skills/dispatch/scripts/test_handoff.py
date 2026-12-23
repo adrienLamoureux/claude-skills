@@ -132,6 +132,30 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(store.done_ids(), ["m1"])
             self.assertEqual(store.data["accepted_count"], 1)
 
+    def test_accept_archives_the_answers_of_that_milestone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            store = handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER))
+            store.record_answers("Use UTF-8.", next_state="delivered")
+            store.accept()
+            hd = repo / ".handoff"
+            self.assertFalse((hd / "answers.md").exists())
+            self.assertEqual((hd / "answers-m1.md").read_text(), "Use UTF-8.\n")
+            store.prepare_handoff(["R1"], {})
+            self.assertNotIn("answers", (hd / "brief.md").read_text())
+
+    def test_a_record_changed_by_something_else_is_not_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            charter = handoff.parse_charter_text(SAMPLE_CHARTER)
+            store = handoff.MilestoneStore.init(repo, charter)
+            handoff.MilestoneStore(repo).accept()
+            record = (repo / ".factory/record.json").read_bytes()
+            for write in (store.save, store.accept, lambda: store.mark_state("scenarios")):
+                with self.assertRaises(handoff.RepoChanged):
+                    write()
+            self.assertEqual((repo / ".factory/record.json").read_bytes(), record)
+
     def test_hostile_handoff_symlinks_and_pipes_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

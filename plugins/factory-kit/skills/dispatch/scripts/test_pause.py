@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from pause import PAUSE_FILE, clear_pause, pause_path, pause_requested, request_pause  # noqa: E402
-from tokens import compact_tokens  # noqa: E402
+from tokens import claude_figures, compact_tokens  # noqa: E402
 
 
 class PauseTest(unittest.TestCase):
@@ -44,6 +44,12 @@ class PauseTest(unittest.TestCase):
 
 
 class TokensTest(unittest.TestCase):
+    def test_claude_figures_without_a_result_are_unknown(self):
+        self.assertEqual(claude_figures(None), {"tokens": None, "cost_usd": None})
+        self.assertEqual(claude_figures({"modelUsage": {}, "usage": {"input_tokens": 1, "output_tokens": 2},
+                                         "total_cost_usd": True}),
+                         {"tokens": {"input": 1, "cache_write": 0, "cache_read": 0, "output": 2}, "cost_usd": None})
+
     def test_full_usage(self):
         raw = {"input_tokens": 1200, "cache_creation_input_tokens": 8000, "cache_read_input_tokens": 90000,
                "output_tokens": 2100, "service_tier": "standard"}

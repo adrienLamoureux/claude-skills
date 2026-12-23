@@ -1,4 +1,4 @@
-# factory-kit (1.0.1)
+# factory-kit (1.0.2)
 
 Autonomous Factory control plane for `Claude Code`:
 

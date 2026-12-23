@@ -746,6 +746,10 @@ def render_brief(
     return "\n".join(lines) + "\n"
 
 
+class RepoChanged(HandoffError):
+    """The repo folder or the Client's record is no longer the one that was opened."""
+
+
 def factory_dir(repo: Path) -> Path:
     """The Client's private folder. The lock keeps Engineering from reading or writing it."""
     d = Path(repo).resolve() / ".factory"
@@ -783,11 +787,20 @@ class MilestoneStore:
         self.path = handoff_dir(self.repo) / MILESTONE_FILE
         self.record = self.repo / ".factory" / RECORD_FILE
         self.ignored = False
+        self._seen = self._record_bytes()
         if os.path.lexists(self.record):
             self.data = _read_milestones(self.record)
             self.reload()
         else:  # a project from before 1.0.1: its shared file becomes the record at the first save
             self.data = _read_milestones(self.path)
+
+    def _record_bytes(self) -> Optional[bytes]:
+        return read_own(self.record, limit=4 << 20) if os.path.lexists(self.record) else None
+
+    def check_unchanged(self) -> None:
+        """Raise RepoChanged if the record on disk is not the one this object last read or wrote."""
+        if self._record_bytes() != self._seen:
+            raise RepoChanged(f"{self.record} was changed or replaced by something else")
 
     def reload(self) -> None:
         """Take the state Engineering asks for; keep the rest as this object holds it, whatever is on disk."""
@@ -805,9 +818,11 @@ class MilestoneStore:
 
     def save(self) -> None:
         # The record goes last: after a crash in between, the Client redoes its own step instead of skipping it.
+        self.check_unchanged()
         ensure_handoff_gitignore(self.repo)
         atomic_write_json(self.path, self.data)
         atomic_write_json(factory_dir(self.repo) / RECORD_FILE, self.data)
+        self._seen = self._record_bytes()
 
     @classmethod
     def init(cls, repo: Path, charter: Charter, max_rounds: int = DEFAULT_MAX_ROUNDS) -> "MilestoneStore":
@@ -839,6 +854,7 @@ class MilestoneStore:
         store = cls.__new__(cls)
         store.repo, store.path = repo, handoff_dir(repo) / MILESTONE_FILE
         store.record, store.ignored, store.data = repo / ".factory" / RECORD_FILE, False, data
+        store._seen = store._record_bytes()
         store.save()
         return store
 
@@ -864,6 +880,7 @@ class MilestoneStore:
         questions_text: str,
         baseline: Optional[Dict[str, object]] = None,
     ) -> Dict[str, object]:
+        self.check_unchanged()
         m = self.current()
         if m is None:
             raise HandoffError("all milestones are already accepted")
@@ -880,6 +897,7 @@ class MilestoneStore:
         requirements: List[str],
         baseline: Dict[str, object],
     ) -> Dict[str, object]:
+        self.check_unchanged()
         m = self.current()
         if m is None:
             raise HandoffError("all milestones are already accepted")
@@ -910,6 +928,7 @@ class MilestoneStore:
     ) -> Dict[str, object]:
         if next_state not in STATES:
             raise HandoffError(f"unknown state: {next_state}")
+        self.check_unchanged()
         m = self.current()
         if m is None:
             raise HandoffError("no active milestone")
@@ -945,6 +964,7 @@ class MilestoneStore:
         return m
 
     def record_verify(self, summary: Dict[str, object]) -> None:
+        self.check_unchanged()
         m = self.current()
         if m is None:
             raise HandoffError("no active milestone")
@@ -953,6 +973,7 @@ class MilestoneStore:
         self.save()
 
     def accept(self, note: str = "") -> Dict[str, object]:
+        self.check_unchanged()
         m = self.current()
         if m is None:
             raise HandoffError("no active milestone")
@@ -967,10 +988,15 @@ class MilestoneStore:
             f"{note or 'All tamper checks, quality ratchets, suite tests, and hidden acceptance scenarios passed.'}\n"
         )
         atomic_write_text(handoff_dir(self.repo) / VERDICT_FILE, verdict)
+        # Answers belong to this milestone: keep them under its name so the next one is not offered them.
+        answers = handoff_dir(self.repo) / ANSWERS_FILE
+        if os.path.lexists(answers):
+            os.replace(answers, answers.with_name(f"answers-{m['id']}.md"))
         self.save()
         return m
 
     def reject(self, verdict_text: str) -> Dict[str, object]:
+        self.check_unchanged()
         m = self.current()
         if m is None:
             raise HandoffError("no active milestone")

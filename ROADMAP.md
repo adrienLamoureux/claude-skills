@@ -224,8 +224,14 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       Engineering; its build, tests and app run locked; the guard's test passes on Linux; the
       milestone record is the Client's own (`.factory/record.json`), so Engineering cannot accept
       its own milestone.
+- [x] 1.0.2, from the first real run (Bridge): the limit of 12 hidden checks is in the prompt and
+      a refused manifest gets one retry; Claude Code tokens and cost are recorded; an Engineering
+      line holds its own step's tokens, labelled as partial, and the quota before and after;
+      Engineering is told to time-limit every command; a replaced repo or record stops the run;
+      `init` refuses a held folder; an accepted milestone's answers are archived.
+- [ ] Notice an Engineering session with no activity before the step limit.
+- [ ] `.handoff/research.md` and `questions.md` also outlive their milestone, like answers did.
 - [ ] A run paused for low quota exits 0, so launchd does not start it again.
-- [ ] Record tokens and cost of the Claude steps in the report.
 - [ ] In a project migrated from before 1.0, the report and the panel still list the old milestones
       (`.factory/milestones.json` wins over the new record).
 - [ ] First real milestone built by `agy` with craft-kit.

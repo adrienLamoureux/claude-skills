@@ -62,8 +62,9 @@ flowchart LR
 1. **Human approves `docs/charter.md`** via `/factory-kit:charter <idea>`.
 2. **`dispatcher.py run <repo>`** advances each milestone autonomously:
    - `spec`: `Claude Code` (Opus, high) writes behavioral requirements (`R1..Rn`).
-   - `scenarios`: `Claude Code` (Sonnet, medium) writes hidden acceptance scripts into `<repo>.scenarios/<mid>/`.
+   - `scenarios`: `Claude Code` (Sonnet, medium) writes at most 12 hidden acceptance scripts into `<repo>.scenarios/<mid>/`; a refused manifest is retried once.
    - `ready-for-engineering` / `rejected`: invokes the external Engineering Orchestrator (`agy`) as a single opaque call (in `headless` mode) or pauses with the brief path (in `interactive` mode).
    - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets, full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
 3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
-4. **Human wakes up only for** `needs-user`, `step-failed`, `quota-paused` (optional), or `done`.
+4. **The run also stops** if its repo folder or private record is replaced while it runs, and writes nothing more.
+5. **Human wakes up only for** `needs-user`, `step-failed`, `quota-paused` (optional), or `done`.
