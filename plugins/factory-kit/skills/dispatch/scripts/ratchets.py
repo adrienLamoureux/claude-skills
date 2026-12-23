@@ -12,11 +12,15 @@ from __future__ import annotations
 import ast
 import csv
 import re
-import subprocess
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from handoff import run_git  # noqa: E402
 
 MAX_COMPLEXITY = 10
 MAX_NEW_FILE_LINES = 400
@@ -89,42 +93,18 @@ def _function_complexities(source: str) -> Dict[str, int]:
 def _git_show(repo: Path, rev: str, rel: str) -> Optional[str]:
     if not rev:
         return None
-    proc = subprocess.run(
-        ["git", "show", f"{rev}:{rel}"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = run_git(repo, "show", f"{rev}:{rel}")
     return proc.stdout if proc.returncode == 0 else None
 
 
 def _changed_files(repo: Path, base_head: str) -> List[str]:
     found = set()
     if base_head:
-        diff = subprocess.run(
-            ["git", "diff", "--name-only", base_head, "HEAD"],
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        diff = run_git(repo, "diff", "--name-only", base_head, "HEAD")
         found.update(line.strip() for line in diff.stdout.splitlines() if line.strip())
-    wt = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    wt = run_git(repo, "diff", "--name-only", "HEAD")
     found.update(line.strip() for line in wt.stdout.splitlines() if line.strip())
-    untracked = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    untracked = run_git(repo, "ls-files", "--others", "--exclude-standard")
     found.update(line.strip() for line in untracked.stdout.splitlines() if line.strip())
     return sorted(found)
 
@@ -134,22 +114,10 @@ def _added_lines_by_file(repo: Path, base_head: str) -> Dict[str, List[str]]:
     diffs = []
     if base_head:
         diffs.append(
-            subprocess.run(
-                ["git", "diff", "-U0", base_head, "HEAD"],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                check=False,
-            ).stdout
+            run_git(repo, "diff", "--no-ext-diff", "--no-textconv", "-U0", base_head, "HEAD").stdout
         )
     diffs.append(
-        subprocess.run(
-            ["git", "diff", "-U0", "HEAD"],
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
+        run_git(repo, "diff", "--no-ext-diff", "--no-textconv", "-U0", "HEAD").stdout
     )
     for text in diffs:
         cur = ""
@@ -158,13 +126,7 @@ def _added_lines_by_file(repo: Path, base_head: str) -> Dict[str, List[str]]:
                 cur = line[6:].strip()
             elif line.startswith("+") and not line.startswith("+++") and cur:
                 added[cur].append(line[1:])
-    untracked = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    untracked = run_git(repo, "ls-files", "--others", "--exclude-standard")
     for rel in untracked.stdout.splitlines():
         rel = rel.strip()
         p = repo / rel

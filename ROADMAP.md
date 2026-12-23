@@ -211,6 +211,25 @@ little too long.
       with 3 waits for a limit with no reset time; the suite in the report, the tracker and the panel.
 - [ ] First real run with the suite check and a repair ticket.
 
+## Factory as a company department — factory-kit 1.0.x
+
+**Goal:** Claude Code is the client (spec, hidden checks, verdict); Antigravity with craft-kit is
+Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
+
+- [x] 1.0.0: the `.handoff/` protocol, `dispatcher.py` as the outer loop, research and
+      clarification states, quality ratchets, the macOS lock for `agy` with its canary trial.
+- [x] 1.0.1, from the first check with real tools: Claude steps may write their own files (they
+      were all refused) and get the exact format of the hidden checks; 3 failures in a row stop
+      the run, time limits stop the whole step; git and Antigravity settings are read-only for
+      Engineering; its build, tests and app run locked; the guard's test passes on Linux; the
+      milestone record is the Client's own (`.factory/record.json`), so Engineering cannot accept
+      its own milestone.
+- [ ] A run paused for low quota exits 0, so launchd does not start it again.
+- [ ] Record tokens and cost of the Claude steps in the report.
+- [ ] In a project migrated from before 1.0, the report and the panel still list the old milestones
+      (`.factory/milestones.json` wins over the new record).
+- [ ] First real milestone built by `agy` with craft-kit.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 
 def _log(entry: dict) -> None:
@@ -20,9 +21,23 @@ def _log(entry: dict) -> None:
         fh.write(json.dumps(entry) + "\n")
 
 
-def _write_files(cwd: Path, files: dict) -> None:
+def _may_write(argv: list, target: Path) -> bool:
+    """Like the real `claude --permission-mode dontAsk`: only a listed Edit(//path) or Edit(//folder/**) is allowed."""
+    path = os.path.realpath(target)
+    for rule in argv:
+        if rule.startswith("Edit(//") and rule.endswith(")"):
+            allowed = rule[len("Edit(/"):-1]
+            if path == allowed or (allowed.endswith("/**") and path.startswith(allowed[:-2])):
+                return True
+    return False
+
+
+def _write_files(cwd: Path, files: dict, client_argv: Optional[list] = None) -> None:
     for rel, content in files.items():
         target = cwd / rel
+        if client_argv is not None and not _may_write(client_argv, target):
+            print(f"write denied: {target}", file=sys.stderr)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
@@ -93,7 +108,7 @@ def main() -> int:
         else:
             step = scenario.get(key, {})
         if step.get("files"):
-            _write_files(cwd, step["files"])
+            _write_files(cwd, step["files"], client_argv=argv)
         if step.get("stderr"):
             print(step["stderr"], file=sys.stderr)
         print(json.dumps({"result": step.get("text", "ok")}))

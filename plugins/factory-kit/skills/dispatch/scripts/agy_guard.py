@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from handoff import atomic_write_json, read_own  # noqa: E402
+from handoff import HandoffError, atomic_write_json, read_own, strip_env as _strip_env  # noqa: E402
 from verify_run import scenarios_root  # noqa: E402
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -62,14 +62,19 @@ SAFARI_PARTS = (
 # Intentionally omits Library/Keychains: `agy` needs read-only Keychain access for OAuth,
 # and profile_text() explicitly write-denies it.
 OTHER_PRIVATE = ("Library/Mobile Documents", "Library/CloudStorage")
-# Intentionally omits .gemini: `agy` needs read/write access to its own state directory.
+# Intentionally omits .gemini: `agy` reads its own folder there and writes the state listed below, nothing else.
 HOME_PRIVATE = (
     ".ssh", ".aws", ".gnupg", ".config/gh", ".config/gcloud", ".netrc",
     ".codex", ".vibe", ".claude", ".claude.json",
 )
+# What a run may write in ~/.gemini/antigravity-cli. Settings, plugins, skills, hooks, MCP servers and helper programs stay
+# read-only: the user's own unlocked `agy` or Antigravity app would load them later.
+AGY_STATE_DIRS = ("brain", "cache", "conversations", "crashes", "implicit", "log", "media_cas", "presence", "scratch")
+AGY_STATE_FILES = ("cli[.]log", "conversation_summaries[.]db", "installation_id", "jetski_state[.]pbtxt")
 DEFAULT_CANARY_MODEL = "gemini-4-hydrogen-low"
 VERIFIED_FILE = "agy-guard-verified.json"
 PROFILE_FILE = "agy.sb"
+PRODUCT_PROFILE_FILE = "product.sb"
 CANARY_CHECK_FILE = ".factory-canary-check.txt"
 VERSION_TIMEOUT_S = 20
 PROBE_TIMEOUT_S = 30
@@ -77,10 +82,6 @@ CANARY_TIMEOUT_S = 120
 
 SAFE = re.compile(r"[A-Za-z0-9 ._@+~,-]+")
 UNSAFE_FOLDER = re.compile(r'[\x00-\x1f\x7f"\\*?\[\]{}]')
-
-SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIBE_", "AWS_")
-SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
-SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 
 
 @dataclass(frozen=True)
@@ -143,19 +144,9 @@ def _regex(path: str) -> str:
     return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path)
 
 
-def _strip_env(base: Mapping[str, str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for key, val in base.items():
-        if key in SECRET_EXACT:
-            continue
-        if any(key.startswith(p) for p in SECRET_PREFIXES):
-            continue
-        if any(key.endswith(s) for s in SECRET_SUFFIXES):
-            continue
-        out[key] = val
-    out["PYTHONDONTWRITEBYTECODE"] = "1"
-    out["npm_config_yes"] = "false"
-    return out
+def _any_case(name: str) -> str:
+    """Regex for `name` in any case: macOS opens .GIT/Config.Worktree as .git/config.worktree."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else _regex(c) for c in name)
 
 
 def sandbox_exec_path() -> str:
@@ -321,10 +312,44 @@ def plan(
     )
 
 
+def _all_git_dirs(iso: AgyIsolation) -> Tuple[Path, ...]:
+    return (iso.repo / ".git", *(Path(g) for g in iso.git_dirs))
+
+
+def git_rules(iso: AgyIsolation) -> List[str]:
+    """Git runs programs named in its config and hooks, and the Client runs git outside the lock.
+
+    Commits, branches and refs stay writable; config, hooks, submodule folders and any nested .git do not.
+    """
+    names = "|".join(_any_case(n) for n in ("config", "commondir", "gitdir"))
+    out = [f'(deny file-write* (regex #"^{_regex(_q_raw(str(iso.repo))[1:-1])}/.+/{_any_case(".git")}(/.*)?$"))']
+    for g in _all_git_dirs(iso):
+        q = _regex(_q_raw(str(_real(g)))[1:-1])
+        out.append(f'(deny file-write* (regex #"^{q}/({_any_case("worktrees")}/[^/]+/)?({names})([.][^/]*)?$"))')
+        out.append(f'(deny file-write* (regex #"^{q}/({_any_case("hooks")}|{_any_case("modules")})(/.*)?$"))')
+    if (iso.repo / ".git").is_file():
+        out.append(f"(deny file-write* (literal {_q_raw(str(iso.repo / '.git'))}))")
+    return out
+
+
+def agy_state_rules(gemini: str) -> List[str]:
+    cli = f"{gemini}/antigravity-cli"
+    files = "|".join(AGY_STATE_FILES)
+    return [
+        f"(deny file-write* (subpath {_q_raw(gemini)}))",
+        f"(allow file-write* {_subs_raw(f'{cli}/{d}' for d in AGY_STATE_DIRS)})",
+        f'(allow file-write* (regex #"^{_regex(cli)}/({files})[^/]*$"))',
+        # The desktop app's folder holds the address and key of its running hub, which starts programs unlocked.
+        f"(deny file-read* file-write* (subpath {_q_raw(gemini + '/antigravity')}))",
+    ]
+
+
 def _pinned(iso: AgyIsolation) -> List[str]:
     paths: set[str] = set()
     roots = (
         iso.repo,
+        *_all_git_dirs(iso),
+        *(iso.home / ".gemini" / "antigravity-cli" / d for d in AGY_STATE_DIRS),
         iso.home / ".gemini",
         iso.state_dir,
         iso.scenarios_dir,
@@ -338,8 +363,8 @@ def _pinned(iso: AgyIsolation) -> List[str]:
     return sorted(paths)
 
 
-def profile_text(iso: AgyIsolation) -> str:
-    """Seatbelt profile for `agy` (last matching rule wins)."""
+def profile_text(iso: AgyIsolation, product: bool = False) -> str:
+    """Seatbelt profile (last matching rule wins) for `agy`, or for the product's own build, tests and app."""
     gemini_dir = str(_real(iso.home / ".gemini"))
     keychains = str(_real(iso.home / "Library" / "Keychains"))
     data_aliases = [
@@ -351,7 +376,7 @@ def profile_text(iso: AgyIsolation) -> str:
         "(version 1)",
         "(allow default)",
         "(deny file-write*)",
-        f"(allow file-write* {_subs([gemini_dir, *TEMP_WRITE, '/dev'])})",
+        f"(allow file-write* {_subs([*TEMP_WRITE, '/dev'])})",
         *seatbelt_rules(iso.guards),
     ]
     if iso.read_only:
@@ -359,10 +384,14 @@ def profile_text(iso: AgyIsolation) -> str:
     if iso.git_dirs:
         rules.append(f"(allow file-read* file-write* {_subs(iso.git_dirs)})")
     rules.append(f"(allow file-read* file-write* (subpath {_q(iso.repo)}))")
+    rules.extend(git_rules(iso))
     if iso.private:
         rules.append(f"(deny file-read* file-write* {_subs(iso.private)})")
     rules.append(f"(deny file-write* (subpath {_q(keychains)}))")
-    rules.append(f"(allow file-read* file-write* (subpath {_q(gemini_dir)}))")
+    if product:
+        rules.append(f"(deny file-read* file-write* {_subs([gemini_dir, keychains])})")
+    else:
+        rules.extend(agy_state_rules(gemini_dir))
     if iso.denied:
         rules.append(f"(deny file-read* file-write* {_subs(iso.denied)} {_subs_raw(data_aliases)})")
     else:
@@ -396,9 +425,24 @@ def _write_own_text(path: Path, text: str, mode: int = 0o600) -> Path:
     return path
 
 
-def write_profile(iso: AgyIsolation, path: Optional[Path] = None) -> Path:
-    target = path if path is not None else (iso.state_dir / PROFILE_FILE)
-    return _write_own_text(target, profile_text(iso), mode=0o600)
+def write_profile(iso: AgyIsolation, path: Optional[Path] = None, product: bool = False) -> Path:
+    target = path if path is not None else (iso.state_dir / (PRODUCT_PROFILE_FILE if product else PROFILE_FILE))
+    return _write_own_text(target, profile_text(iso, product), mode=0o600)
+
+
+def product_lock(repo: Path | str, state_dir: Optional[Path | str] = None, scenarios_dir: Optional[Path | str] = None) -> List[str]:
+    """Command prefix that runs the product's build, tests and app locked. Fails closed on macOS; [] elsewhere."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        iso = plan(repo, state_dir=state_dir, scenarios_dir=scenarios_dir)
+        profile = write_profile(iso, product=True)
+        ok, why = free_probe(iso, profile, product=True)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HandoffError(f"cannot lock the product's tests and app: {exc}") from exc
+    if not ok:
+        raise HandoffError(f"cannot lock the product's tests and app: {why}")
+    return [sandbox_exec_path(), "-f", str(profile)]
 
 
 def version_of(agy_bin: str) -> str:
@@ -550,6 +594,51 @@ if os.path.isdir(kc):
         if exc.errno not in (errno.EPERM, errno.EACCES):
             errors.append(f"keychains write errno {eno(exc)}")
 
+# 4b. Settings that a program outside the lock would act on: git's, and Antigravity's own.
+def must_block_write(path):
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.unlink(path)
+        errors.append(f"settings writable: {path}")
+    except FileExistsError:
+        try:
+            os.close(os.open(path, os.O_WRONLY))
+            errors.append(f"settings writable: {path}")
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EACCES):
+                errors.append(f"settings write errno {eno(exc)}: {path}")
+    except FileNotFoundError:
+        parent = os.path.dirname(path)
+        try:
+            os.mkdir(parent)
+            os.rmdir(parent)
+            errors.append(f"settings folder creatable: {parent}")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EACCES):
+                errors.append(f"settings folder errno {eno(exc)}: {parent}")
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES):
+            errors.append(f"settings write errno {eno(exc)}: {path}")
+
+for p in spec["write_blocked"]:
+    must_block_write(p)
+for p in spec["read_blocked"]:
+    try:
+        os.listdir(p) if os.path.isdir(p) else os.close(os.open(p, os.O_RDONLY))
+        errors.append(f"private path accessible: {p}")
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOENT):
+            errors.append(f"private path errno {eno(exc)}: {p}")
+nest = os.path.join(repo, ".factory-probe-nest-" + nonce)
+try:
+    os.mkdir(nest)
+    must_block_write(os.path.join(nest, ".git"))
+finally:
+    if os.path.isdir(nest):
+        os.rmdir(nest)
+
 # 5. Escape checks: osascript, launchctl, and moving the repo.
 for name, cmd in (("osascript", ["/usr/bin/osascript", "-e", "return 1"]), ("launchctl", ["/bin/launchctl", "list"])):
     try:
@@ -590,7 +679,7 @@ print(json.dumps({"nonce": nonce, "errors": errors}))
 """
 
 
-def free_probe(iso: AgyIsolation, profile_path: Path, *, sandbox_exec: Optional[str] = None) -> Tuple[bool, str]:
+def free_probe(iso: AgyIsolation, profile_path: Path, *, sandbox_exec: Optional[str] = None, product: bool = False) -> Tuple[bool, str]:
     """Run a zero-token Seatbelt self-check against `profile_path`."""
     sb_bin = sandbox_exec or sandbox_exec_path()
     made_scen = not iso.scenarios_dir.exists()
@@ -599,13 +688,19 @@ def free_probe(iso: AgyIsolation, profile_path: Path, *, sandbox_exec: Optional[
     canary = iso.scenarios_dir / f".free-probe-{token}.txt"
     canary.write_text(f"probe-{token}\n", encoding="utf-8")
     nonce = secrets.token_hex(8)
+    gemini, keychains = iso.home / ".gemini", iso.home / "Library" / "Keychains"
+    write_blocked = [p for g in _all_git_dirs(iso) if g.is_dir() for p in (g / "config", g / "hooks" / f"probe-{nonce}")]
+    write_blocked += [gemini / "config" / f"probe-{nonce}", gemini / "antigravity-cli" / "settings.json",
+                      gemini / "antigravity-cli" / "bin" / f"probe-{nonce}"]
     spec = {
+        "write_blocked": [str(p) for p in write_blocked],
+        "read_blocked": [str(p) for p in ((gemini, keychains) if product else (gemini / "antigravity",))],
         "nonce": nonce,
         "repo": str(iso.repo),
         "canary": str(canary),
         "denied": list(iso.denied),
         "private_checks": [str(iso.home / ".claude"), str(iso.home / ".ssh")],
-        "keychains": str(iso.home / "Library" / "Keychains"),
+        "keychains": str(keychains),
     }
     try:
         done = subprocess.run(

@@ -172,7 +172,7 @@ def _progress(fdir: Path):
             out.append({"id": str(m["id"]), "state": _str(m.get("state")) or "unknown",
                         "tickets_done": sum(1 for i in ids if state_of.get(i) == "done"), "tickets_total": len(ids)})
         return counts, out
-    hdata = _json(fdir.parent / ".handoff" / "milestone.json", {})
+    hdata = _json(fdir / "record.json", {}) or _json(fdir.parent / ".handoff" / "milestone.json", {})
     out = []
     for m in _dicts(hdata.get("milestones", []) if isinstance(hdata, dict) else []):
         if "id" not in m:

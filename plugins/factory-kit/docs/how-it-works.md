@@ -65,4 +65,5 @@ flowchart LR
    - `scenarios`: `Claude Code` (Sonnet, medium) writes hidden acceptance scripts into `<repo>.scenarios/<mid>/`.
    - `ready-for-engineering` / `rejected`: invokes the external Engineering Orchestrator (`agy`) as a single opaque call (in `headless` mode) or pauses with the brief path (in `interactive` mode).
    - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets, full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
-3. **Human wakes up only for** `needs-user`, `step-failed`, `quota-paused` (optional), or `done`.
+3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
+4. **Human wakes up only for** `needs-user`, `step-failed`, `quota-paused` (optional), or `done`.

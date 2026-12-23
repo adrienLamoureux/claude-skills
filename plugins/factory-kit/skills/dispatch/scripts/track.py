@@ -67,7 +67,7 @@ def _milestones(fdir: Path) -> list[dict]:
            if "id" in m]
     if raw:
         return raw
-    hdata = _json(fdir.parent / ".handoff" / "milestone.json", {})
+    hdata = _json(fdir / "record.json", {}) or _json(fdir.parent / ".handoff" / "milestone.json", {})
     out = []
     for m in _dicts(hdata.get("milestones", []) if isinstance(hdata, dict) else []):
         if "id" not in m:

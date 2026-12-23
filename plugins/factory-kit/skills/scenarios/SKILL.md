@@ -13,6 +13,6 @@ Write hidden black-box acceptance checks into `<repo>.scenarios/<mid>/` without 
 
 1. Read ONLY `<repo>/docs/charter.md` and `<repo>/docs/spec.md`.
 2. Write stdlib-only Python scripts and `scenarios.json` (`{"version": 1, "scenarios": [{"id": "...", "title": "...", "run": "python3 ..."}]}`) into `<repo>.scenarios/<mid>/`.
-3. Use `FACTORY_APP_URL` (for HTTP apps), `FACTORY_APP_CLI` (for CLI apps), and `FACTORY_REPO` as provided by `verify_run.py`.
+3. Use `FACTORY_APP_URL` (for HTTP apps), `FACTORY_APP_CLI` (for CLI apps), and `FACTORY_REPO` as provided by `verify_run.py`. Never start the app's own files directly: that would run them outside their lock.
 4. On failure, print concise `SCENARIO: ...` lines only — never print source code or tracebacks.
 5. Never write files inside `<repo>`.

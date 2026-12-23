@@ -16,11 +16,12 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 HANDOFF_DIR = ".handoff"
 MILESTONE_FILE = "milestone.json"
+RECORD_FILE = "record.json"
 RESEARCH_BRIEF_FILE = "research-brief.md"
 RESEARCH_FILE = "research.md"
 QUESTIONS_FILE = "questions.md"
@@ -50,6 +51,14 @@ STATES = (
     "needs-user",
     "done",
 )
+# The only changes to a milestone that Engineering may ask for, by the state the Client recorded.
+_FROM_BUILD = ("delivered", "needs-clarification")
+ENGINEERING_MAY_ASK: Dict[str, Tuple[str, ...]] = {
+    "research": ("research-done", "needs-clarification"),
+    "ready-for-engineering": _FROM_BUILD,
+    "ready-for-shop": _FROM_BUILD,
+    "rejected": _FROM_BUILD,
+}
 DEFAULT_MAX_ROUNDS = 3
 STACK_KEYS = ("python", "node", "react", "web", "aws-cdk")
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
@@ -69,7 +78,8 @@ PROTECTED_DIRS = (".claude", ".gemini", ".agents", ".git", ".factory")
 PROTECTED_FILES = (".mcp.json", "claude.md", "claude.local.md", "gemini.md", "agents.md")
 TEST_DIRS = {"tests", "test", "__tests__"}
 SKIP_DIRS = {".git", ".handoff", ".factory", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
-FACTORY_RUNTIME_FILES = frozenset(("state.json", "runs.jsonl", "verify.jsonl", "notify.log", "lock", "pause", ".gitignore", "agy.sb", "agy-guard-verified.json"))
+FACTORY_RUNTIME_FILES = frozenset(("state.json", "runs.jsonl", "verify.jsonl", "notify.log", "lock", "pause", ".gitignore", "agy.sb", "agy-guard-verified.json",
+                                  "product.sb", "app-cli", "failures.json", RECORD_FILE))
 
 
 def _is_factory_runtime(rel_path: str) -> bool:
@@ -127,6 +137,15 @@ PM_BUILTINS = frozenset((
     "node", "set", "plugin", "patch", "env", "fetch", "root",
 ))
 SEPARATOR_CHARS = set(";&|()")
+# A repo can name programs for git to run. These settings win over the repo's own; the lock keeps Engineering from
+# writing the rest (.git/config, .git/hooks, nested .git folders), see agy_guard.git_rules().
+GIT_SAFE = (
+    "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+    "-c", "diff.ignoreSubmodules=all",
+)
+SECRET_PREFIXES = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "MISTRAL_", "VIBE_", "AWS_")
+SECRET_EXACT = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"}
+SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
@@ -229,14 +248,24 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def strip_env(base: Mapping[str, str]) -> Dict[str, str]:
+    """Drop credentials, pay-as-you-go keys and unrelated tool settings before running anything Engineering owns."""
+    out = {
+        k: v for k, v in base.items()
+        if k not in SECRET_EXACT and not k.startswith(SECRET_PREFIXES) and not k.endswith(SECRET_SUFFIXES)
+    }
+    out["PYTHONDONTWRITEBYTECODE"] = "1"
+    out["npm_config_yes"] = "false"
+    return out
+
+
+def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    """Every git call of the Client: it runs outside the lock, in a repo that Engineering edits."""
+    return subprocess.run(["git", *GIT_SAFE, *args], cwd=str(repo), capture_output=True, text=True, check=False)
+
+
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = run_git(repo, *args)
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise HandoffError(f"git {' '.join(args)} failed: {detail}")
@@ -244,13 +273,7 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
 
 
 def git_toplevel(path: Path) -> Optional[Path]:
-    proc = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=str(path),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = run_git(path, "rev-parse", "--show-toplevel")
     if proc.returncode != 0:
         return None
     return Path(proc.stdout.strip()).resolve()
@@ -723,32 +746,68 @@ def render_brief(
     return "\n".join(lines) + "\n"
 
 
+def factory_dir(repo: Path) -> Path:
+    """The Client's private folder. The lock keeps Engineering from reading or writing it."""
+    d = Path(repo).resolve() / ".factory"
+    d.mkdir(parents=True, exist_ok=True)
+    gi = d / ".gitignore"
+    if not gi.exists():
+        gi.write_text("*\n", encoding="utf-8")
+    return d
+
+
+def _read_milestones(path: Path) -> Dict[str, object]:
+    if not os.path.lexists(path):
+        raise HandoffError(f"missing {path}; run init first")
+    raw_bytes = read_own(path, limit=4 << 20)
+    if raw_bytes is None:
+        raise HandoffError(f"{path} must be a regular file (not a symlink or pipe)")
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise HandoffError(f"cannot read {path}: {exc}") from None
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("milestones"), list):
+        raise HandoffError(f"{path}: invalid format")
+    return data
+
+
 class MilestoneStore:
+    """The Client's record of every milestone, kept in .factory/record.json.
+
+    `.handoff/milestone.json` is a copy that Engineering reads and edits. Of its edits the Client takes one: the new
+    state of the current milestone, if ENGINEERING_MAY_ASK allows it. `ignored` says that there were others.
+    """
+
     def __init__(self, repo: Path) -> None:
         self.repo = Path(repo).resolve()
         self.path = handoff_dir(self.repo) / MILESTONE_FILE
-        self.data = self._load()
-
-    def _load(self) -> Dict[str, object]:
-        if not os.path.lexists(self.path):
-            raise HandoffError(f"missing {self.path}; run init first")
-        raw_bytes = read_own(self.path, limit=4 << 20)
-        if raw_bytes is None:
-            raise HandoffError(f"{self.path} must be a regular file (not a symlink or pipe)")
-        try:
-            data = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise HandoffError(f"cannot read {self.path}: {exc}") from None
-        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("milestones"), list):
-            raise HandoffError(f"{self.path}: invalid format")
-        return data
+        self.record = self.repo / ".factory" / RECORD_FILE
+        self.ignored = False
+        if os.path.lexists(self.record):
+            self.data = _read_milestones(self.record)
+            self.reload()
+        else:  # a project from before 1.0.1: its shared file becomes the record at the first save
+            self.data = _read_milestones(self.path)
 
     def reload(self) -> None:
-        self.data = self._load()
+        """Take the state Engineering asks for; keep the rest as this object holds it, whatever is on disk."""
+        try:
+            shared = _read_milestones(self.path)
+        except HandoffError:
+            self.ignored = True  # removed or unreadable: the next save writes it again
+            return
+        m = self.current()
+        if m is not None:
+            entry = next((x for x in shared["milestones"] if isinstance(x, dict) and x.get("id") == m["id"]), {})  # type: ignore[union-attr]
+            if entry.get("state") in ENGINEERING_MAY_ASK.get(str(m["state"]), ()):
+                m["state"] = entry["state"]
+        self.ignored = json.dumps(shared, sort_keys=True) != json.dumps(self.data, sort_keys=True)
 
     def save(self) -> None:
+        # The record goes last: after a crash in between, the Client redoes its own step instead of skipping it.
         ensure_handoff_gitignore(self.repo)
         atomic_write_json(self.path, self.data)
+        atomic_write_json(factory_dir(self.repo) / RECORD_FILE, self.data)
 
     @classmethod
     def init(cls, repo: Path, charter: Charter, max_rounds: int = DEFAULT_MAX_ROUNDS) -> "MilestoneStore":
@@ -777,8 +836,11 @@ class MilestoneStore:
             "accepted_count": 0,
             "milestones": items,
         }
-        atomic_write_json(handoff_dir(repo) / MILESTONE_FILE, data)
-        return cls(repo)
+        store = cls.__new__(cls)
+        store.repo, store.path = repo, handoff_dir(repo) / MILESTONE_FILE
+        store.record, store.ignored, store.data = repo / ".factory" / RECORD_FILE, False, data
+        store.save()
+        return store
 
     @property
     def slug(self) -> str:
@@ -956,7 +1018,7 @@ class MilestoneStore:
 def migrate_from_factory(repo: Path, max_rounds: int = DEFAULT_MAX_ROUNDS) -> Tuple["MilestoneStore", int]:
     """Non-destructively initialize .handoff/milestone.json from a factory-kit repo.
 
-    Reads docs/charter.md and optional .factory/milestones.json (read-only). Milestones marked
+    Reads docs/charter.md and optional .factory/milestones.json (left as it is). Milestones marked
     `done` in factory-kit are preserved as `accepted`; the first unfinished milestone starts at
     `spec`. Refuses if .handoff/milestone.json already exists.
     """

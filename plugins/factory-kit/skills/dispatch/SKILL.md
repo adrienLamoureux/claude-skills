@@ -5,7 +5,7 @@ argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode hea
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.0.0)
+# dispatch (`factory-kit` 1.0.1)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
