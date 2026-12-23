@@ -5,7 +5,7 @@ argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode hea
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.0.1)
+# dispatch (`factory-kit` 1.0.2)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
@@ -22,7 +22,7 @@ effort: low
 - **`research`** *(optional)*: `agy` investigates `.handoff/research-brief.md` without editing product code, writes `.handoff/research.md`, and transitions to `research-done` (or `needs-clarification` if blocked).
 - **`research-done`**: advances automatically to `spec`.
 - **`spec`**: `claude -p` (`opus`, `high`) writes `docs/spec.md` (`R1..Rn`, purely behavioral; grounded in `.handoff/research.md` if present).
-- **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/`. Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
+- **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/` (at most 12; a refused `scenarios.json` gets one retry with the error). Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
 - **`ready-for-engineering` / `rejected`**:
   - In `headless` mode (default): runs the macOS Seatbelt sandbox check (`agy_guard.py`) and canary verification gate, checks native Gemini quota via `agy usage --json` (including nested `command.data.groups[*].buckets[*]`), invokes `agy -p ... --no-server --output-format json` in unattended Turbo mode (`--dangerously-skip-permissions --mode auto`, enabled **only** when the Seatbelt sandbox or an explicit `--worker-wrapper` is active) with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
   - In `interactive` mode: stops with exit `0` and prints the handoff brief path so you can invoke `/craft` or `/remediate` in Antigravity.
@@ -30,6 +30,16 @@ effort: low
 - **`delivered`**: runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
   - PASS + clean tree → regenerates `docs/map.md`, appends `.handoff/quality.csv`, commits `Factory-Accepted: <mid>`, marks `accepted`, and loops to the next milestone until all milestones are `done`.
   - FAIL → writes observable-only `.handoff/verdict.md` and rejects back to Engineering (up to `max_rounds`, then `needs-user`).
+
+## What a run records and when it stops
+
+`.factory/runs.jsonl` has one line per session:
+
+- **Claude Code steps:** `tokens` (`input`, `output`, `cache_read`, `cache_write`) and `cost_usd`, from the `claude -p` result. The cost is Claude Code's own estimate, not a bill. A stopped or timed-out session has none.
+- **Engineering steps:** `tokens` is this step's share of `agy`'s total, `tokens_total` that total for the conversation so far. Both cover the main conversation's input and output only, with no cache reads or helper agents (`tokens_scope`). `tokens` is null when an earlier total of a resumed conversation is missing, and a step that follows a failed one includes its tokens.
+- **Engineering quota:** `quota_start` and `quota_end`, every window of `agy usage --json` before and after the step. Only the Gemini windows pause a run.
+
+The dispatcher stops, writing nothing more, if the repo folder is replaced or removed, or if `.factory/record.json` is changed by anything else. So pause a run before `factory_tool.py answer`, `accept`, `reject` or `dispatcher.py reset`. `factory_tool.py init` refuses a folder whose lock a dispatcher holds.
 
 ## Commands
 

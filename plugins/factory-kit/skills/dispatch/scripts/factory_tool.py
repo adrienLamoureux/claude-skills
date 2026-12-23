@@ -19,6 +19,7 @@ Standard library only, Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import sys
 import time
@@ -77,6 +78,19 @@ def cmd_check_charter(a: argparse.Namespace) -> int:
     return 0
 
 
+def _dispatcher_holds(dest: Path) -> bool:
+    """True while a dispatcher has `dest`'s lock. A folder already moved or removed cannot be seen from here; the
+    dispatcher notices that itself."""
+    try:
+        with open(dest / ".factory" / "lock", "r", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def cmd_init(a: argparse.Namespace) -> int:
     charter_src = Path(a.charter).expanduser().resolve()
     if not charter_src.is_file():
@@ -84,6 +98,8 @@ def cmd_init(a: argparse.Namespace) -> int:
     charter_text = charter_src.read_text(encoding="utf-8")
     charter = parse_charter_text(charter_text)
     dest = Path(a.dest).expanduser().resolve()
+    if _dispatcher_holds(dest):
+        raise HandoffError(f"a running dispatcher holds {dest}; pause it and wait for it to stop first")
     if dest.exists() and any(dest.iterdir()):
         raise HandoffError(f"destination is not empty: {dest}")
     if git_toplevel(dest.parent if not dest.exists() else dest) is not None:

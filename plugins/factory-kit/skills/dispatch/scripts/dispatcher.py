@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -49,6 +49,7 @@ from handoff import (  # noqa: E402
     VERDICT_FILE,
     HandoffError,
     MilestoneStore,
+    RepoChanged,
     atomic_write_json,
     atomic_write_text,
     extract_requirements,
@@ -63,12 +64,18 @@ from handoff import (  # noqa: E402
 )
 from pause import clear_pause, pause_requested, request_pause  # noqa: E402
 from ratchets import append_quality_csv, generate_map  # noqa: E402
-from verify_run import _kill_group, load_manifest, scenarios_root  # noqa: E402
+from tokens import claude_figures  # noqa: E402
+from verify_run import MAX_SCENARIOS, _kill_group, load_manifest, scenarios_root  # noqa: E402
 
 DEFAULT_MIN_QUOTA = 0.15
 MAX_STEP_FAILURES = 3
 FAILURES_FILE = "failures.json"
 CLIENT_TOOLS = "Read,Glob,Grep,Write,Edit"
+AGY_TOKENS_SCOPE = "agy main conversation input+output only; no cache reads or helper agents"
+COMMAND_LIMITS = (
+    " Give every command you run its own time limit, background commands included, and never wait on one "
+    "without a limit: a silent hang uses up this whole step."
+)
 PARTNER_MARKERS = ("partner", "third", "3p", "claude", "anthropic", "gpt", "openai")
 _STOP_REQUESTED = False
 _SESSION_PGID = 0
@@ -267,8 +274,34 @@ def _is_partner_window(win: dict) -> bool:
     return any(marker in hay for marker in PARTNER_MARKERS)
 
 
-def check_gemini_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str, str]) -> Tuple[bool, str, dict]:
-    """Check native Gemini quota only; never inspects or gates on partner pools."""
+def _quota_reading(data: object) -> Dict[str, dict]:
+    """Every window of an `agy usage --json` answer, partner pools included, as kept in runs.jsonl."""
+    out: Dict[str, dict] = {}
+    for win in _extract_windows(data):
+        rem = win.get("remaining_fraction")
+        if not isinstance(rem, (int, float)) or isinstance(rem, bool):
+            continue
+        name = str(win.get("id") or win.get("name") or win.get("window") or "quota")
+        if name in out and win.get("pool"):
+            name = f"{win['pool']}: {name}"
+        out[name] = {"remaining_fraction": rem, "reset_time": win.get("reset_time")}
+    return out
+
+
+def _read_quota(agy_bin: str, base_env: Mapping[str, str]) -> Optional[Dict[str, dict]]:
+    """A reading for the record only: None when it cannot be had, never a reason to fail a step."""
+    try:
+        proc = subprocess.run([agy_bin, "usage", "--json"], capture_output=True, text=True,
+                              env=worker_env(base_env), timeout=30, check=False)
+        return (_quota_reading(json.loads(proc.stdout)) or None) if proc.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def check_gemini_quota(
+    agy_bin: str, min_remaining: float, base_env: Mapping[str, str], reading: Optional[Dict[str, dict]] = None,
+) -> Tuple[bool, str, dict]:
+    """Gate on native Gemini quota only, never on partner pools. `reading`, if given, is filled with every window."""
     proc = subprocess.run(
         [agy_bin, "usage", "--json"],
         capture_output=True,
@@ -283,6 +316,8 @@ def check_gemini_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str
         data = json.loads(proc.stdout)
     except ValueError:
         return True, "usage JSON unreadable; proceeding", {}
+    if reading is not None:
+        reading.update(_quota_reading(data))
     windows_out: Dict[str, dict] = {}
     for win in _extract_windows(data):
         if _is_partner_window(win):
@@ -305,9 +340,10 @@ def check_gemini_quota(agy_bin: str, min_remaining: float, base_env: Mapping[str
 def _run_claude(
     claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int,
     *, write: Sequence[str], read: Sequence[Path] = (),
-) -> Tuple[bool, str]:
+) -> Tuple[bool, str, dict]:
     """One Client session. `dontAsk` refuses whatever is not listed, so it writes only `write` (absolute paths or `/**`
-    globs) and reads only `cwd` and `read`. It loads no project settings: Engineering can write those, hooks included."""
+    globs) and reads only `cwd` and `read`. It loads no project settings: Engineering can write those, hooks included.
+    The third value is the session's {"tokens", "cost_usd"}, also for a failed one that reported them."""
     rules = [f"Edit(/{p})" for p in write] + [f"Read(/{p})" for p in read]
     argv = [
         claude_bin, "-p", prompt,
@@ -325,13 +361,16 @@ def _run_claude(
     env.pop("CLAUDE_EFFORT", None)
     env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     proc = _run_session(argv, cwd, env, timeout_s)
-    if proc.returncode != 0:
-        return False, (proc.stderr or proc.stdout).strip()[:2000]
     try:
         data = json.loads(proc.stdout)
-        return True, str(data.get("result") or data.get("text") or proc.stdout)
     except ValueError:
-        return True, proc.stdout
+        data = None
+    figures = claude_figures(data)
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout).strip()[:2000], figures
+    if not isinstance(data, dict):
+        return True, proc.stdout, figures
+    return True, str(data.get("result") or data.get("text") or proc.stdout), figures
 
 
 def _prepare_agy_sandbox(
@@ -389,6 +428,8 @@ def _run_agy(
     conversation_id: str,
     timeout_s: int,
 ) -> Tuple[bool, str, str, Optional[int]]:
+    """One Engineering session: (ok, text, conversation id, `usage.total_tokens`). That total is what `agy` reports:
+    the main conversation's input and output so far, with no cache reads or helper agents."""
     argv: List[str] = list(sandbox_prefix)
     argv.extend([agy_bin, "-p", prompt, "--no-server", "--output-format", "json"])
     if turbo:
@@ -422,6 +463,41 @@ def _run_agy(
     return True, text, new_cid, tokens
 
 
+def _previous_total(fdir: Path, conversation_id: str) -> Optional[int]:
+    """The `tokens_total` last recorded for this conversation."""
+    try:
+        lines = (fdir / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("conversation_id") == conversation_id:
+            total = rec.get("tokens_total")
+            if isinstance(total, int):
+                return total
+    return None
+
+
+def _agy_figures(
+    fdir: Path, resumed: str, conversation_id: str, total: Optional[int],
+    quota_start: Dict[str, dict], quota_end: Optional[Dict[str, dict]],
+) -> dict:
+    """The runs.jsonl figures of one Engineering step. `agy` adds its total up across resumes, so `tokens` is the
+    difference since the last step of the same conversation; unknown when that step left no total."""
+    step = total
+    if total is not None and resumed and resumed == conversation_id:
+        before = _previous_total(fdir, conversation_id)
+        step = None if before is None else total - before if total >= before else total
+    return {
+        "tokens": step, "tokens_total": total, "tokens_scope": AGY_TOKENS_SCOPE,
+        "conversation_id": conversation_id, "quota_start": quota_start or None, "quota_end": quota_end,
+        "cost_usd": None,
+    }
+
+
 def _research_prompt(repo: Path, m: Dict[str, object]) -> str:
     return (
         f"Research milestone {m['id']} in {repo}. "
@@ -429,6 +505,7 @@ def _research_prompt(repo: Path, m: Dict[str, object]) -> str:
         "Do NOT edit product code or contract docs. You own all research methods and sources. "
         f"Write verified findings to {HANDOFF_DIR}/{RESEARCH_FILE} and mark research-done, "
         f"or write concrete options to {HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification if blocked."
+        f"{COMMAND_LIMITS}"
     )
 
 
@@ -459,6 +536,7 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
         f"You are independent Client QA. Read ONLY {repo / CHARTER_PATH} and {repo / SPEC_PATH} (never source code). "
         f"Write black-box stdlib Python checks and scenarios.json (version 1) into {mdir} "
         f"for milestone {m['id']}: {m['outcome']}. "
+        f"scenarios.json holds at most {MAX_SCENARIOS} scenarios: cover several requirements in one where needed. "
         'scenarios.json is exactly {"version": 1, "scenarios": [{"id": "greets-by-name", "title": "one line", '
         '"run": "python3 check_greets.py"}]}: lower-case kebab ids, each script directly in that folder. '
         "Scripts must reach the app ONLY through the environment: FACTORY_APP_URL (http apps), or FACTORY_APP_CLI "
@@ -479,17 +557,31 @@ def _engineering_prompt(repo: Path, m: Dict[str, object], rejected: bool, *, has
             f"Remediate milestone {m['id']} (round {m['round']}) in {repo}. "
             f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}.{ans} "
             "You own all engineering decisions. Fix root causes cleanly, keep protected files untouched, "
-            f"commit your changes, and mark delivered.{clarify}"
+            f"commit your changes, and mark delivered.{clarify}{COMMAND_LIMITS}"
         )
     return (
         f"Deliver milestone {m['id']} in {repo}. "
         f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}.{ans} "
         f"Work on branch factory/{m['id']}. You own all engineering decisions. "
-        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered.{clarify}"
+        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered.{clarify}{COMMAND_LIMITS}"
     )
 
 
-def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, sroot: Path) -> str:
+def _check_same_repo(repo: Path, fdir: Path, lock, store: MilestoneStore) -> None:
+    """Raise RepoChanged unless the folder and the record are still the ones this dispatcher opened. The lock file is
+    held open, so no new file can take its identity."""
+    try:
+        here, held = os.stat(fdir / "lock"), os.fstat(lock.fileno())
+    except OSError:
+        here = held = None
+    if here is None or (here.st_dev, here.st_ino) != (held.st_dev, held.st_ino):
+        raise RepoChanged(f"{repo} was replaced or removed while this dispatcher ran")
+    store.check_unchanged()
+
+
+def _step_once(
+    a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, sroot: Path, guard: Callable[[], None],
+) -> str:
     """Execute one state transition. Returns: continue | waiting | quota-paused | needs-user | done | failed."""
     slug = a.slug or store.slug
     m = store.current()
@@ -524,7 +616,8 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             _notify(fdir, slug, "sandbox-refused", sb_err)
             print(f"factory: {sb_err}", file=sys.stderr)
             return "needs-user"
-        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ)
+        quota_start: Dict[str, dict] = {}
+        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ, quota_start)
         if not ok_q:
             _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
             print(f"factory: paused — {reason}")
@@ -550,11 +643,16 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             conversation_id=str(m.get("engineering_conversation_id") or ""),
             timeout_s=a.step_timeout_s,
         )
+        quota_end = _read_quota(agy_bin, os.environ)
+        guard()
+        figures = _agy_figures(
+            fdir, str(m.get("engineering_conversation_id") or ""), new_cid, tokens, quota_start, quota_end
+        )
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
             "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
             "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": tokens, "cost_usd": None,
+            "outcome": "progressed" if ok else "failed", **figures,
         })
         m = _take_request(store, fdir, slug, new_cid)
         if not ok:
@@ -584,14 +682,15 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
         )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
         has_research = (handoff_dir(repo) / RESEARCH_FILE).is_file()
-        ok, out = _run_claude(
+        ok, out, figures = _run_claude(
             claude_bin, _spec_prompt(repo, m, has_research=has_research), "opus", "high", repo, a.step_timeout_s,
             write=[str(repo / SPEC_PATH)],
         )
+        guard()
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
             "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+            "outcome": "progressed" if ok else "failed", **figures,
         })
         if not ok:
             _write_state(fdir, slug, "stopped", f"spec failed for {mid}", failures=1)
@@ -617,20 +716,36 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "effort": "medium", "attempt": rnd, "started": started},
         )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
-        ok, out = _run_claude(
-            claude_bin, _scenarios_prompt(repo, mdir, m), "sonnet", "medium", mdir, a.step_timeout_s,
-            write=[f"{mdir.resolve()}/**"], read=[repo / CHARTER_PATH, repo / SPEC_PATH],
-        )
-        _append_jsonl(fdir / "runs.jsonl", {
-            "key": key, "ticket": mid, "role": "client-qa", "backend": "claude", "model": "sonnet",
-            "effort": "medium", "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
-        })
-        if not ok:
-            _write_state(fdir, slug, "stopped", f"scenarios failed for {mid}", failures=1)
-            _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
-            return "failed"
-        load_manifest(mdir)
+        prompt = _scenarios_prompt(repo, mdir, m)
+        for last_try in (False, True):
+            ok, out, figures = _run_claude(
+                claude_bin, prompt, "sonnet", "medium", mdir, a.step_timeout_s,
+                write=[f"{mdir.resolve()}/**"], read=[repo / CHARTER_PATH, repo / SPEC_PATH],
+            )
+            guard()
+            invalid = None
+            if ok:
+                try:
+                    load_manifest(mdir)
+                except HandoffError as exc:
+                    invalid = exc
+            _append_jsonl(fdir / "runs.jsonl", {
+                "key": key, "ticket": mid, "role": "client-qa", "backend": "claude", "model": "sonnet",
+                "effort": "medium", "attempt": rnd, "start": started, "end": time.time(),
+                "outcome": "progressed" if ok and invalid is None else "failed", **figures,
+            })
+            if not ok:
+                _write_state(fdir, slug, "stopped", f"scenarios failed for {mid}", failures=1)
+                _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
+                return "failed"
+            if invalid is None:
+                break
+            if last_try:
+                raise invalid
+            _notify(fdir, slug, "scenarios-retry", f"{key}: {str(invalid)[:160]}")
+            prompt = (f"{_scenarios_prompt(repo, mdir, m)} Your files already in that folder were refused: "
+                      f"{str(invalid)[:400]}. Fix them.")
+            started = time.time()
         changed = [p for p in git_changed(repo) if p.startswith("docs/")]
         if changed:
             git(repo, "add", *changed)
@@ -655,7 +770,8 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
             _notify(fdir, slug, "sandbox-refused", sb_err)
             print(f"factory: {sb_err}", file=sys.stderr)
             return "needs-user"
-        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ)
+        quota_start: Dict[str, dict] = {}
+        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ, quota_start)
         if not ok_q:
             _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
             print(f"factory: paused — {reason}")
@@ -697,11 +813,16 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                 conversation_id=str(m.get("engineering_conversation_id") or ""),
                 timeout_s=a.step_timeout_s,
             )
+        quota_end = _read_quota(agy_bin, os.environ)
+        guard()
+        figures = _agy_figures(
+            fdir, str(m.get("engineering_conversation_id") or ""), new_cid, tokens, quota_start, quota_end
+        )
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
             "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
             "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": tokens, "cost_usd": None,
+            "outcome": "progressed" if ok else "failed", **figures,
         })
         m = _take_request(store, fdir, slug, new_cid)
         if not ok:
@@ -722,14 +843,15 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
                   "effort": "high", "attempt": rnd, "started": started},
         )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
-        ok, out = _run_claude(
+        ok, out, figures = _run_claude(
             claude_bin, _clarify_prompt(repo, m), "opus", "high", repo, a.step_timeout_s,
             write=[str(handoff_dir(repo) / ANSWERS_FILE), str(repo / SPEC_PATH)],
         )
+        guard()
         _append_jsonl(fdir / "runs.jsonl", {
             "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
             "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", "tokens": None, "cost_usd": None,
+            "outcome": "progressed" if ok else "failed", **figures,
         })
         if not ok:
             _write_state(fdir, slug, "stopped", f"clarification failed for {mid}", failures=1)
@@ -760,6 +882,7 @@ def _step_once(a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneSt
         key = f"{mid}:verify:{rnd}"
         _write_state(fdir, slug, "running", f"verifying {mid} (round {rnd})")
         summary = run_verify_checks(repo, store, sroot, _product_lock(a, repo, fdir, sroot))
+        guard()
         sc = summary.get("scenarios", {}) if isinstance(summary.get("scenarios"), dict) else {}
         passed = sc.get("passed", []) if isinstance(sc.get("passed"), list) else []
         failed_lines = sc.get("failed_lines", []) if isinstance(sc.get("failed_lines"), list) else []
@@ -833,7 +956,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         if failed["count"] >= MAX_STEP_FAILURES:
             return _give_up(fdir, slug, repo, str(failed.get("why") or failed["key"]))
         _write_state(fdir, slug, "running", "started")
+        def guard() -> None:
+            _check_same_repo(repo, fdir, lock, store)
+
         for _ in range(a.max_steps):
+            guard()
             if _STOP_REQUESTED:
                 _write_state(fdir, slug, "stopped", "stopped by signal")
                 return 0
@@ -844,8 +971,11 @@ def cmd_run(a: argparse.Namespace) -> int:
                 return 0
             key = _step_key(store)
             try:
-                outcome = _step_once(a, repo, fdir, store, sroot)
+                outcome = _step_once(a, repo, fdir, store, sroot, guard)
+            except RepoChanged:
+                raise
             except (HandoffError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                guard()  # a replaced repo can be why the step raised
                 _write_state(fdir, slug, "stopped", f"{key}: {str(exc)[:400]}")
                 _notify(fdir, slug, "step-failed", f"{key}: {str(exc)[:160]}")
                 outcome = "failed"
@@ -858,6 +988,11 @@ def cmd_run(a: argparse.Namespace) -> int:
                 return _count_failure(fdir, slug, repo, key)
             (fdir / FAILURES_FILE).unlink(missing_ok=True)
         _write_state(fdir, slug, "stopped", f"reached max-steps ({a.max_steps})")
+        return 0
+    except RepoChanged as exc:
+        # Exit 0 and write nothing into the folder: it is no longer ours, and launchd must not restart on it.
+        print(f"factory: stopped, nothing written: {exc}. Check the repo, then start the dispatcher again.",
+              file=sys.stderr, flush=True)
         return 0
     finally:
         lock.close()

@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.0.1)
+# `.handoff/` Protocol (`factory-kit` 1.0.2)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -25,7 +25,7 @@
 | `.handoff/research-brief.md` | Client (`request-research`, optional) | Pre-spec technical research questions and guardrails |
 | `.handoff/research.md` | Engineering (optional) | Verified API/dataset/pattern findings, mock strategy, open product choices |
 | `.handoff/questions.md` | Engineering (optional) | Structured pushback / blockers with 2–3 concrete options |
-| `.handoff/answers.md` | Client (`answer` / `dispatcher`, optional) | PM resolutions or `NEEDS-USER:` escalation |
+| `.handoff/answers.md` | Client (`answer` / `dispatcher`, optional) | PM resolutions or `NEEDS-USER:` escalation; renamed `answers-<mid>.md` when that milestone is accepted |
 | `.handoff/brief.md` | Client (`prepare`/`reject`/`answer`) | Purely behavioral milestone brief |
 | `.handoff/app.json` | Engineering | Build, start/CLI, localhost URL, ready path, and full `suite` command |
 | `.handoff/delivery.md` | Engineering | Summary, requirement-to-test mapping, commands run, optional UX/security notes |

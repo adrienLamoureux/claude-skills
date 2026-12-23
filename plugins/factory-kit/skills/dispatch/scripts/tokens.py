@@ -25,3 +25,24 @@ def compact_tokens(raw: object) -> dict | None:
         return None
     return {"input": tokens_in, "cache_write": _count(raw.get("cache_creation_input_tokens")) or 0,
             "cache_read": _count(raw.get("cache_read_input_tokens")) or 0, "output": tokens_out}
+
+
+# `modelUsage` names, mapped to the names compact_tokens reads.
+_MODEL_KEYS = {"input_tokens": "inputTokens", "output_tokens": "outputTokens",
+               "cache_creation_input_tokens": "cacheCreationInputTokens",
+               "cache_read_input_tokens": "cacheReadInputTokens"}
+
+
+def claude_figures(data: object) -> dict:
+    """{"tokens", "cost_usd"} from a `claude -p --output-format json` result. Tokens are summed over `modelUsage`
+    (every model the call used), else read from `usage` (main loop only). The cost is Claude Code's own estimate."""
+    if not isinstance(data, dict):
+        return {"tokens": None, "cost_usd": None}
+    per_model = data.get("modelUsage")
+    models = [compact_tokens({k: m.get(v) for k, v in _MODEL_KEYS.items()})
+              for m in (per_model.values() if isinstance(per_model, dict) else []) if isinstance(m, dict)]
+    found = [t for t in models if t is not None]
+    tokens = {k: sum(t[k] for t in found) for k in found[0]} if found else compact_tokens(data.get("usage"))
+    cost = data.get("total_cost_usd")
+    ok = isinstance(cost, (int, float)) and not isinstance(cost, bool) and 0 <= cost < float("inf")
+    return {"tokens": tokens, "cost_usd": cost if ok else None}

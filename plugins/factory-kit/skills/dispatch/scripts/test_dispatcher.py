@@ -1,6 +1,7 @@
 """End-to-end tests for factory-kit 1.0.0 dispatcher.py using fake_cli.py (zero quota spent)."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -500,6 +501,110 @@ class DispatcherTests(unittest.TestCase):
             (Path(tmp) / "scenarios.json").write_text(sample, encoding="utf-8")
             (Path(tmp) / "check_greets.py").write_text("", encoding="utf-8")
             self.assertEqual([s.id for s in dispatcher.load_manifest(Path(tmp))], ["greets-by-name"])
+
+    @staticmethod
+    def _runs(repo: Path, role: str) -> list:
+        lines = (repo / ".factory/runs.jsonl").read_text().splitlines()
+        return [r for r in map(json.loads, lines) if r["role"] == role]
+
+    @staticmethod
+    def _manifest(n: int) -> str:
+        return json.dumps({"version": 1, "scenarios": [{"id": f"s{i}", "title": "t", "run": "python3 s.py"} for i in range(n)]})
+
+    def test_scenarios_prompt_states_the_limit(self) -> None:
+        prompt = dispatcher._scenarios_prompt(Path("/r"), Path("/s"), {"id": "m1", "outcome": "Greet"})
+        self.assertIn(f"at most {dispatcher.MAX_SCENARIOS} scenarios", prompt)
+
+    def test_an_invalid_manifest_is_retried_once_with_the_error(self) -> None:
+        for second, ok in ((1, True), (18, False)):
+            with self.subTest(second=second), tempfile.TemporaryDirectory() as tmp:
+                repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), {
+                    "spec": {"files": {"docs/spec.md": "# S\n- **R1**: greet\n"}},
+                    "scenarios_calls": [
+                        {"files": {"scenarios.json": self._manifest(13), "s.py": ""}},
+                        {"files": {"scenarios.json": self._manifest(second), "s.py": ""}},
+                    ],
+                })
+                self.assertEqual(run("--mode", "interactive"), 0 if ok else 1)
+                prompts = [c["argv"][c["argv"].index("-p") + 1] for c in calls()][1:]
+                self.assertEqual(len(prompts), 2)
+                self.assertIn('"scenarios" must hold 1..12 items', prompts[1])
+                self.assertEqual([r["outcome"] for r in self._runs(repo, "client-qa")],
+                                 ["failed", "progressed" if ok else "failed"])
+                state = json.loads((repo / ".factory/state.json").read_text())
+                self.assertEqual(state["failures"], 0 if ok else 1)
+
+    def test_client_tokens_and_cost_are_recorded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            usage = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 11, "cache_read_input_tokens": 13}
+            model = {"inputTokens": 1, "outputTokens": 2, "cacheCreationInputTokens": 3, "cacheReadInputTokens": 4}
+            repo, run, _ = self._one_milestone(Path(os.path.realpath(tmp)), {
+                "spec": {"files": {"docs/spec.md": "# S\n- **R1**: greet\n"},
+                         "extra": {"usage": usage, "modelUsage": {"a": model, "b": model}, "total_cost_usd": 0.25}},
+                "scenarios": {"exit": 1, "extra": {"usage": usage, "total_cost_usd": 0.5}},
+            })
+            self.assertEqual(run(), 1)
+            spec, qa = self._runs(repo, "client-pm")[0], self._runs(repo, "client-qa")[0]
+            self.assertEqual((spec["tokens"], spec["cost_usd"]),
+                             ({"input": 2, "cache_write": 6, "cache_read": 8, "output": 4}, 0.25))
+            self.assertEqual((qa["tokens"], qa["cost_usd"]),
+                             ({"input": 5, "cache_write": 11, "cache_read": 13, "output": 7}, 0.5))
+            total = report.build(repo)["totals"]
+            self.assertEqual((total["cost_usd"], total["unknown_tokens"]), (0.75, 0))
+
+    def test_engineering_records_the_step_difference_and_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            delivery = {"files": {".handoff/app.json": _app_json(), "app.py": "pass\n"}, "commit": "m1",
+                        "conversation_id": "c1"}
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), {
+                "spec": {"files": {"docs/spec.md": "# S\n- **R1**: greet\n"}},
+                "scenarios": {"files": {"scenarios.json": _scenario_manifest("s1.py", "greet"), "s1.py": "import sys\nsys.exit(1)\n"}},
+                "agy_calls": [{**delivery, "extra": {"usage": {"total_tokens": n}}} for n in (1000, 1500, 1800)],
+            })
+            self.assertEqual(run(), 0)
+            runs = self._runs(repo, "engineering")
+            self.assertEqual([r["tokens"] for r in runs], [1000, 500, 300])
+            self.assertEqual([r["tokens_total"] for r in runs], [1000, 1500, 1800])
+            self.assertIn("no cache reads or helper agents", runs[0]["tokens_scope"])
+            for edge in ("quota_start", "quota_end"):
+                self.assertEqual(runs[0][edge]["five_hour"]["remaining_fraction"], 0.85)
+            prompts = [c["argv"][c["argv"].index("-p") + 1] for c in calls() if c["tool"] == "agy"]
+            self.assertEqual(len(prompts), 3)
+            for prompt in prompts:
+                self.assertIn("its own time limit", prompt)
+
+    def test_a_resumed_conversation_without_an_earlier_total_has_unknown_step_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            figures = dispatcher._agy_figures(Path(tmp), "c1", "c1", 900, {}, None)
+            self.assertEqual((figures["tokens"], figures["tokens_total"], figures["quota_start"]), (None, 900, None))
+
+    def test_a_replaced_repo_stops_the_run_without_writing_into_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run, _ = self._one_milestone(Path(os.path.realpath(tmp)), {
+                "spec": {"files": {"docs/spec.md": "# S\n- **R1**: greet\n"}},
+                "scenarios": {"files": {"scenarios.json": _scenario_manifest("s1.py", "greet"), "s1.py": ""}},
+                "agy": {"replace_repo": True},
+            })
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(run(), 0)
+            self.assertIn("replaced or removed", err.getvalue())
+            old = Path(f"{repo}.old")
+            for name in (".factory/record.json", ".factory/state.json", ".factory/notify.log", ".handoff/milestone.json"):
+                if (old / name).exists():
+                    self.assertEqual((repo / name).read_bytes(), (old / name).read_bytes(), name)
+            self.assertFalse((repo / ".factory/runs.jsonl").is_file() and '"engineering"' in (repo / ".factory/runs.jsonl").read_text())
+
+    def test_init_refuses_a_folder_a_dispatcher_holds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            charter, dest = _write_charter(root), root / "held"
+            lock = dispatcher._acquire_lock(dest / ".factory")
+            try:
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                    self.assertEqual(factory_tool.main(["init", str(charter), str(dest)]), 2)
+                self.assertIn("running dispatcher", err.getvalue())
+            finally:
+                lock.close()
 
     def test_a_hanging_session_is_stopped_with_its_children(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
