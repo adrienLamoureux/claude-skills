@@ -1,24 +1,34 @@
-# factory-kit (1.0.2)
+# factory-kit (1.1.0)
 
 Autonomous Factory control plane for `Claude Code`:
 
 - **Client role (`Claude Code`)**: PM / BA (optional research briefs, `docs/charter.md`, `docs/spec.md`, clarification answers), Independent Black-Box QA (`<repo>.scenarios/`), and Final Acceptance Judge (`verify`, independent product/functional UX on UI milestones, `accept`, `reject`).
 - **Strict black-box boundary**: never prescribes internal Engineering roles, models, or stages. Invokes the external Engineering Orchestrator (`agy`, e.g., `antigravity-skills`'s `craft-kit`) as a single opaque call per round via `.handoff/`.
+- **Contractor (`Vibe`, off by default)**: Engineering (`AGY Gemini`) may hand small, well-described jobs to `Vibe`. A script runs them in a locked copy, checks what comes back, proves and commits it.
+- **Staffing by fixed rules**: no model decides who works. When `AGY Gemini` or `Claude Code` runs low the factory holds, and goes on by itself.
 - **Autonomous outer loop**: `dispatcher.py`, `agy_guard.py` (macOS Seatbelt sandbox + canary gate), `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel (`hooks/`).
 
 ```mermaid
 flowchart TB
     Human["Human (approves charter, resolves needs-user, Run Panel / inbox)"]
-    Client["factory-kit 1.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
+    Client["factory-kit 1.1.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
     Handoff[".handoff/ (research, questions/answers, brief, app, delivery, ux-evidence, verdict)"]
-    Eng["craft-kit 0.2 (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
+    Eng["craft-kit (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
 
     Human --> Client
     Client -->|"research-brief / brief / answers / verdict + opaque agy call"| Handoff
     Handoff --> Eng
     Eng -->|"research.md / questions.md / app.json / delivery.md / ux-evidence"| Handoff
     Handoff --> Client
+    Handoff -->|"work orders, run by the script"| Vibe["Vibe (contractor, optional)"]
 ```
+
+## Before you switch the contractor on
+
+- **Keep pay-as-you-go off on your Mistral account** (console.mistral.ai). `factory-kit` cannot do it for you.
+- **Sign Vibe in with your Mistral plan, not with an API key.** Vibe uses a key it has stored, and `factory-kit` cannot see how a run is billed.
+- **A product's code goes to Mistral only after you switch the contractor on for that product:** `python3 -I <plugin-root>/skills/dispatch/scripts/staffing.py contractor on <repo>`.
+- Changing reserves and clearing a Vibe stop: "Staffing" in [skills/dispatch/SKILL.md](skills/dispatch/SKILL.md).
 
 See [docs/protocol.md](docs/protocol.md), [docs/how-it-works.md](docs/how-it-works.md), and [docs/portage.md](docs/portage.md).
 

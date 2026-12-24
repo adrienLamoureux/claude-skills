@@ -1,12 +1,16 @@
 """End-to-end tests for factory-kit 1.0.0 dispatcher.py using fake_cli.py (zero quota spent)."""
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
+import shlex
 import shutil
+import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -55,9 +59,89 @@ def _write_charter(root: Path) -> Path:
     return c
 
 
+_HOME = tempfile.TemporaryDirectory()  # the capacity memory and staffing rules of the tests, never the real ones
+_ENV = mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": _HOME.name, "FACTORY_VIBE": "/nonexistent/vibe"})
+
+
+RUN_LIMIT_S = 60  # a test that is still going is one that holds: fail it, never hang the suite
+# A week is the longest window. Whole days, so two calls of one test give the same time.
+_RESET = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((time.time() // 86400 + 6) * 86400))
+
+
+def _too_long(signum: int, frame: object) -> None:
+    raise AssertionError(f"the test still ran after {RUN_LIMIT_S} s: is the run holding?")
+
+
+def setUpModule() -> None:
+    _ENV.start()
+    os.environ.pop("FACTORY_KEEP_AWAKE", None)  # no real caffeinate; _ENV.stop() puts it back
+
+
+def tearDownModule() -> None:  # not addModuleCleanup: Python 3.9 runs those only when this function exists
+    _ENV.stop()
+    _HOME.cleanup()
+
+
+def _forget_capacity() -> None:
+    """A reading is reused for 120 s; a test that changes one, or lets "time pass" in a hold, drops it."""
+    (Path(os.environ["FACTORY_KIT_HOME"]) / "capacity.json").unlink(missing_ok=True)
+
+
+def _agy_usage(weekly: float = 0.90, five: float = 0.85, reset: object = _RESET) -> dict:
+    return {"windows": [{"name": name, "remaining_fraction": left, "reset_time": reset}
+                        for name, left in (("five_hour", five), ("gemini-weekly", weekly))]}
+
+
+def _claude_usage(week_used: int) -> str:
+    return f"Current session: 2% used\nCurrent week (all models): {week_used}% used\n"
+
+
+def _delivery(check: str = "pass\n") -> dict:
+    """A scenario in which one milestone is delivered and accepted, unless the hidden `check` fails it."""
+    return {
+        "spec": {"files": {"docs/spec.md": "# S\n- **R1**: greet\n"}},
+        "scenarios": {"files": {"scenarios.json": _scenario_manifest("s1.py", "greet"), "s1.py": check}},
+        "agy": {"files": {
+            "app.py": "print('hello')\n",
+            "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n",
+            ".handoff/app.json": _app_json(), ".handoff/delivery.md": "# Delivery\n",
+        }, "commit": "m1"},
+    }
+
+
+def _state(repo: Path) -> dict:
+    return json.loads((repo / ".factory/state.json").read_text(encoding="utf-8"))
+
+
+def _holding(repo: Path, *actions):
+    """`hold.wait` on a clock that only its own sleeps move. Each hold runs the next action during its first sleep
+    (one hold too many is an error, never an endless test) and records (asked, waited, ended, last_beat)."""
+    real, todo, waits = dispatcher.hold.wait, list(actions), []
+
+    def fake(seconds, *, beat, stop):
+        clock, action = [0.0], todo.pop(0)
+
+        def sleep(s):
+            if not clock[0]:
+                action()
+            clock[0] += s
+
+        done = real(seconds, beat=beat, stop=stop, sleep=sleep, wall=lambda: clock[0], mono=lambda: clock[0])
+        waits.append((seconds, clock[0], done, _state(repo)["last_beat"]))
+        _forget_capacity()
+        return done
+
+    return mock.patch.object(dispatcher.hold, "wait", fake), waits
+
+
 class DispatcherTests(unittest.TestCase):
     def setUp(self) -> None:
         FAKE_CLI.chmod(0o755)
+        _forget_capacity()
+        previous = signal.signal(signal.SIGALRM, _too_long)
+        signal.setitimer(signal.ITIMER_REAL, RUN_LIMIT_S, 5)  # repeats, so a later subtest cannot hang either
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)  # cleanups run last first
 
     def test_autonomous_two_milestone_loop_with_reject_and_remediate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,7 +269,7 @@ class DispatcherTests(unittest.TestCase):
             scenario = {
                 "spec": {"files": {"docs/spec.md": "# M1 Spec\n- **R1**: Greet\n"}},
                 "scenarios": {"files": {"scenarios.json": _scenario_manifest("s1.py", "ok"), "s1.py": "pass\n"}},
-                "usage": {"windows": [{"name": "five_hour", "remaining_fraction": 0.05, "reset_time": "2099-01-01T00:00:00Z"}]},
+                "usage": _agy_usage(five=0.05),
             }
             scen_file.write_text(json.dumps(scenario), encoding="utf-8")
 
@@ -201,7 +285,7 @@ class DispatcherTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
                 rc = dispatcher.main([
                     "run", str(repo), "--slug", "two-ms", "--mode", "headless",
-                    "--no-agy-sandbox",
+                    "--no-agy-sandbox", "--hold", "exit",
                     "--scenarios-dir", str(sroot), "--claude", str(FAKE_CLI), "--agy", str(FAKE_CLI),
                 ])
             self.assertEqual(rc, 0)
@@ -212,66 +296,6 @@ class DispatcherTests(unittest.TestCase):
             self.assertTrue((repo / ".factory/pause").is_file())
             self.assertEqual(dispatcher.main(["resume", str(repo)]), 0)
             self.assertFalse((repo / ".factory/pause").is_file())
-
-    def test_check_gemini_quota_nested_agy_groups(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scen_file = root / "scenario.json"
-            # Low partner (3p) quota with healthy Gemini quota must NOT pause
-            scen_file.write_text(json.dumps({
-                "usage": {
-                    "command": {
-                        "name": "usage",
-                        "data": {
-                            "groups": [
-                                {
-                                    "name": "Gemini Models",
-                                    "buckets": [
-                                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.60},
-                                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.80},
-                                    ],
-                                },
-                                {
-                                    "name": "Claude and GPT models",
-                                    "buckets": [
-                                        {"id": "3p-weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.02},
-                                        {"id": "3p-5h", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.05},
-                                    ],
-                                },
-                            ]
-                        },
-                    }
-                }
-            }), encoding="utf-8")
-            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
-                ok, reason, usage = dispatcher.check_gemini_quota(str(FAKE_CLI), 0.15, os.environ)
-            self.assertTrue(ok, reason)
-            self.assertIn("gemini-weekly", usage["agy"]["windows"])
-            self.assertNotIn("3p-weekly", usage["agy"]["windows"])
-
-            # Low Gemini quota MUST pause and name the bucket id
-            scen_file.write_text(json.dumps({
-                "usage": {
-                    "command": {
-                        "name": "usage",
-                        "data": {
-                            "groups": [
-                                {
-                                    "name": "Gemini Models",
-                                    "buckets": [
-                                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.60},
-                                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.05, "reset_time": "2099-01-01T00:00:00Z"},
-                                    ],
-                                },
-                            ]
-                        },
-                    }
-                }
-            }), encoding="utf-8")
-            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scen_file)}):
-                ok, reason, _ = dispatcher.check_gemini_quota(str(FAKE_CLI), 0.15, os.environ)
-            self.assertFalse(ok)
-            self.assertIn("gemini-5h", reason)
 
     def test_research_and_clarification_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -635,6 +659,289 @@ class DispatcherTests(unittest.TestCase):
             self.assertEqual(len((repo / ".factory/verify.jsonl").read_text().splitlines()), 3)
             self.assertIn("record-restored", (repo / ".factory/notify.log").read_text())
             self.assertEqual(json.loads((repo / ".factory/state.json").read_text())["status"], "needs-user")
+
+    def test_only_agy_gemini_s_windows_gate_engineering(self) -> None:
+        for five, status in ((0.80, "done"), (0.05, "sleeping")):
+            groups = [{"name": name, "buckets": [{"id": f"{pool}-weekly", "remaining_fraction": week},
+                                                 {"id": f"{pool}-5h", "remaining_fraction": short}]}
+                      for name, pool, week, short in (("Gemini Models", "gemini", 0.60, five),
+                                                      ("Claude and GPT models", "3p", 0.02, 0.05))]
+            with self.subTest(five=five), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                usage = {"command": {"name": "usage", "data": {"groups": groups}}}
+                repo, run, _ = self._one_milestone(Path(os.path.realpath(tmp)), dict(_delivery(), usage=usage))
+                self.assertEqual(run("--hold", "exit"), 0)
+                self.assertEqual(_state(repo)["status"], status)
+                self.assertIn("agy-claude", _state(repo)["usage"])
+                if status == "sleeping":
+                    self.assertIn("5% of its 5-hour limit left", _state(repo)["message"])
+
+    def test_a_run_holds_on_low_agy_gemini_and_finishes_by_itself(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            low = _agy_usage(weekly=0.10)
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), dict(_delivery(), usage_calls=[low, low]))
+            seen: list = []
+            patch, waits = _holding(repo, lambda: seen.append(_state(repo)), lambda: None)
+            with patch, mock.patch.object(dispatcher.hold, "Awake") as awake:
+                self.assertEqual(run("--max-steps", "5"), 0)  # five steps: the two holds are not among them
+            self.assertEqual(handoff.MilestoneStore(repo).done_ids(), ["m1"])
+            self.assertEqual([c[0] for c in awake.return_value.method_calls], ["start", "stop"] * 3)  # off in a hold
+            self.assertEqual([w[:3] for w in waits], [(1800, 1800, True)] * 2)
+            self.assertEqual((seen[0]["status"], seen[0]["step"], seen[0]["failures"]), ("sleeping", None, 0))
+            self.assertEqual(seen[0]["message"], "paused: AGY Gemini has 10% of its week left (reserve 20%) "
+                                                 f"(reset: {_RESET})")
+            self.assertEqual((seen[0]["staffing"]["who"], seen[0]["staffing"]["contractor"]["on"]), ("hold", False))
+            notify = (repo / ".factory/notify.log").read_text()
+            self.assertEqual((notify.count(" hold \u2014 "), notify.count(" resumed \u2014 ")), (1, 1))
+            self.assertEqual(len([c for c in calls() if c["tool"] == "agy"]), 1)
+            state = _state(repo)
+            self.assertEqual(state["status"], "done")
+            self.assertEqual(state["limits"], {"agy": {"gemini-weekly": 0.8, "five_hour": 0.85},
+                                               "claude": {"five_hour": 0.8, "seven_day": 0.75}})
+            self.assertEqual(sorted(state["usage"]), ["agy", "claude"])
+            self.assertEqual(state["staffing"]["who"], "agy")  # the last gate: verify has none
+
+    def test_capacity_that_is_low_or_unreadable_starts_no_session(self) -> None:
+        for extra, tools, message in (
+            ({"claude_usage": _claude_usage(80)}, [], "paused: Claude Code has 20% of its week left (reserve 25%); "
+                                                      "checked again every 5 minutes"),
+            ({"usage_exit": 1}, ["claude", "claude"], "paused: What AGY Gemini has left cannot be read, so the "
+                                                      "factory waits; checked again every 5 minutes"),
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), dict(_delivery(), **extra))
+                self.assertEqual(run("--hold", "exit"), 0)
+                self.assertEqual([c["tool"] for c in calls()], tools)
+                self.assertEqual((_state(repo)["status"], _state(repo)["message"]), ("sleeping", message))
+
+    def test_a_new_milestone_needs_a_margin_and_min_quota_sets_the_reserves(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            repo, run, calls = self._one_milestone(root, {})
+            sessions = lambda: len([c for c in calls() if c["tool"] == "agy"])  # noqa: E731
+
+            def go(weekly: float, *extra: str, **more: object) -> int:
+                scenario = dict(_delivery("import sys\nsys.exit(1)\n"), usage=_agy_usage(weekly), **more)
+                (root / "scenario.json").write_text(json.dumps(scenario), encoding="utf-8")
+                _forget_capacity()
+                self.assertEqual(run("--hold", "exit", *extra), 0)
+                return sessions()
+
+            self.assertEqual(go(0.30), 0)
+            self.assertIn("needs 31%", _state(repo)["message"])
+            self.assertEqual(go(0.32, "--max-steps", "2"), 1)  # delivered, then rejected: round 2
+            self.assertEqual(go(0.25, "--max-steps", "1"), 2)  # no longer new: only the reserve counts
+            self.assertEqual(go(0.25, "--max-steps", "2", "--min-quota", "0.3"), 2)
+            self.assertIn("(reserve 30%)", _state(repo)["message"])
+            self.assertEqual(go(0.25, "--max-steps", "2", "--min-quota", "0", usage_exit=1), 3)  # gate off
+
+    def test_quota_end_is_never_a_remembered_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = Path(tmp) / "scenario.json"
+            with mock.patch.dict(os.environ, {"FAKE_CLI_SCENARIO": str(scenario)}):
+                scenario.write_text("{}", encoding="utf-8")
+                self.assertIn("gemini-weekly", dispatcher._quota_after(str(FAKE_CLI)))
+                scenario.write_text('{"usage_exit": 1}', encoding="utf-8")
+                self.assertIsNone(dispatcher._quota_after(str(FAKE_CLI)))
+
+    def test_a_hold_keeps_the_failure_count_and_the_heartbeat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            repo, run, _ = self._one_milestone(root, {"spec": {"exit": 1}})
+            self.assertEqual(run(), 1)
+            (root / "scenario.json").write_text(json.dumps({"claude_usage": _claude_usage(80)}), encoding="utf-8")
+            _forget_capacity()
+
+            def stale() -> None:
+                (repo / ".factory/state.json").write_text(json.dumps(dict(_state(repo), last_beat=0)))
+
+            patch, waits = _holding(repo, stale, lambda: dispatcher.request_pause(repo / ".factory"))
+            with patch:
+                self.assertEqual(run(), 0)
+            self.assertGreater(waits[0][3], 0)
+            self.assertEqual(json.loads((repo / ".factory/failures.json").read_text())["count"], 1)
+            self.assertEqual((repo / ".factory/notify.log").read_text().count(" hold \u2014 "), 1)
+
+    def test_pause_and_sigterm_end_a_hold(self) -> None:
+        for how, status, message in (
+            (lambda repo: dispatcher.main(["pause", str(repo)]), "paused", "paused \u2014 to go on"),
+            (lambda repo: os.kill(os.getpid(), signal.SIGTERM), "stopped", "stopped by signal"),
+        ):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), {"claude_usage": _claude_usage(80)})
+                patch, waits = _holding(repo, lambda: how(repo))
+                with patch:
+                    self.assertEqual(run(), 0)
+                asked, waited, done, _ = waits[0]
+                self.assertEqual((asked, done, calls()), (300, False, []))
+                self.assertLessEqual(waited, 5)
+                self.assertEqual(_state(repo)["status"], status)
+                self.assertIn(message, _state(repo)["message"])
+
+    def test_a_pause_during_the_readings_starts_no_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), _delivery())
+            read = dispatcher._read_capacities
+
+            def paused(*args, **kwargs):
+                dispatcher.request_pause(repo / ".factory")
+                return read(*args, **kwargs)
+
+            with mock.patch.object(dispatcher, "_read_capacities", paused):
+                self.assertEqual(run(), 0)
+            self.assertEqual((calls(), _state(repo)["status"]), ([], "paused"))
+
+    def _stops_while_reading(self, how, status: str, *, in_a_hold: bool) -> None:
+        """Both tools hang, each with a child of its own; `how` is asked once one of them is running."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            repo, _, calls = self._one_milestone(root, {"claude_usage": _claude_usage(80)})
+            tool, hang, pids = root / "tool.sh", root / "hang", root / "pids"
+            tool.write_text(f"""#!/bin/sh
+if [ -e {shlex.quote(str(hang))} ]; then sleep 60 & echo "$$ $!" >> {shlex.quote(str(pids))}; wait; fi
+exec {shlex.quote(sys.executable)} {shlex.quote(str(FAKE_CLI))} "$@"
+""", encoding="utf-8")
+            tool.chmod(0o755)
+            asked, done = [], threading.Event()
+
+            def ask() -> None:
+                while not (pids.exists() and pids.read_text().endswith("\n")):
+                    if done.wait(0.05):
+                        return
+                asked.append(time.monotonic())
+                how(repo)
+
+            def held(seconds, *, beat, stop):  # the hold ends at once, and the next reading hangs
+                hang.touch()
+                _forget_capacity()
+                return True
+
+            if not in_a_hold:
+                hang.touch()
+            asker = threading.Thread(target=ask)
+            asker.start()
+            try:
+                env = {"FAKE_CLI_SCENARIO": str(root / "scenario.json"), "FAKE_CLI_LOG": str(root / "cli.jsonl")}
+                with mock.patch.dict(os.environ, env), mock.patch.object(dispatcher.hold, "wait", held):
+                    rc = dispatcher.main(["run", str(repo), "--claude", str(tool), "--agy", str(tool),
+                                          "--no-agy-sandbox"])
+                took = time.monotonic() - asked[0]
+            finally:
+                done.set()
+                asker.join()
+            self.assertEqual((rc, _state(repo)["status"], calls()), (0, status, []))
+            self.assertLess(took, 5)
+            for pid in map(int, pids.read_text().split()):
+                for _ in range(40):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail(f"process {pid} is still running")
+            home = Path(os.environ["FACTORY_KIT_HOME"])
+            self.assertEqual(list(home.glob(".capacity*")), [])
+            with open(home / "capacity.lock", "a", encoding="utf-8") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when something still holds it
+
+    @staticmethod
+    def _pause(repo: Path) -> None:
+        dispatcher.request_pause(repo / ".factory")
+
+    @staticmethod
+    def _terminate(repo: Path) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    def test_pause_ends_a_hanging_reading_at_a_first_gate(self) -> None:
+        self._stops_while_reading(self._pause, "paused", in_a_hold=False)
+
+    def test_sigterm_ends_a_hanging_reading_at_a_first_gate(self) -> None:
+        self._stops_while_reading(self._terminate, "stopped", in_a_hold=False)
+
+    def test_pause_ends_a_hanging_reading_inside_a_hold(self) -> None:
+        self._stops_while_reading(self._pause, "paused", in_a_hold=True)
+
+    def test_sigterm_ends_a_hanging_reading_inside_a_hold(self) -> None:
+        self._stops_while_reading(self._terminate, "stopped", in_a_hold=True)
+
+    def test_an_absurd_reset_time_is_unknown_and_no_failure(self) -> None:
+        for reset in (1e17, 1e20, float("nan"), float("inf"), -5):
+            with self.subTest(reset=reset), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                usage = _agy_usage(weekly=0.10, reset=reset)
+                repo, run, _ = self._one_milestone(Path(os.path.realpath(tmp)), dict(_delivery(), usage=usage))
+                self.assertEqual(run("--hold", "exit"), 0)
+                state = _state(repo)
+                self.assertEqual((state["status"], state["failures"], state["staffing"]["until"]), ("sleeping", 0, None))
+                self.assertTrue(state["message"].endswith("; checked again every 5 minutes"), state["message"])
+                self.assertEqual({w["resets_at"] for w in state["usage"]["agy"]["windows"].values()}, {None})
+                self.assertFalse((repo / ".factory/failures.json").exists())
+
+    def test_a_reading_that_crashes_holds_and_leaves_no_tool_behind(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            repo, run, calls = self._one_milestone(root, _delivery())
+            pid_file = root / "tool.pid"
+            crash = ("import subprocess, sys\n"
+                     "tool = subprocess.Popen(['sleep', '60'], stdout=subprocess.DEVNULL)\n"
+                     f"open({str(pid_file)!r}, 'w').write(str(tool.pid))\n"
+                     "sys.exit(3)\n")
+            with mock.patch.object(dispatcher, "READ_CAPACITIES", crash), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(run("--hold", "exit"), 0)
+            self.assertIn("the capacities could not be read (exit 3)", err.getvalue())
+            self.assertEqual((_state(repo)["status"], _state(repo)["failures"], calls()), ("sleeping", 0, []))
+            self.assertIn("cannot be read, so the factory waits", _state(repo)["message"])
+            self.assertFalse((repo / ".factory/failures.json").exists())
+            for _ in range(40):
+                try:
+                    os.kill(int(pid_file.read_text()), 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("the tool is still running")
+
+    def test_with_the_contractor_off_the_prompts_are_those_of_1_0_2(self) -> None:
+        blocked = (" If blocked by ambiguous or contradictory requirements, write concrete options to "
+                   ".handoff/questions.md and mark needs-clarification instead of guessing.")
+        limits = (" Give every command you run its own time limit, background commands included, and never wait on "
+                  "one without a limit: a silent hang uses up this whole step.")
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = _delivery("import sys\nsys.exit(1)\n")
+            scenario["agy"]["milestone_state"] = "orders-ready"  # with no order file, this is a delivery
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), scenario)
+            resolve = dispatcher._resolve_bin
+
+            def never_vibe(explicit, env_key, name):
+                self.assertNotEqual(name, "vibe", "Vibe was looked up with the contractor off")
+                return resolve(explicit, env_key, name)
+
+            with mock.patch.object(dispatcher, "_resolve_bin", never_vibe):
+                self.assertEqual(run("--max-steps", "5", "--vibe", str(FAKE_CLI)), 0)  # delivered, then rejected
+            first, second = [c["argv"][c["argv"].index("-p") + 1] for c in calls() if c["tool"] == "agy"]
+            self.assertEqual(first, f"Deliver milestone m1 in {repo}. Read .handoff/brief.md, docs/charter.md, and "
+                             "docs/spec.md. Work on branch factory/m1. You own all engineering decisions. Write "
+                             ".handoff/app.json and .handoff/delivery.md, commit cleanly, and mark delivered."
+                             f"{blocked}{limits}")
+            self.assertEqual(second, f"Remediate milestone m1 (round 2) in {repo}. Read .handoff/brief.md and "
+                             ".handoff/verdict.md. You own all engineering decisions. Fix root causes cleanly, keep "
+                             f"protected files untouched, commit your changes, and mark delivered.{blocked}{limits}")
+            self.assertFalse((repo / ".handoff/contractor.md").exists())
+            self.assertNotIn("orders", handoff.MilestoneStore(repo).current())
+
+    def test_a_record_changed_during_a_hold_ends_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), {"claude_usage": _claude_usage(80)})
+            record = repo / ".factory/record.json"
+            patch, _ = _holding(repo, lambda: record.write_text(record.read_text() + "\n"))
+            with patch, mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(run(), 0)
+            self.assertIn("changed or replaced", err.getvalue())
+            self.assertEqual(calls(), [])
 
 
 if __name__ == "__main__":

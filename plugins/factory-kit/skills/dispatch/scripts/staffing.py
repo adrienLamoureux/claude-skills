@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Who works, by fixed rules (rows A1 to A5 and O1 to O8). No model is ever asked.
+
+The `staff_*` functions and `expected_cost` are pure: everything they judge comes in as plain dicts.
+Usage: staffing.py show <repo> | contractor on|off <repo>
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import fcntl
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from handoff import HandoffError, atomic_write_json  # noqa: E402
+from launchd_common import factory_home  # noqa: E402
+
+STAFFING_FILE, LOCK_FILE = "staffing.json", "staffing.lock"
+MAX_ATTEMPTS = 2
+NEW_MILESTONE_CAP = 0.80
+DEFAULT_COST, MIN_COST, MAX_COST = 0.11, 0.02, 0.60
+COST_SAMPLE, MIN_SAMPLE, COST_WINDOW = 5, 3, "gemini-weekly"
+BACKUP_AGY_UNDER, BACKUP_CLAUDE_OVER = 0.35, 0.50
+EPS = 1e-9  # a reading of 1 - 80/100 is still "at" a reserve of 0.20
+NAMES = {"agy": "AGY Gemini", "claude": "Claude Code"}
+WINDOWS = {"weekly": "week", "five_hour": "5-hour limit"}
+
+
+def _share(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
+
+
+def _count(v: object) -> bool:
+    return type(v) is int and v > 0
+
+
+def _text(v: object) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _products(v: object) -> bool:
+    return isinstance(v, dict) and all(
+        os.path.isabs(k) and "\0" not in k and isinstance(e, dict) and isinstance(e.get("contractor", False), bool)
+        for k, e in v.items())
+
+
+SHAPE = {  # a leaf is (default, what it may hold)
+    "version": (1, lambda v: type(v) is int and v == 1),
+    "reserves": {"agy": {"weekly": (0.20, _share), "five_hour": (0.15, _share)},
+                 "claude": {"weekly": (0.25, _share), "five_hour": (0.20, _share)}},
+    "milestone_points": (None, lambda v: v is None or _share(v)),
+    "claude_backup": (True, lambda v: isinstance(v, bool)),
+    "contractor": {"model": ("mistral-5-flash", _text), "thinking": ("high", _text), "max_turns": (80, _count),
+                   "max_tokens": (8000000, _count), "time_limit_s": (1200, _count)},
+    "products": ({}, _products),
+}
+
+
+def _merge(shape: dict, given: object, where: str) -> dict:
+    """`given` over the defaults, unknown keys kept; ValueError when a known key holds what it may not."""
+    if not isinstance(given, dict):
+        raise ValueError(f"{where} must be an object")
+    out = dict(given)
+    for key, rule in shape.items():
+        if isinstance(rule, dict):
+            out[key] = _merge(rule, given.get(key, {}), f"{where}.{key}")
+            continue
+        default, allows = rule
+        out[key] = given.get(key, copy.deepcopy(default))
+        if not allows(out[key]):
+            raise ValueError(f"{where}.{key} is not allowed")
+    return out
+
+
+def _read(path: Path) -> Tuple[dict, dict, str]:
+    """(the file as written, the policy it means, the problem with it)."""
+    try:
+        try:
+            given = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            given = {}
+        return given, _merge(SHAPE, given, STAFFING_FILE), ""
+    except (OSError, ValueError, RecursionError) as e:
+        problem = f"{path} is not valid ({e}), so the default rules apply and the contractor is off."
+        return {}, _merge(SHAPE, {}, STAFFING_FILE), problem
+
+
+def load_policy(repo: Path, home: Optional[Path] = None) -> dict:
+    _, policy, problem = _read(Path(home or factory_home()) / STAFFING_FILE)
+    real = os.path.realpath(repo)
+    found = [e for k, e in policy["products"].items() if os.path.realpath(k) == real]
+    on = bool(found) and all(e.get("contractor") is True for e in found)
+    return dict(policy, contractor_on=on, problem=problem)
+
+
+def set_contractor(repo: Path, on: bool, home: Optional[Path] = None) -> None:
+    home = Path(home or factory_home())
+    home.mkdir(parents=True, exist_ok=True)
+    with open(home / LOCK_FILE, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        given, _, problem = _read(home / STAFFING_FILE)
+        if problem:
+            raise HandoffError(f"{problem} Fix the file first; nothing was written.")
+        real, entry, products = os.path.realpath(repo), {}, dict(given.get("products", {}))
+        for key in [k for k in products if os.path.realpath(k) == real]:
+            entry.update(products.pop(key))
+        products[real] = dict(entry, contractor=on)
+        atomic_write_json(home / STAFFING_FILE, {"version": 1, **given, "products": products})
+
+
+def _decision(who: str, reason: str, until: Optional[float] = None) -> dict:
+    return {"who": who, "until": until, "reason": reason}
+
+
+def _under(value: float, floor: float) -> bool:
+    return value < floor - EPS
+
+
+def _left(share: float) -> int:
+    return math.floor(share * 100 + EPS)
+
+
+def _need(share: float) -> int:
+    return math.ceil(share * 100 - EPS)
+
+
+def _gate_off(reserves: dict) -> bool:
+    return all(reserves[w] == 0 for w in WINDOWS)
+
+
+def _readable(reading: Optional[dict]) -> bool:
+    return reading is not None and all(w in reading["windows"] for w in WINDOWS)
+
+
+def _low(reading: dict, reserves: dict) -> List[str]:
+    return [w for w in WINDOWS if _under(reading["windows"][w]["remaining"], reserves[w])]
+
+
+def _until(reading: dict, low: List[str]) -> Optional[float]:
+    """The latest reset of the low windows; unknown when one of them does not say."""
+    resets = [reading["windows"][w]["resets_at"] for w in low]
+    return None if None in resets else max(resets)
+
+
+def _shortfall(worker: str, reading: dict, reserves: dict, low: List[str]) -> str:
+    parts = [f"{_left(reading['windows'][w]['remaining'])}% of its {WINDOWS[w]} left "
+             f"(reserve {_need(reserves[w])}%)" for w in low]
+    return f"{NAMES[worker]} has {' and '.join(parts)}"
+
+
+def _staff(worker: str, cap: dict, policy: dict, expected: Optional[float] = None) -> dict:
+    reserves, reading, name = policy["reserves"][worker], cap[worker], NAMES[worker]
+    if _gate_off(reserves):
+        return _decision(worker, f"{name} goes on unchecked: both of its reserves are 0%.")  # A1
+    if not _readable(reading):
+        return _decision("hold", f"What {name} has left cannot be read, so the factory waits.")  # A2
+    low = _low(reading, reserves)
+    if low:
+        return _decision("hold", f"{_shortfall(worker, reading, reserves, low)}.", _until(reading, low))  # A3
+    week = reading["windows"]["weekly"]
+    has = f"{name} has {_left(week['remaining'])}% of its week left"
+    if expected is not None:
+        needed = min(reserves["weekly"] + expected, NEW_MILESTONE_CAP)
+        if _under(week["remaining"], needed):
+            reason = f"{has}; starting a new milestone needs {_need(needed)}%."
+            return _decision("hold", reason, week["resets_at"])  # A4
+    return _decision(worker, f"{has} and neither limit is under its reserve.")  # A5
+
+
+def staff_client(cap: dict, policy: dict, now: float) -> dict:
+    return _staff("claude", cap, policy)
+
+
+def staff_engineer(cap: dict, policy: dict, now: float, *, new_milestone: bool, expected: float) -> dict:
+    return _staff("agy", cap, policy, expected if new_milestone else None)
+
+
+def _backup_fits(cap: dict, reserves: dict) -> bool:
+    agy, claude = cap["agy"], cap["claude"]
+    if not (_readable(agy) and _readable(claude)):
+        return False
+    return (_under(agy["windows"]["weekly"]["remaining"], BACKUP_AGY_UNDER)
+            and _under(max(BACKUP_CLAUDE_OVER, reserves["weekly"]), claude["windows"]["weekly"]["remaining"])
+            and not _under(claude["windows"]["five_hour"]["remaining"], reserves["five_hour"]))
+
+
+def staff_order(cap: dict, policy: dict, now: float, order: dict) -> dict:
+    if not policy["contractor_on"]:
+        return _decision("return", "The contractor is off for this product, so AGY Gemini does it.")  # O1
+    if order["attempts"] >= MAX_ATTEMPTS:
+        return _decision("return", f"This order used its {MAX_ATTEMPTS} attempts, so AGY Gemini takes it over.")  # O2
+    if order["kind"] == "review" and "vibe" in order["authors"]:
+        reason = "Vibe wrote what is to be reviewed and nobody reviews their own work, so AGY Gemini does it."
+        return _decision("return", reason)  # O3
+    vibe = cap["vibe"]
+    if vibe is None:
+        return _decision("vibe", "Vibe is ready, so it takes this order.")  # O4
+    reserves, reading = policy["reserves"]["agy"], cap["agy"]
+    if not _gate_off(reserves):
+        if not _readable(reading):
+            reason = "Vibe is not available and what AGY Gemini has left cannot be read, so the order waits."
+            return _decision("hold", reason, vibe["until"])  # O5
+        low = _low(reading, reserves)
+        if low:
+            times = [t for t in (_until(reading, low), vibe["until"]) if t is not None]
+            reason = f"Vibe is not available and {_shortfall('agy', reading, reserves, low)}, so the order waits."
+            return _decision("hold", reason, min(times) if times else None)  # O6
+    if policy["claude_backup"] and "claude" not in order["authors"] and _backup_fits(cap, policy["reserves"]["claude"]):
+        reason = (f"Vibe is not available, AGY Gemini has {_left(reading['windows']['weekly']['remaining'])}% of its "
+                  f"week left and Claude Code has {_left(cap['claude']['windows']['weekly']['remaining'])}%, so "
+                  "Claude Code does this order.")
+        return _decision("claude", reason)  # O7
+    own = "Claude Code wrote what is to be reviewed and nobody reviews their own work, so AGY Gemini does it."
+    return _decision("return", own if "claude" in order["authors"] else "Vibe is not available, so AGY Gemini does it.")  # O8
+
+
+def _points(runs: List[dict], mid: str) -> Optional[float]:
+    """Week of AGY Gemini one milestone used; None when unknown, as when one of its runs crossed a reset."""
+    used = []
+    for run in runs:
+        if str(run.get("key", "")).split(":")[0] != mid:
+            continue
+        start, end = ((run.get(k) or {}).get(COST_WINDOW) for k in ("quota_start", "quota_end"))
+        if not (start and end):
+            continue
+        if start.get("reset_time") != end.get("reset_time"):
+            return None
+        used.append(max(0.0, start["remaining_fraction"] - end["remaining_fraction"]))
+    return sum(used) if used else None
+
+
+def expected_cost(runs: List[dict], accepted: List[str], policy: dict) -> float:
+    cost = policy["milestone_points"]
+    if cost is None:
+        known = [p for p in (_points(runs, mid) for mid in accepted[-COST_SAMPLE:]) if p is not None]
+        cost = sum(known) / len(known) if len(known) >= MIN_SAMPLE else DEFAULT_COST
+    return min(max(cost, MIN_COST), MAX_COST)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="staffing.py", description="factory-kit staffing: who works")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("show").add_argument("repo", type=Path)
+    contractor = sub.add_parser("contractor")
+    contractor.add_argument("switch", choices=("on", "off"))
+    contractor.add_argument("repo", type=Path)
+    a = parser.parse_args(argv)
+    if a.command == "show":
+        print(json.dumps(load_policy(a.repo), indent=2))
+        return 0
+    on = a.switch == "on"
+    try:
+        if on and not a.repo.is_dir():
+            raise HandoffError(f"no such folder: {a.repo}")
+        set_contractor(a.repo, on)
+    except (HandoffError, OSError) as e:
+        print(f"staffing: {e}", file=sys.stderr)
+        return 1
+    print(f"Contractor {a.switch} for {os.path.realpath(a.repo)}.")
+    if on:
+        print("Vibe will be given this product's tracked files, so they go to Mistral.\n"
+              "Pay-as-you-go must be off at console.mistral.ai: factory-kit cannot switch it off for you.\n"
+              "Also sign Vibe in with your Mistral plan, not with an API key: Vibe uses a key it has stored.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

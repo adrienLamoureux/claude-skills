@@ -55,6 +55,7 @@ from handoff import (  # noqa: E402
     validate_package_scripts,
 )
 import agy_guard  # noqa: E402
+import work_orders  # noqa: E402
 from ratchets import append_quality_csv, check_ratchets, generate_map  # noqa: E402
 from verify_run import failure_lines, load_manifest, run_suite, run_verify, scenarios_root  # noqa: E402
 
@@ -338,6 +339,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
     git(repo, "add", MAP_PATH)
     git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Factory-Accepted: {mid}")
     store.accept(a.note or "")
+    work_orders.archive(repo, mid)
     nxt = store.current()
     if nxt is None:
         print(f"accepted {mid}; all milestones complete")

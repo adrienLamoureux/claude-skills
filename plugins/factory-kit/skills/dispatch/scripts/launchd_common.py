@@ -28,7 +28,7 @@ def logs_dir(repo: Path) -> Path:
 
 
 def factory_home() -> Path:
-    return Path.home() / ".factory-kit"
+    return Path(os.environ.get("FACTORY_KIT_HOME") or Path.home() / ".factory-kit")
 
 
 def copy_dir(slug: str, version: str) -> Path:

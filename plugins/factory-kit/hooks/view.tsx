@@ -3,7 +3,7 @@
 import type { Elements } from 'claude-code'
 
 import type { FactoryGroup, FactoryPanel, FactoryReport } from '../types'
-import { age, count, percent, UNKNOWN, usd } from './format'
+import { age, contractor, count, name, percent, UNKNOWN, usd } from './format'
 
 export type PanelActions = { pause: () => Promise<void>; resume: () => Promise<void> }
 
@@ -64,6 +64,15 @@ function group(g: FactoryGroup): string {
   return `${g.name}: ${g.sessions} sessions, ${usd(g.cost_usd)}, ${tokens} tokens${gap}`
 }
 
+// Why who works, and whether the contractor can be asked. Nothing for a report made before 1.1.0.
+function staffing(r: FactoryReport): string[] {
+  const st = r.staffing
+  if (!st) return []
+  const out = [`Who works: ${st.reason}`]
+  if (st.contractor !== null) out.push(`Contractor: ${contractor(st.contractor)}`)
+  return out
+}
+
 // The lines under the pause control: [text, isHeading].
 function figures(r: FactoryReport): [string, boolean][] {
   const out: [string, boolean][] = []
@@ -74,9 +83,12 @@ function figures(r: FactoryReport): [string, boolean][] {
   for (const w of r.windows) {
     const limit = w.limit === null ? 'no limit' : `limit ${percent(w.limit)}`
     const resets = w.resets_in_s !== null && w.resets_in_s < 0 ? 'reset since the last reading' : `resets in ${age(w.resets_in_s)}`
-    out.push([`${w.backend} ${w.name} ${percent(w.utilization)}, ${limit}, ${resets}`, false])
+    out.push([`${name(w.backend)} ${w.name} ${percent(w.utilization)}, ${limit}, ${resets}`, false])
   }
   out.push(['Totals', true], [group(r.totals), false])
+  const workers = r.by_worker ?? []
+  if (workers.length > 0) out.push(['By worker', true])
+  for (const g of workers) out.push([group({ ...g, name: name(g.name) }), false])
   if (r.by_role.length > 0) out.push(['By role', true])
   for (const g of r.by_role) out.push([group(g), false])
   if (r.by_model.length > 0) out.push(['By model', true])
@@ -126,6 +138,11 @@ export function drawPanel(
           {part}
         </Text>
       ))}
+      {staffing(report)
+        .flatMap(text => wrap(text, columns))
+        .map((part, i) => (
+          <Text key={`staff${i}`}>{part}</Text>
+        ))}
       {figures(report).map(([text, isHeading], i) => (
         <Text key={String(i)} bold={isHeading}>
           {fit(text, columns)}

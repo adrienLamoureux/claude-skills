@@ -11,7 +11,9 @@ from pathlib import Path
 PROTECTED = ("Documents", "Desktop", "Downloads", "Library/Mobile Documents")
 PATH_TAIL = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 AGENT_ENV = {"AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_CONFIG_FILE": "/dev/null",
-             "AWS_EC2_METADATA_DISABLED": "true"}
+             "AWS_EC2_METADATA_DISABLED": "true",
+             # The dispatcher keeps the Mac awake itself while it works, and lets it sleep during a hold.
+             "FACTORY_KEEP_AWAKE": "1"}
 WRAPPER = Path("scripts") / "launchd_wrap.py"
 
 
@@ -54,7 +56,7 @@ def build_plist(*, label: str, slug: str, repo: Path, copy: Path, logs: Path, py
     flags = list(run_flags) if has_claude else ["--claude", claude, *run_flags]
     return {
         "Label": label,
-        "ProgramArguments": ["/usr/bin/caffeinate", "-is", python, "-I", str(copy / WRAPPER),
+        "ProgramArguments": [python, "-I", str(copy / WRAPPER),
                              str(repo), "--slug", slug, "--", *flags],
         "WorkingDirectory": str(repo),
         "RunAtLoad": True,

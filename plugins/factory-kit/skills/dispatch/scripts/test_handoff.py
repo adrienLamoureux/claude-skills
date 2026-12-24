@@ -52,6 +52,14 @@ class HandoffTests(unittest.TestCase):
         spec = "# Spec\n\n## R1: Word count\n- **R2**: Empty input\n- R3: Missing file\n- R1 duplicate\n"
         self.assertEqual(handoff.extract_requirements(spec), ["R1", "R2", "R3"])
 
+    def test_protected_names_in_other_spellings(self) -> None:
+        for path in ("web/CLAUDE.md", "web/agent\u017f.md", ".gemin\uff49/x", "a/.agent\u017f/y", ".mcp.j\u017fon"):
+            self.assertTrue(handoff.is_protected_path(path), path)
+        for path in ("src/app.py", "docs/agents.txt", "a/claude.mdx", "r\u00e9glages.json", "stra\u00dfe/x"):
+            self.assertFalse(handoff.is_protected_path(path), path)
+        ascii_name = "".join(map(chr, range(32, 127)))
+        self.assertEqual(handoff.fold(ascii_name), ascii_name.lower())  # ordinary names compare as in 1.0.2
+
     def test_tamper_detects_spec_test_agent_and_factory_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "prod"
@@ -311,6 +319,47 @@ class HandoffTests(unittest.TestCase):
                 got.save()
                 self.assertFalse(shared.is_symlink())
             self.assertEqual(victim.read_text(), "keep")
+
+    def test_engineering_asks_for_orders_but_never_ends_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            store = handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER))
+
+            def asked(recorded: str, wanted: str) -> str:
+                store.current()["state"] = recorded  # ready-for-shop is not in STATES
+                store.save()
+                data = json.loads(json.dumps(store.data))
+                data["milestones"][0].update(state=wanted, orders={"batch": 99})
+                (repo / ".handoff/milestone.json").write_text(json.dumps(data), encoding="utf-8")
+                got = handoff.MilestoneStore(repo).current()
+                self.assertNotIn("orders", got)
+                return got["state"]
+
+            for recorded in ("ready-for-engineering", "ready-for-shop", "rejected", "orders-done"):
+                self.assertEqual(asked(recorded, "orders-ready"), "orders-ready", recorded)
+            for wanted in ("delivered", "needs-clarification"):
+                self.assertEqual(asked("orders-done", wanted), wanted)
+            for recorded in ("research", "spec", "ready-for-engineering", "orders-ready", "delivered"):
+                self.assertEqual(asked(recorded, "orders-done"), recorded)
+            self.assertEqual(asked("orders-ready", "delivered"), "orders-ready")
+
+    def test_a_1_0_2_record_is_unchanged_and_reopen_drops_the_orders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER))
+            record = repo / ".factory/record.json"
+            before = record.read_bytes()
+            handoff.MilestoneStore(repo).save()
+            self.assertEqual(record.read_bytes(), before)
+
+            store = handoff.MilestoneStore(repo)
+            store.current()["orders"] = {"round": 1, "batch": 1, "head": "abc", "items": []}
+            store.mark_state("needs-clarification")
+            self.assertIn("orders", handoff.MilestoneStore(repo).reopen())
+            store = handoff.MilestoneStore(repo)
+            store.mark_state("needs-user")
+            self.assertNotIn("orders", store.reopen())
+            self.assertNotIn("orders", handoff.MilestoneStore(repo).current())
 
     def test_project_without_a_record_adopts_the_shared_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

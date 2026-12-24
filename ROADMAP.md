@@ -231,10 +231,40 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       `init` refuses a held folder; an accepted milestone's answers are archived.
 - [ ] Notice an Engineering session with no activity before the step limit.
 - [ ] `.handoff/research.md` and `questions.md` also outlive their milestone, like answers did.
-- [ ] A run paused for low quota exits 0, so launchd does not start it again.
+- [x] A run paused for low quota exits 0, so launchd does not start it again. Closed by 1.1.0: the run
+      holds inside its own process and goes on by itself.
 - [ ] In a project migrated from before 1.0, the report and the panel still list the old milestones
       (`.factory/milestones.json` wins over the new record).
 - [ ] First real milestone built by `agy` with craft-kit.
+
+## Vibe as contractor, staffing by fixed rules — factory-kit 1.1.0
+
+**Goal:** spend less of AGY Gemini's week per milestone, and never stop for good on a low allowance.
+
+- [x] 1.1.0 (tested with fakes only): work orders in `.handoff/` with the states `orders-ready` and
+      `orders-done`; Vibe runs them in a locked copy, and a script checks, proves and commits;
+      off until switched on per product. Reserves for AGY Gemini and Claude Code, holds that end by
+      themselves, unreadable capacity holds. Report and panel show the capacities, the reason and
+      who did what. The background agent no longer keeps the Mac awake during a hold. No file git
+      does not track is written over or deleted, in any spelling. Not covered: a tracked file you
+      save in the milliseconds before the write is overwritten, and after a crash a new file of
+      yours, not ignored, at the very path and with the very bytes the contractor had is removed.
+      The contractor only ever gets what is committed in git, never a file as it is on disk
+      (one exception: installed packages, `node_modules` and `.venv`, are copied for the proof, whose
+      output it can see), and a
+      committed file is written over only when the disk holds exactly those bytes (so not one with
+      CRLF, `ident` or filter conversion). Vibe must be signed in with the Mistral plan, not with an
+      API key.
+- [x] 1.1.0, last backup (tested with fakes only): Claude Code (Sonnet) does a written order when Vibe
+      cannot be asked, AGY Gemini is under 35% of its week and Claude Code over 50% and its weekly reserve; same copy, rules,
+      proof and commit; `claude_backup: false` switches it off. A child left by Vibe or a proof no longer
+      holds the run up. It is ended on exit or pause, except one in its own session that lost its
+      parent and left the attempt's folder.
+- [ ] One real backup session: that `--safe-mode` and the permission rules hold as described.
+- [ ] craft-kit 0.4.0 in `antigravity-skills`, so AGY Gemini writes work orders.
+- [ ] Live check with a paid Vibe plan and pay-as-you-go off: editing under the lock, settings
+      read-only, export fields and cost.
+- [ ] Measure AGY Gemini's week per milestone with orders against 10.6% without.
 
 ## Factory — still open (0.4.x and later)
 

@@ -1,6 +1,6 @@
-# How `factory-kit` 1.0 works
+# How `factory-kit` 1.1.0 works
 
-`factory-kit` 1.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.1.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.1.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -21,11 +21,16 @@ flowchart TB
         FactoryState[".factory/ (state.json, pause, lock — protected)"]
     end
 
-    subgraph Eng["antigravity-skills — craft-kit 0.2 (Antigravity)"]
+    subgraph Eng["antigravity-skills — craft-kit (Antigravity)"]
         Orch["AGY-Gemini Orchestrator (sole Engineering Lead)"]
         Arch["AGY-Gemini Carbon High (/architect)"]
         Rev["AGY-Claude Partner (Design Review & side review)"]
         Build["AGY-Gemini Crafters (branch factory/mid)"]
+    end
+
+    subgraph Contractor["Contractor (optional, off by default)"]
+        Vibe["Vibe, in a locked copy"]
+        Backup["Claude Code (Sonnet), last backup, in a copy"]
     end
 
     Human -->|"approve charter"| PM
@@ -39,6 +44,11 @@ flowchart TB
     Arch --> Rev
     Build --> Rev
     Build -->|"craft_check.py --mark-delivered"| Handoff
+    Orch -->|"work orders"| Handoff
+    Handoff -->|"one order at a time, run by the script"| Vibe
+    Vibe -->|"checked files, committed by the script"| Handoff
+    Handoff -->|"when Vibe cannot be asked and AGY Gemini runs short"| Backup
+    Backup -->|"checked files, committed by the script"| Handoff
     Handoff --> Verify
     Scenarios --> Verify
 ```
@@ -54,6 +64,13 @@ flowchart LR
     Delivered -->|"verify FAIL (round < max)"| Rejected["rejected"]
     Delivered -->|"verify FAIL (round == max)"| NeedsUser["needs-user"]
     Rejected -->|"opaque agy call"| Delivered
+    Ready -->|"Engineering writes orders"| OrdersReady["orders-ready"]
+    Rejected -->|"Engineering writes orders"| OrdersReady
+    ReadyShop["ready-for-shop"] -->|"Engineering writes orders"| OrdersReady
+    OrdersReady -->|"script runs them"| OrdersDone["orders-done"]
+    OrdersDone -->|"opaque agy call: check, finish"| Delivered
+    OrdersDone -->|"next batch"| OrdersReady
+    OrdersDone -->|"opaque agy call: blocked"| Clarify["needs-clarification"]
     Accepted -->|"next milestone"| Spec
 ```
 
@@ -67,4 +84,41 @@ flowchart LR
    - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets, full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
 3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
 4. **The run also stops** if its repo folder or private record is replaced while it runs, and writes nothing more.
-5. **Human wakes up only for** `needs-user`, `step-failed`, `quota-paused` (optional), or `done`.
+5. **Human wakes up only for** `needs-user`, `step-failed` or `done`. A hold needs nobody: it is notified as `hold`, and `resumed` when it ends.
+
+## Who Works (fixed rules, no model)
+
+A script decides from what each one has left. "Low" means less is left than the reserve.
+
+| Before | Rule |
+|---|---|
+| A Claude Code step (spec, scenarios, clarification) | Holds when Claude Code has under 25% of its week or 20% of its 5-hour limit left |
+| An AGY Gemini session (research, engineering) | Holds under 20% of the week or 15% of the 5-hour limit |
+| A new milestone | AGY Gemini also needs its weekly reserve plus what a milestone usually costs (at most 80% in total) |
+| Any of these, when what is left cannot be read | Holds |
+| Verification | Never held: it uses no model |
+
+For each work order, the first line that fits wins:
+
+1. The contractor is off for this product, the order used its 2 attempts, or it is a review of files Vibe wrote: AGY Gemini does it.
+2. Vibe can be asked: Vibe does it, also when AGY Gemini is low.
+3. Vibe cannot be asked and AGY Gemini is low or unreadable: the order waits.
+4. AGY Gemini has under 35% of its week, Claude Code has over 50% of its week (and over its weekly reserve, if that is higher) and its 5-hour limit is not under the reserve: Claude Code (Sonnet, medium effort) does it, as the last backup. It never reviews files it wrote.
+5. Otherwise AGY Gemini does it.
+
+"Wrote" means any order commit of this milestone that touched a file under review, also from before a clarification.
+
+The backup is on unless `claude_backup` is `false` in `staffing.json`, and only for a product where the contractor is on. It works on orders that are already written: while Vibe cannot be asked, no new ones are offered. Its session gets the same kind of copy, change rules, proof and commit as Vibe. If the session itself fails, AGY Gemini gets the order.
+
+AGY Claude has no rule: it may run out, and Engineering uses AGY Gemini instead. Setting both reserves of a worker to 0 switches its check off.
+
+## Holds
+
+A hold ends by itself. The dispatcher waits in its own process, shows `sleeping` with the reason, then reads again: just after a known reset, at most 30 minutes later, or every 5 minutes when no time is known. A hold counts neither as a step nor as a failure. `pause` and SIGTERM end it within seconds. While holding, the Mac may sleep. With `--hold exit` the run exits 0 instead, and nothing restarts it.
+
+## The Contractor: What You Must Do
+
+- **Keep pay-as-you-go off at Mistral** (console.mistral.ai). `factory-kit` cannot switch it off, and cannot tell from a run whether you were billed.
+- **Sign Vibe in with your Mistral plan, not with an API key.** Vibe uses a key it has stored.
+- **A product's code goes to Mistral only after you switch the contractor on for that product:** `staffing.py contractor on <repo>`. `off` stops it.
+- To change reserves, or to clear a Vibe stop, see "Staffing" in [the dispatch skill](../skills/dispatch/SKILL.md).

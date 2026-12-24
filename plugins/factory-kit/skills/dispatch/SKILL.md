@@ -1,11 +1,11 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, and a live run panel. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.1.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.0.2)
+# dispatch (`factory-kit` 1.1.0)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
@@ -17,6 +17,8 @@ effort: low
 
 ```
 [research -> research-done ->] spec -> scenarios -> ready-for-engineering <-> needs-clarification -> delivered -> accepted | rejected -> needs-user
+ready-for-engineering | ready-for-shop | rejected | orders-done -> orders-ready -> orders-done
+orders-done -> delivered | needs-clarification
 ```
 
 - **`research`** *(optional)*: `agy` investigates `.handoff/research-brief.md` without editing product code, writes `.handoff/research.md`, and transitions to `research-done` (or `needs-clarification` if blocked).
@@ -24,8 +26,10 @@ effort: low
 - **`spec`**: `claude -p` (`opus`, `high`) writes `docs/spec.md` (`R1..Rn`, purely behavioral; grounded in `.handoff/research.md` if present).
 - **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/` (at most 12; a refused `scenarios.json` gets one retry with the error). Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
 - **`ready-for-engineering` / `rejected`**:
-  - In `headless` mode (default): runs the macOS Seatbelt sandbox check (`agy_guard.py`) and canary verification gate, checks native Gemini quota via `agy usage --json` (including nested `command.data.groups[*].buckets[*]`), invokes `agy -p ... --no-server --output-format json` in unattended Turbo mode (`--dangerously-skip-permissions --mode auto`, enabled **only** when the Seatbelt sandbox or an explicit `--worker-wrapper` is active) with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
+  - In `headless` mode (default): runs the macOS Seatbelt sandbox check (`agy_guard.py`) and canary verification gate, checks that AGY Gemini has enough left (see Staffing), invokes `agy -p ... --no-server --output-format json` in unattended Turbo mode (`--dangerously-skip-permissions --mode auto`, enabled **only** when the Seatbelt sandbox or an explicit `--worker-wrapper` is active) with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
   - In `interactive` mode: stops with exit `0` and prints the handoff brief path so you can invoke `/craft` or `/remediate` in Antigravity.
+- **`orders-ready`**: the script runs the work orders one at a time with Vibe, or with Claude Code (Sonnet) as its last backup (see Staffing) (locked copy, checks, proof, commit), then writes `.handoff/work-orders/results.md` and sets `orders-done`. Order steps do not count toward `--max-steps`. Engineering writes orders only when a contractor is offered; with the contractor off, the script returns any order it finds. A dirty tree refuses the whole batch (`commit your work first`).
+- **`orders-done`**: a new `agy` call checks every change and finding, does what came back undone, then delivers (or writes a next batch; 3 per round, and a batch counts as used however the milestone left `orders-ready`).
 - **`needs-clarification`**: `claude -p` (`opus`, `high`) answers `.handoff/questions.md` into `.handoff/answers.md` (amending `docs/spec.md` if needed) **without burning a rejection round**, or escalates to `needs-user` if the answer starts with `NEEDS-USER:`.
 - **`delivered`**: runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
   - PASS + clean tree → regenerates `docs/map.md`, appends `.handoff/quality.csv`, commits `Factory-Accepted: <mid>`, marks `accepted`, and loops to the next milestone until all milestones are `done`.
@@ -37,7 +41,8 @@ effort: low
 
 - **Claude Code steps:** `tokens` (`input`, `output`, `cache_read`, `cache_write`) and `cost_usd`, from the `claude -p` result. The cost is Claude Code's own estimate, not a bill. A stopped or timed-out session has none.
 - **Engineering steps:** `tokens` is this step's share of `agy`'s total, `tokens_total` that total for the conversation so far. Both cover the main conversation's input and output only, with no cache reads or helper agents (`tokens_scope`). `tokens` is null when an earlier total of a resumed conversation is missing, and a step that follows a failed one includes its tokens.
-- **Engineering quota:** `quota_start` and `quota_end`, every window of `agy usage --json` before and after the step. Only the Gemini windows pause a run.
+- **Engineering quota:** `quota_start` and `quota_end`, every window of `agy usage --json` before and after the step.
+- **Contractor attempts:** one line per finished order attempt, with `role: "contractor"`, the backend that did it, `order`, `batch` and `why`. A Vibe that cannot be asked writes no line here, only `~/.factory-kit/vibe-ledger.jsonl` and `notify.log`.
 
 The dispatcher stops, writing nothing more, if the repo folder is replaced or removed, or if `.factory/record.json` is changed by anything else. So pause a run before `factory_tool.py answer`, `accept`, `reject` or `dispatcher.py reset`. `factory_tool.py init` refuses a folder whose lock a dispatcher holds.
 
@@ -51,15 +56,50 @@ python3 -I <skill-dir>/scripts/agy_guard.py canary <repo> [--scenarios-dir DIR] 
 python3 -I <skill-dir>/scripts/dispatcher.py run <repo> [--slug SLUG] [--mode headless|interactive]
     [--scenarios-dir DIR] [--claude PATH] [--agy PATH] [--agy-model MODEL] [--agy-fallback-model MODEL]
     [--agy-effort EFFORT] [--agy-settings FILE] [--worker-wrapper CMD] [--no-agy-sandbox] [--skip-canary]
-    [--min-quota F] [--max-steps 40] [--step-timeout-s 1800]
+    [--vibe PATH] [--min-quota F] [--hold wait|exit] [--max-steps 40] [--step-timeout-s 1800]
 python3 -I <skill-dir>/scripts/dispatcher.py status <repo>
 python3 -I <skill-dir>/scripts/dispatcher.py pause <repo>
 python3 -I <skill-dir>/scripts/dispatcher.py resume <repo>
 python3 -I <skill-dir>/scripts/dispatcher.py reset <repo>
+python3 -I <skill-dir>/scripts/staffing.py show <repo>
+python3 -I <skill-dir>/scripts/staffing.py contractor on|off <repo>
+python3 -I <skill-dir>/scripts/capacity.py show
+python3 -I <skill-dir>/scripts/capacity.py vibe-clear
 ```
+
+`--min-quota F` sets both AGY Gemini reserves for this run (share left, 0 to 1). `--hold wait` (default) waits in the process and goes on by itself; `--hold exit` exits 0 at once. `--vibe` (or `FACTORY_VIBE`) names the Vibe program. A pause, a signal or the dispatcher dying ends Vibe, the Claude Code backup and the proof within seconds (limits: "Contractor Lock" in `protocol.md`). If the run stops at `needs-user` because an interrupted write was not undone, compare the paths under `applying` in `.factory/record.json` with `git status`.
+
+## Staffing
+
+Fixed rules, no model, decide who works from what AGY Gemini, Claude Code and Vibe have left (Claude Code also stands in for Vibe, below); AGY Claude is shown but has no rule. The rules are in `<plugin-root>/docs/how-it-works.md`. A low or unreadable AGY Gemini or Claude Code capacity holds that one's own sessions (not when both its reserves are 0). A work order still goes to Vibe while AGY Gemini is low or unreadable, and comes back to AGY Gemini when Claude Code cannot stand in. A hold shows as state `sleeping`, message `paused: <reason>`, notices `hold` and `resumed`.
+
+**The contractor, before switching it on** (tell the user both, every time):
+
+- **Keep pay-as-you-go off at Mistral** (console.mistral.ai). factory-kit cannot switch it off. Also sign Vibe in with your Mistral plan, not with an API key: Vibe uses a key it has stored.
+- **The product's committed files go to Mistral**, as git stores them and never as they are on disk, and only for a product where the contractor is switched on. Switch it on or off only on the user's word.
+
+It needs macOS, a signed-in `vibe` installed outside the home folder (the lock hides `/Users`), and an Engineering that writes work orders (`craft-kit` 0.4.0, not released yet).
+
+**Claude Code as last backup** (on by default, only where the contractor is on). When Vibe cannot be asked, AGY Gemini has under 35% of its week and Claude Code over 50% and over its weekly reserve (5-hour limit not under its reserve), a `claude -p` session (`sonnet`, `medium`) does a written order, on the user's Claude Code allowance. Same copy folders, change rules, proof, commit and marked text as Vibe; it is held by permission rules, not `sandbox-exec` ("Contractor Lock" in `protocol.md`). A failed session returns the order. `"claude_backup": false` switches it off.
+
+**Change reserves** by editing `~/.factory-kit/staffing.json`, on the user's word. Missing keys take these defaults; a file that is not valid gives all defaults with the contractor off.
+
+```json
+{"version": 1,
+ "reserves": {"agy": {"weekly": 0.20, "five_hour": 0.15}, "claude": {"weekly": 0.25, "five_hour": 0.20}},
+ "milestone_points": null, "claude_backup": true,
+ "contractor": {"model": "mistral-5-flash", "thinking": "high", "max_turns": 80, "max_tokens": 8000000, "time_limit_s": 1200},
+ "products": {"/absolute/path/to/product": {"contractor": true}}}
+```
+
+A reserve is the share that must stay unused. Both reserves of a worker at 0 switch its check off (the way out if `claude -p /usage` can no longer be read). `milestone_points` is what a new milestone is expected to cost in AGY Gemini's week (0.11 is 11%); `null` means measured from the last accepted ones.
+
+**Clear a Vibe stop.** `capacity.py show` says why Vibe is not asked and until when. Most stops end by themselves. A stop about money (any pay-as-you-go wording), or about an unreadable `capacity.json`, lasts until `capacity.py vibe-clear`: check first that pay-as-you-go is off.
 
 ## Background (`launchd`), Tracking, and Run Panel
 
 - `launchd.py`: `python3 -I <skill-dir>/scripts/launchd.py install|uninstall|status|resume <repo> --slug <slug>`
 - `track.py`: `python3 -I <skill-dir>/scripts/track.py summary|wait|report <repo> [--json]`
-- Run panel: `/factory-panel [repo]` opens automatically on `track.py wait` and talks to `pause`/`resume`.
+- Run panel: `/factory-panel [repo]` opens automatically on `track.py wait` and talks to `pause`/`resume`. The panel and `track.py report` show the share used of AGY Gemini, AGY Claude and Claude Code (no figure for Vibe), why the current one works, whether Vibe could be asked, and who did what. The Vibe line is as of the last decision, not a live check; `capacity.py show` gives what is remembered now. When no batch is left in the round it reads `not offered: no batch of work orders is left in this round, offered again in the next round or milestone`: nothing is wrong with Vibe.
+- The background agent keeps the Mac awake while it works, not during a hold. It runs its own copy of this skill: run `launchd.py install` again to move it to a new version.
+- Do not go back to 1.0.2 while a milestone is in `orders-ready` or `orders-done`: it stops at `needs-user`.

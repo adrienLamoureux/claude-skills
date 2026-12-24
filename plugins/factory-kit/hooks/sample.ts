@@ -33,6 +33,23 @@ export const sample: FactoryReport = {
     },
   ],
   by_model: [{ name: 'haiku', sessions: 3, unknown_tokens: 3, unknown_cost: 3, cost_usd: null, tokens: null }],
+  by_worker: [
+    {
+      name: 'claude',
+      sessions: 3,
+      unknown_tokens: 1,
+      unknown_cost: 1,
+      cost_usd: 0.43,
+      tokens: { input: 1200, cache_write: 8000, cache_read: 90000, output: 2100 },
+    },
+    { name: 'vibe', sessions: 1, unknown_tokens: 1, unknown_cost: 1, cost_usd: null, tokens: null },
+  ],
+  staffing: {
+    who: 'claude',
+    reason: 'Claude Code has 38% of its week left and neither limit is under its reserve.',
+    until_in_s: null,
+    contractor: { on: true, ready: false, kind: 'rate', reason: 'Vibe is rate limited.', until_in_s: 900.0 },
+  },
   windows: [
     { backend: 'claude', name: 'five_hour', utilization: 0.62, limit: 0.85, limit_source: 'run', resets_in_s: 4800.0, seen_age_s: 12.0 },
   ],
