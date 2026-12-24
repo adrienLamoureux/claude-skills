@@ -14,6 +14,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Tuple
@@ -45,6 +46,8 @@ STATES = (
     "scenarios",
     "ready-for-engineering",
     "needs-clarification",
+    "orders-ready",
+    "orders-done",
     "delivered",
     "accepted",
     "rejected",
@@ -52,12 +55,13 @@ STATES = (
     "done",
 )
 # The only changes to a milestone that Engineering may ask for, by the state the Client recorded.
-_FROM_BUILD = ("delivered", "needs-clarification")
+_FROM_BUILD = ("delivered", "needs-clarification", "orders-ready")
 ENGINEERING_MAY_ASK: Dict[str, Tuple[str, ...]] = {
     "research": ("research-done", "needs-clarification"),
     "ready-for-engineering": _FROM_BUILD,
     "ready-for-shop": _FROM_BUILD,
     "rejected": _FROM_BUILD,
+    "orders-done": _FROM_BUILD,
 }
 DEFAULT_MAX_ROUNDS = 3
 STACK_KEYS = ("python", "node", "react", "web", "aws-cdk")
@@ -340,11 +344,17 @@ def extract_requirements(spec_text: str) -> List[str]:
     return seen
 
 
+def fold(name: str) -> str:
+    """A name as it is compared with the names the rules keep: macOS opens `conftest.py` or `CLAUDE.md` by spellings
+    that lower() does not bring together. The same as lower() for an ASCII name."""
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
 def is_protected_path(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
-    segs = [s.lower() for s in norm.split("/") if s and s != "."]
+    segs = [fold(s) for s in norm.split("/") if s and s != "."]
     if not segs:
         return False
     for i, seg in enumerate(segs):
@@ -1036,6 +1046,7 @@ class MilestoneStore:
             self.save()
             return m
         m["round"] = 1
+        m.pop("orders", None)  # the round restarts, and its batches with it
         m["state"] = "rejected" if (handoff_dir(self.repo) / VERDICT_FILE).is_file() else "ready-for-engineering"
         self.save()
         return m

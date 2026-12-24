@@ -29,6 +29,14 @@ class CommonCase(unittest.TestCase):
         self.state, self.log = fake.install_fake(self, self.root)
         self.home = self.root / "home"
 
+    def test_factory_kit_home_replaces_the_default(self) -> None:
+        with mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": str(self.root / "fk")}):
+            self.assertEqual(lc.factory_home(), self.root / "fk")
+            self.assertEqual(lc.copy_dir("demo", "1"), self.root / "fk/copies/demo-1")
+        with mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": ""}):
+            self.assertEqual(lc.factory_home(), self.home / ".factory-kit")
+
+    @mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": ""})
     def test_paths_under_patched_home(self) -> None:
         self.assertEqual(lc.label_for("demo"), LABEL)
         self.assertEqual(lc.plist_path(LABEL), self.home / "Library/LaunchAgents" / f"{LABEL}.plist")

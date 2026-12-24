@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.0.2)
+# `.handoff/` Protocol (`factory-kit` 1.1.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -34,15 +34,97 @@
 | `.handoff/verdict.md` | Client (`accept`/`reject`) | `ACCEPTED` or `REJECTED` with observable `SCENARIO:` lines and ratchet findings |
 | `.handoff/last-verify.json` | Script (`verify`) | Filtered verification report (no hidden scenario source or paths) |
 | `.handoff/quality.csv` | Script (`accept`) | Per-milestone numeric quality trend |
+| `.handoff/contractor.md` | Script (`dispatcher`) | Exists only while a contractor is offered: its existence **is** the offer. What it may get, the order format, the rules, batches left in this round |
+| `.handoff/work-orders/<nn>-<slug>.json` | Engineering (optional) | One work order each, at most 8 files of 64 KB |
+| `.handoff/work-orders/results.md` | Script | Per order: id, title, status, who, commit and note. Anything the contractor wrote, printed or named is under a "not checked" heading |
+| `.handoff/work-orders/done/r<round>-b<batch>/` | Script | The orders of a finished batch |
+| `.handoff/work-orders-<mid>/` | Script | The whole folder, renamed when that milestone is accepted |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
 
 ## State Machine
 
 `[research -> research-done ->] spec -> scenarios -> ready-for-engineering <-> needs-clarification -> delivered -> accepted | rejected -> needs-user`
 
+Two more states serve work orders:
+
+| State | Who sets it | From | Goes to |
+|---|---|---|---|
+| `orders-ready` | Engineering asks | `ready-for-engineering`, `ready-for-shop`, `rejected`, `orders-done` | `orders-done` |
+| `orders-done` | Script, when no order is waiting or running | `orders-ready` | `delivered`, `needs-clarification`, `orders-ready` |
+
+Engineering writes orders only when `.handoff/contractor.md` exists. The states still run when the contractor is off: the script then returns every order, and another `agy` call follows.
+
+`orders-ready` counts only with at least one `*.json` order and a batch left (3 per round); otherwise the milestone becomes `delivered`. A batch is closed as soon as the milestone leaves `orders-ready`, however it left (also by hand). It counts as used.
+
+## Work Orders
+
+Engineering writes the orders, commits everything, sets `orders-ready` and ends its turn. Exactly these keys:
+
+```json
+{"version": 1, "kind": "build", "title": "Parse the usage file",
+ "goal": "What to do: interfaces, names, edge cases. Up to 8000 characters.",
+ "allow": ["bridge/usage.py", "tests/usage/**"], "read": ["docs/spec.md"],
+ "proof": "python3 -m unittest tests.usage.test_parse"}
+```
+
+- File name `^[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.json$`, `nn` unique. A file with any other name is refused and shown as `order file <n>`, never by its name.
+- `kind`: `build`, `test`, `fix` or `review`. `title`: one line, at most 120 characters.
+- `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`, `~`, leading `/`, backslash or bare `**`.
+- `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or installs without asking.
+- `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
+
+An order ends `done` (committed, or reviewed), `returned` (Engineering does it) or `refused`. An order gets 2 attempts.
+
+`refused` does not only mean "not valid":
+
+- The order is not valid, or its file changed after the batch was opened.
+- The tree is not clean when the batch is opened. The whole batch is refused with `commit your work first`.
+
+The contractor only ever gets what is committed in git: the copy and the proof are written from the files of `HEAD` as git stores them, never from your disk, also in a sparse checkout. So with git-lfs they hold pointer files and with git-crypt the encrypted bytes, and a proof that needs the real content fails. One thing does come from your disk: git-ignored `node_modules`, `.venv` and `venv` folders, at the root and one level down, are copied for the proof, and a next attempt is told what the proof printed.
+
+A committed file is written over only when the bytes on disk are exactly the committed ones, so a file converted to CRLF, `ident` or a git filter, or edited behind `assume-unchanged` or `skip-worktree`, is never written. An order that names such a file in `allow` is returned before anyone starts. Under a `folder/**` entry the order runs, and if it changes such a file, nothing is written and the order is returned. A new file is committed through git's filters and conversions as usual.
+
+## What Is Accepted Back
+
+The contractor's folder is compared file by file with what it was given; whole files are taken, never a patch. One broken rule refuses the whole attempt.
+
+1. No link, pipe, deletion, control character or non-UTF-8 name; no NUL byte in a file; at most 40 files, 256 KB each, 1 MB together.
+2. The path matches `allow`, is not ignored by git, and does not differ only in upper or lower case, or in another spelling such as `ſ` for `s`, from a tracked file. A file that git does not track and that is already on disk is never written over, under any spelling the disk takes for it. The names in rules 3 to 5 are compared the same way.
+3. Never: protected agent or factory settings; a path with a segment `.vibe`, `.handoff`, `.github` or one starting with `.git`; `docs/charter.md`, `docs/spec.md`, `docs/map.md`; any file recorded in the milestone's baseline.
+4. Never, in any folder and any case: `package.json`, `package-lock.json`, `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`, `pytest.ini`, `conftest.py`, `makefile`, `tsconfig.json`, `vite.config.*`, `vitest.config.*`, `jest.config.*`, `sitecustomize.py`.
+5. `build` and `fix`: no existing test file and no file named in `proof`. `test`: only test files. `review`: no change at all.
+6. `build`, `test` and `fix` change at least one file. A `review` returns text.
+
+A `build`, `test` or `fix` must then pass its `proof`. The script commits the files itself, with the trailers `Factory-Order: <mid>/r<round>/b<batch>/<id>` and `Factory-Contractor: Vibe (<model>)` or `Factory-Contractor: Claude Code (sonnet)`.
+
+Nobody reviews their own work. A review goes to neither worker when an order commit of this milestone by Vibe touched a file it reads, also one made before a clarification or before the file was renamed (when git cannot say who wrote it, Vibe counts as the author); such a commit by Claude Code keeps the review from Claude Code. These rules, the proof and the commit are the same for both workers. A Claude Code session that fails returns the order at once.
+
+## What the Contractor Says
+
+The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session and review text are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
+
+The contractor's strings can still be in committed file names and contents, in `applying` in `.factory/record.json` while files are written, in Vibe's error message in `~/.factory-kit/vibe-ledger.jsonl`, and in the `words-*` files and `prompt.md` in `<repo>.logs/contractor/`, which stay after the run (outside the repo, closed to `agy`).
+
+An interrupted write is undone at the next step. If someone else changed one of those files, or git fails, nothing is undone and the run stops at `needs-user`. The message does not name the files: they are under `applying` in `.factory/record.json`.
+
+Two cases are not covered. A tracked file you save in the few milliseconds between the last check and the write is overwritten. After a crash, a new file you create at the very path, with the very bytes the contractor was about to write, and not ignored by git, is removed as the script's own.
+
+## Contractor Lock (macOS only)
+
+Everything lives in `<repo>.logs/contractor/`, which `agy` cannot open. Each attempt has its own sub-folder in `copy/`, `out/` and `proof/`, removed after the attempt.
+
+Vibe, the Claude Code backup and the proof, with what they started, are ended within seconds of a pause, a signal or the dispatcher dying (also by SIGKILL), and what they leave running is ended when they exit. Their output is waited for at most 3 seconds after that, so a leftover that holds it open delays nothing. Limit: a process that started its own session, whose parent has already exited and which left the attempt's folder, is not found and keeps running. If the supervising process is itself killed with SIGKILL, its command keeps running.
+
+- **Vibe** gets a copy of the committed files (no protected settings, `.vibe` or links) under a `sandbox-exec` profile. It cannot read the repo, the scenarios or `.factory/`, and besides those folders reads nothing under `/Users` except `~/.vibe`, the Keychain and preferences. It writes to `~/.vibe` (not its settings, agents, skills, plugins, hooks, prompts or tools), its output folder, temporary folders, and, except for a review, the copy.
+- It has no shell, web, MCP or subagent tool. No Mistral API key is passed: the environment is stripped of credentials. Vibe still uses a key it stored itself, so sign Vibe in with your Mistral plan, not with an API key.
+- **The proof** runs in a second, fresh export, never in the folder Vibe wrote in, under the product lock, which also blocks the Keychain, `~/.vibe` and the contractor's folders.
+- Vibe is started only once its own lock is proven and, for a build, test or fix, the proof's lock too. The Claude Code backup needs the proof's lock only, so a Claude Code review starts with no lock check.
+
+**The Claude Code backup is not under `sandbox-exec`.** It works in the same kind of copy, and these hold it: only the tools `Read`, `Glob`, `Grep`, `Write` and `Edit` (no shell, web, MCP or subagent); `--permission-mode dontAsk`, with writes allowed in the copy only (nowhere for a review) and reads in the copy only; the product, its scenarios and `~/.factory-kit` also denied by name; `--setting-sources ""`, `--safe-mode`, `--strict-mcp-config` and no session persistence, so no settings, hooks, plugins, skills, `CLAUDE.md` or memory is loaded, from the copy or from above it (the copy holds no `.claude/` either). Admin-managed settings still apply. This relies on Claude Code enforcing its own rules; factory-kit does not probe them.
+
 ## Invariants
 
-- Engineering only asks for a state: `research -> research-done | needs-clarification`, and `ready-for-engineering | rejected -> delivered | needs-clarification`. The Client ignores every other edit to `.handoff/milestone.json` (accepting a milestone, rounds, baseline, last verify), logs `record-restored`, and writes its own record back. To change a milestone by hand, use `factory_tool.py` or `dispatcher.py reset`, not that file.
+- Engineering only asks for a state: `research -> research-done | needs-clarification`, `ready-for-engineering | ready-for-shop | rejected -> delivered | needs-clarification | orders-ready`, and `orders-done -> delivered | needs-clarification | orders-ready`. The Client ignores every other edit to `.handoff/milestone.json` (accepting a milestone, rounds, baseline, last verify), logs `record-restored`, and writes its own record back. To change a milestone by hand, use `factory_tool.py` or `dispatcher.py reset`, not that file.
 - Engineering NEVER edits `docs/charter.md`, `docs/spec.md`, pre-existing tests, protected agent configs (`.claude/`, `.gemini/`, `.agents/`, `.git/`), or `.factory/`.
 - No deploy/provisioning commands or `npx -y` / `--yes` in `app.json` or `package.json`.
 - Worker-writable `.handoff/` files are read with `O_NOFOLLOW | O_NONBLOCK` + regular-file checks and written with random `mkstemp` + `os.replace`.
@@ -56,5 +138,5 @@ In headless mode on macOS, `dispatcher.py` runs `agy` inside a fail-closed Seatb
 - **Git settings are read-only:** `.git/config*`, `.git/hooks`, `commondir`, submodule folders and any nested `.git`. Git starts programs named there, and the Client runs git outside the lock. So `git config`, `git worktree add`, `git submodule add` and branch tracking fail for Engineering. The Client's own git calls also switch off `core.fsmonitor`, hooks, commit signing and submodules.
 - **Antigravity settings are read-only:** in `~/.gemini`, `agy` writes only `antigravity-cli/{brain,cache,conversations,crashes,implicit,log,media_cas,presence,scratch}` and its summary, log and id files. MCP servers, plugins, skills, settings and helper programs stay as you left them, because your own unlocked `agy` loads them later. Install or update plugins such as craft-kit yourself, outside a run. The desktop app's folder (`~/.gemini/antigravity`) is not readable.
 - **The product's build, tests and app run locked too:** `/verify` and the dispatcher start `build`, `suite`, `start` and `cli` from `.handoff/app.json` in a stricter lock (no `~/.gemini`, no Keychains) without your credentials. Hidden checks get `FACTORY_APP_CLI` as a script that applies that lock; they must not start the app's files directly. If the lock cannot be prepared on macOS, nothing runs. On other systems, or with `--no-agy-sandbox` (`factory_tool.py verify --no-sandbox`), they run without a lock. With `--worker-wrapper`, that wrapper is the lock, and it must keep the git settings above read-only itself.
-- **Client sessions:** each `claude -p` step can only read and write files (no shell), and writes only its own: `docs/spec.md`, the milestone's scenarios folder, or `.handoff/answers.md` plus the spec. It loads no project settings or hooks.
+- **Client sessions:** each `claude -p` step can only read and write files (no shell), and writes only its own: `docs/spec.md`, the milestone's scenarios folder, or `.handoff/answers.md` plus the spec. It loads no project settings or hooks. The Claude Code backup of a work order is held more tightly (see "Contractor Lock").
 - **Canary gate:** before the first headless run against a repo/profile/version fingerprint, run `agy_guard.py canary <repo>`. `dispatcher.py` refuses to start `agy` if the free probe fails or the canary record is missing (unless `--skip-canary` or `--no-agy-sandbox` is passed).

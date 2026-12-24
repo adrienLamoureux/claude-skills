@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { age, count, percent, usd } from './format'
+import { age, contractor, count, name, percent, usd } from './format'
 import { sample, variant } from './sample'
 
 const WAIT = 'python3 -I /k/track.py wait /r'
@@ -54,7 +54,7 @@ test('the pane draws the figures and reads unknown where there are none', async 
     expect(found).toContain('demo: running')
     expect(found).toContain('builder haiku medium 4 min')
     expect(found).toContain('tickets 1/3 done, 2 open, 0 dropped, 0 need you')
-    expect(found).toContain('claude five_hour 62%, limit 85%, resets in 1 h 20 min')
+    expect(found).toContain('Claude Code five_hour 62%, limit 85%, resets in 1 h 20 min')
     expect(found).toContain('haiku: 3 sessions, unknown, unknown tokens (3 unknown)')
     expect(found.some(t => t.includes('a:gate:1') && t.includes('unknown'))).toBe(true)
     expect(found.join('\n')).not.toMatch(/\$0\.00| 0 tokens/)
@@ -74,6 +74,32 @@ test('ticket text shows literally and no line passes 40 columns', async ($, on) 
   }
 })
 
+test('the pane says why, whether the contractor can be asked, and who did what', async ($, on) => {
+  const now = world(on)
+  const found = await texts($, sample, 'terminal', 120, now)
+  expect(found).toContain('Who works: Claude Code has 38% of its week left and neither limit is under its reserve.')
+  expect(found).toContain('Contractor: not available: Vibe is rate limited, asked again in 15 min')
+  expect(found).toContain('By worker')
+  expect(found.some(t => t.startsWith('Vibe: 1 sessions'))).toBe(true)
+  const narrow = await texts($, sample, 'terminal', 30, now)
+  expect(narrow.filter(t => t.length > 30)).toEqual([])
+  const one = sample.staffing!.contractor!
+  expect([contractor({ ...one, on: false }), contractor({ ...one, ready: true })]).toEqual(['off', 'ready'])
+  expect(contractor({ ...one, until_in_s: null })).toContain('until you run capacity.py vibe-clear')
+  expect(contractor({ ...one, kind: 'batches', until_in_s: 0 })).toBe('not offered: no batch of work orders is left in this round, offered again in the next round or milestone')
+  expect([name('agy'), name('agy-claude'), name('claude-backup'), name('constructor')]).toEqual(['AGY Gemini', 'AGY Claude', 'Claude Code (backup)', 'constructor'])
+})
+
+test('a report made before 1.1.0 still draws', async ($, on) => {
+  const now = world(on)
+  const { by_worker: _workers, staffing: _staffing, ...old } = sample
+  const found = await texts($, old, 'terminal', 80, now)
+  expect(found).toContain('demo: running')
+  expect(found).toContain('By role')
+  expect(found).not.toContain('By worker')
+  expect(found.some(t => t.startsWith('Who works'))).toBe(false)
+})
+
 test('with no report the pane says so, or shows the error', async ($, on) => {
   const clock = mock.clock(on)
   on('tool.call', () => ({ result: {} }))
@@ -91,10 +117,10 @@ test('a plan window that has reset says so, and one still to reset says when', a
   const now = world(on)
   const window = sample.windows[0]!
   const found = await texts($, variant({ windows: [{ ...window, resets_in_s: -7200 }] }), 'terminal', 80, now)
-  expect(found).toContain('claude five_hour 62%, limit 85%, reset since the last reading')
+  expect(found).toContain('Claude Code five_hour 62%, limit 85%, reset since the last reading')
   expect(found.join('\n')).not.toMatch(/resets in/)
   const later = await texts($, variant({ windows: [{ ...window, resets_in_s: null }] }), 'terminal', 80, now)
-  expect(later).toContain('claude five_hour 62%, limit 85%, resets in unknown')
+  expect(later).toContain('Claude Code five_hour 62%, limit 85%, resets in unknown')
 })
 
 test('a suite operation is drawn with its counts', async ($, on) => {

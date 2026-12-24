@@ -19,7 +19,7 @@ import report  # noqa: E402
 NOW = 1797673900.0
 TOK = {"input": 1200, "cache_write": 8000, "cache_read": 90000, "output": 2100}
 TOP = {"version", "repo", "slug", "generated_at", "status", "message", "beat_age_s", "step", "pause", "tickets",
-       "milestones", "totals", "by_role", "by_model", "windows", "operations"}
+       "milestones", "totals", "by_role", "by_model", "by_worker", "staffing", "windows", "operations"}
 GROUP = {"name", "sessions", "unknown_tokens", "unknown_cost", "cost_usd", "tokens"}
 STEP = {"key", "kind", "ticket", "role", "model", "effort", "attempt", "age_s"}
 WINDOW = {"backend", "name", "utilization", "limit", "limit_source", "resets_in_s", "seen_age_s"}
@@ -95,10 +95,53 @@ class ReportCase(unittest.TestCase):
         self.assertEqual((w["limit"], w["limit_source"], w["resets_in_s"], w["seen_age_s"]), (0.85, "run", 4800.0, 12.0))
         self.assertEqual([o["kind"] for o in rep["operations"]], ["gate", "session", "session"])
         self.assertIn("status: running", report.render(rep))
-        for head in ("step:", "pause:", "milestones:", "tickets:", "usage claude five_hour:", "by role:",
+        for head in ("step:", "pause:", "milestones:", "tickets:", "usage Claude Code five_hour:", "by worker:", "by role:",
                      "by model:", "last operations:"):
             self.assertIn(head, [x[:len(head)] for x in report.render(rep).splitlines()])
         self.assertEqual(len(self.build(1)["operations"]), 1)
+
+    def test_capacities_reason_and_who_did_what(self) -> None:
+        def used(name, share):
+            return {"seen_at": NOW - 5, "windows": {name: {"utilization": share, "resets_at": NOW + 3600}}}
+
+        self.runs(run_line(1, backend="agy", role="engineering"),
+                  run_line(2, "m4:order:1", backend="vibe", role="contractor", order="01-parser",
+                           model="mistral-5-flash"),
+                  run_line(3, "m4:order:1", backend="claude", role="contractor", order="02-fix", model="sonnet"),
+                  run_line(4, role="client-pm"))
+        con = {"on": True, "ready": False, "kind": "plan", "reason": "Vibe's plan does not allow this.",
+               "until": NOW + 7200}
+        self.state(usage={"agy": used("gemini-weekly", 0.8), "agy-claude": used("3p-weekly", 0.1),
+                          "claude": used("seven_day", 0.2)},
+                   staffing={"t": NOW - 5, "who": "hold", "reason": "AGY Gemini is low.", "until": NOW + 3600,
+                             "contractor": con})
+        rep = self.build()
+        self.assertEqual(rep["staffing"], {
+            "who": "hold", "reason": "AGY Gemini is low.", "until_in_s": 3600.0,
+            "contractor": {"on": True, "ready": False, "kind": "plan", "reason": con["reason"], "until_in_s": 7200.0}})
+        self.assertEqual([g["name"] for g in rep["by_worker"]], ["agy", "claude", "claude-backup", "vibe"])
+        self.assertIn("order 01-parser", [o["detail"] for o in rep["operations"]])
+        text = report.render(rep)
+        for part in ("who works: AGY Gemini is low.", "usage AGY Gemini gemini-weekly: 80%",
+                     "usage AGY Claude 3p-weekly: 10%", "usage Claude Code seven_day: 20%", "Claude Code (backup) 1",
+                     "contractor: not available: Vibe's plan does not allow this, asked again in 2 h 0 min"):
+            self.assertIn(part, text)
+
+    def test_contractor_line_and_odd_staffing(self) -> None:
+        cases = [({"on": False, "ready": True}, "off"), ({"on": True, "ready": True}, "ready"),
+                 ({"on": True, "reason": "Money.", "until": None},
+                  "not available: Money, not asked again until you run capacity.py vibe-clear"),
+                 ({"on": True, "reason": "Rate.", "until": NOW - 1}, "not available: Rate, asked again at the next order"),
+                 ({"on": True, "kind": "batches", "reason": "None left.", "until": NOW - 1},
+                  "not offered: no batch of work orders is left in this round, offered again in the next round or milestone")]
+        for con, want in cases:
+            self.state(staffing={"reason": "x", "contractor": con})
+            self.assertIn(f"contractor: {want}\n", report.render(self.build()) + "\n")
+        self.state(staffing={"contractor": 3, "until": "soon"})
+        self.assertEqual(self.build()["staffing"], {"who": "", "reason": "", "until_in_s": None, "contractor": None})
+        self.state(staffing=None)
+        self.assertIsNone(self.build()["staffing"])
+        self.assertNotIn("who works:", report.render(self.build()))
 
     def test_empty_run_is_all_null(self) -> None:
         empty = self.root / "empty"
@@ -129,7 +172,7 @@ class ReportCase(unittest.TestCase):
         use = {"claude": {"windows": {"five_hour": {"utilization": 0.5, "resets_at": NOW - 60}}, "seen_at": 0}}
         self.state(usage=use)
         w = self.build()["windows"][0]
-        self.assertEqual((w["limit"], w["limit_source"], w["resets_in_s"], w["seen_age_s"]), (0.85, "config", -60.0, None))
+        self.assertEqual((w["limit"], w["limit_source"], w["resets_in_s"], w["seen_age_s"]), (0.80, "config", -60.0, None))
         self.assertIn("(from config.json)", report.render(self.build()))
         self.assertIn("reset since the last reading", report.render(self.build()))
         self.put("config.json", {"backends": {"claude": {"limits": {"five_hour": 0.3}}}})

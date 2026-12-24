@@ -65,8 +65,27 @@ export type FactoryReport = {
   totals: FactoryGroup
   by_role: FactoryGroup[]
   by_model: FactoryGroup[]
+  // Both are missing from a report made before 1.1.0.
+  by_worker?: FactoryGroup[]
+  staffing?: FactoryStaffing | null
   windows: FactoryWindow[]
   operations: FactoryOperation[]
+}
+
+export type FactoryContractor = {
+  on: boolean
+  ready: boolean
+  kind: string
+  reason: string
+  until_in_s: number | null
+}
+
+// The last decision on who works. `until_in_s` is set for a hold with a known end.
+export type FactoryStaffing = {
+  who: string
+  reason: string
+  until_in_s: number | null
+  contractor: FactoryContractor | null
 }
 
 // What the pane draws from. `report` is the last one that loaded; `error` is the last failure

@@ -35,7 +35,7 @@ class FilesTest(unittest.TestCase):
         p = sample(["--max-steps", "300"])
         self.assertEqual(p, {
             "Label": "com.factory-kit.demo",
-            "ProgramArguments": ["/usr/bin/caffeinate", "-is", "/usr/bin/python3", "-I",
+            "ProgramArguments": ["/usr/bin/python3", "-I",
                                  "/h/.factory-kit/copies/demo-1/scripts/launchd_wrap.py", "/r/demo",
                                  "--slug", "demo", "--", "--claude", "/c/claude", "--max-steps", "300"],
             "WorkingDirectory": "/r/demo", "RunAtLoad": True,
@@ -43,6 +43,7 @@ class FilesTest(unittest.TestCase):
             "StandardOutPath": "/r/demo.logs/dispatcher.out.log",
             "StandardErrorPath": "/r/demo.logs/dispatcher.err.log",
             "EnvironmentVariables": {"HOME": "/h", "PATH": "/c:/usr/bin", **lf.AGENT_ENV}})
+        self.assertEqual(p["EnvironmentVariables"]["FACTORY_KEEP_AWAKE"], "1")
 
     def test_claude_not_doubled(self):
         for flags in (["--claude", "/x"], ["--claude=/x"]):

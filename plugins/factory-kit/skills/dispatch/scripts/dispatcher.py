@@ -34,6 +34,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import agy_guard  # noqa: E402
+import capacity  # noqa: E402
+import contractor  # noqa: E402
+import hold  # noqa: E402
+import staffing  # noqa: E402
+import work_orders  # noqa: E402
 from factory_tool import GIT_ID, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
     ANSWERS_FILE,
@@ -62,12 +67,12 @@ from handoff import (  # noqa: E402
     snapshot_baseline,
     strip_env as worker_env,
 )
+from launchd_common import factory_home, utc_iso  # noqa: E402
 from pause import clear_pause, pause_requested, request_pause  # noqa: E402
 from ratchets import append_quality_csv, generate_map  # noqa: E402
 from tokens import claude_figures  # noqa: E402
 from verify_run import MAX_SCENARIOS, _kill_group, load_manifest, scenarios_root  # noqa: E402
 
-DEFAULT_MIN_QUOTA = 0.15
 MAX_STEP_FAILURES = 3
 FAILURES_FILE = "failures.json"
 CLIENT_TOOLS = "Read,Glob,Grep,Write,Edit"
@@ -76,7 +81,24 @@ COMMAND_LIMITS = (
     " Give every command you run its own time limit, background commands included, and never wait on one "
     "without a limit: a silent hang uses up this whole step."
 )
-PARTNER_MARKERS = ("partner", "third", "3p", "claude", "anthropic", "gpt", "openai")
+BLOCKED = (
+    f" If blocked by ambiguous or contradictory requirements, write concrete options to "
+    f"{HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification instead of guessing."
+)
+OFFERED = f" A contractor is offered for small, well-described pieces: see {HANDOFF_DIR}/{work_orders.CONTRACTOR_FILE}."
+# No AGY Gemini or Claude Code window is longer than a week: a reset further ahead than this is garbage.
+MAX_RESET_AHEAD_S = 366 * 86400
+# A pause or a signal gives a reading READ_GRACE_S to finish, then READ_KILL_S before it is killed: under 5 s in all.
+READ_POLL_S, READ_GRACE_S, READ_KILL_S = 0.2, 2, 1
+# A reading runs in its own process group, so that a tool that hangs, and what it started, can be stopped. On SIGTERM
+# the tools end; this process stays to release the capacity lock and to finish a write.
+READ_CAPACITIES = """import json, os, signal, sys
+signal.signal(signal.SIGTERM, lambda *_: None)
+sys.path.insert(0, sys.argv[1])
+import capacity
+agy, claude, now, max_age = sys.argv[2:]
+print(json.dumps(capacity.gather(agy, claude, os.environ, float(now), max_age_s=float(max_age))))
+"""
 _STOP_REQUESTED = False
 _SESSION_PGID = 0
 
@@ -96,7 +118,8 @@ def _run_session(argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout
     global _SESSION_PGID
     with subprocess.Popen(
         list(argv), cwd=str(cwd), env=dict(env), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace", start_new_session=True,
     ) as proc:
         _SESSION_PGID = proc.pid
         try:
@@ -160,6 +183,21 @@ def _notify(fdir: Path, slug: str, kind: str, text: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+def _tell(fdir: Path, slug: str, run: dict, notice: Optional[list]) -> None:
+    """A finished attempt in runs.jsonl and its notice in notify.log, each written once however often this is asked."""
+    if run not in _read_runs(fdir):
+        _append_jsonl(fdir / "runs.jsonl", run)
+    if not notice:
+        return
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run["end"]))
+    try:
+        lines = (fdir / "notify.log").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    if not any(line[:len(since)] >= since and line.endswith(f": {notice[0]} \u2014 {notice[1]}") for line in lines):
+        _notify(fdir, slug, *notice)
+
+
 def _take_request(store: MilestoneStore, fdir: Path, slug: str, conversation_id: str) -> Dict[str, object]:
     """After an Engineering session: take the state it asks for and write the Client's record back over the rest."""
     store.reload()
@@ -181,9 +219,9 @@ def _write_state(
     *,
     step: Optional[dict] = None,
     failures: int = 0,
-    usage: Optional[dict] = None,
 ) -> None:
     prev = _read_json(fdir / "state.json", {})
+    kept = {k: prev[k] for k in ("usage", "limits", "staffing") if isinstance(prev.get(k), dict)}
     payload = {
         "version": 1,
         "slug": slug or str(prev.get("slug") or ""),
@@ -194,10 +232,15 @@ def _write_state(
         "last_beat": time.time(),
         "pausable": True,
         "limits": {},
-        "usage": usage if usage is not None else (prev.get("usage") if isinstance(prev.get("usage"), dict) else {}),
+        "usage": {},
         "failures": failures,
+        **kept,
     }
     atomic_write_json(fdir / "state.json", payload)
+
+
+def _patch_state(fdir: Path, **fields: object) -> None:
+    atomic_write_json(fdir / "state.json", {**_read_json(fdir / "state.json", {}), **fields})
 
 
 def _acquire_lock(fdir: Path):
@@ -222,131 +265,205 @@ def _resolve_bin(explicit: Optional[str], env_key: str, name: str) -> str:
     return cand
 
 
-def _extract_group_buckets(groups: object) -> List[dict]:
-    out: List[dict] = []
-    if not isinstance(groups, list):
-        return out
-    for group in groups:
-        if not isinstance(group, dict):
-            continue
-        group_name = group.get("name")
-        buckets = group.get("buckets") or group.get("windows") or []
-        if not isinstance(buckets, list):
-            continue
-        for bucket in buckets:
-            if not isinstance(bucket, dict):
-                continue
-            win = dict(bucket)
-            if "pool" not in win and isinstance(group_name, str):
-                win["pool"] = group_name
-            out.append(win)
-    return out
-
-
-def _extract_windows(data: object) -> List[dict]:
-    if isinstance(data, list):
-        raw = data
-    elif isinstance(data, dict):
-        cmd = data.get("command")
-        cmd_data = cmd.get("data") if isinstance(cmd, dict) else None
-        top_data = data.get("data")
-        groups = (
-            cmd_data.get("groups") if isinstance(cmd_data, dict) and isinstance(cmd_data.get("groups"), list)
-            else top_data.get("groups") if isinstance(top_data, dict) and isinstance(top_data.get("groups"), list)
-            else data.get("groups") if isinstance(data.get("groups"), list)
-            else None
-        )
-        if groups is not None:
-            return _extract_group_buckets(groups)
-        if "remaining_fraction" in data:
-            raw = [data]
-        else:
-            cand = data.get("windows") or data.get("buckets") or []
-            raw = list(cand.values()) if isinstance(cand, dict) else cand
-    else:
-        return []
-    return [w for w in raw if isinstance(w, dict)]
-
-
-def _is_partner_window(win: dict) -> bool:
-    fields = [str(win[k]).lower() for k in ("id", "name", "window", "pool", "provider", "model") if isinstance(win.get(k), str)]
-    hay = " ".join(fields)
-    return any(marker in hay for marker in PARTNER_MARKERS)
-
-
-def _quota_reading(data: object) -> Dict[str, dict]:
-    """Every window of an `agy usage --json` answer, partner pools included, as kept in runs.jsonl."""
-    out: Dict[str, dict] = {}
-    for win in _extract_windows(data):
-        rem = win.get("remaining_fraction")
-        if not isinstance(rem, (int, float)) or isinstance(rem, bool):
-            continue
-        name = str(win.get("id") or win.get("name") or win.get("window") or "quota")
-        if name in out and win.get("pool"):
-            name = f"{win['pool']}: {name}"
-        out[name] = {"remaining_fraction": rem, "reset_time": win.get("reset_time")}
-    return out
-
-
-def _read_quota(agy_bin: str, base_env: Mapping[str, str]) -> Optional[Dict[str, dict]]:
-    """A reading for the record only: None when it cannot be had, never a reason to fail a step."""
+def _find_bin(explicit: Optional[str], env_key: str, name: str) -> str:
+    """For a capacity reading only: "" when the program is not there, which skips its reading."""
     try:
-        proc = subprocess.run([agy_bin, "usage", "--json"], capture_output=True, text=True,
-                              env=worker_env(base_env), timeout=30, check=False)
-        return (_quota_reading(json.loads(proc.stdout)) or None) if proc.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+        return _resolve_bin(explicit, env_key, name)
+    except HandoffError:
+        return ""
 
 
-def check_gemini_quota(
-    agy_bin: str, min_remaining: float, base_env: Mapping[str, str], reading: Optional[Dict[str, dict]] = None,
-) -> Tuple[bool, str, dict]:
-    """Gate on native Gemini quota only, never on partner pools. `reading`, if given, is filled with every window."""
-    proc = subprocess.run(
-        [agy_bin, "usage", "--json"],
-        capture_output=True,
-        text=True,
-        env=worker_env(base_env),
-        timeout=30,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return True, f"usage check exited {proc.returncode}; proceeding", {}
+def _read_capacities(
+    agy_bin: str, claude_bin: str, now: float, stop: Callable[[], bool], *, max_age_s: float = capacity.MAX_AGE_S,
+) -> Optional[dict]:
+    """`capacity.gather`, with a reset time no window can have made unknown. None when `stop()` cut it short. A reading
+    that crashed is a capacity nobody could read: the rules then hold."""
+    argv = [sys.executable, "-I", "-B", "-c", READ_CAPACITIES, str(HERE), agy_bin, claude_bin,
+            repr(now), repr(max_age_s)]
+    asked: Optional[float] = None
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                          start_new_session=True) as proc:
+        try:
+            while True:
+                try:
+                    out = proc.communicate(timeout=READ_POLL_S)[0]
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop():
+                        asked = time.monotonic() if asked is None else asked
+                        if time.monotonic() - asked >= READ_GRACE_S:
+                            return None
+        finally:
+            if proc.returncode != 0:  # still running, or ended badly: a tool it started may be left
+                _kill_group(proc.pid, READ_KILL_S)
     try:
-        data = json.loads(proc.stdout)
+        cap = json.loads(out) if proc.returncode == 0 else None
     except ValueError:
-        return True, "usage JSON unreadable; proceeding", {}
-    if reading is not None:
-        reading.update(_quota_reading(data))
-    windows_out: Dict[str, dict] = {}
-    for win in _extract_windows(data):
-        if _is_partner_window(win):
-            continue
-        rem = win.get("remaining_fraction")
-        name = str(win.get("id") or win.get("name") or win.get("window") or "quota")
-        if isinstance(rem, (int, float)) and not isinstance(rem, bool):
-            windows_out[name] = {"utilization": round(1.0 - float(rem), 4)}
-            if rem < min_remaining:
-                reset = win.get("reset_time") or "unknown reset"
-                return (
-                    False,
-                    f"low agy gemini quota on {name}: {rem:.2f} < {min_remaining:.2f} (reset: {reset})",
-                    {"agy": {"seen_at": time.time(), "windows": windows_out}},
-                )
-    usage = {"agy": {"seen_at": time.time(), "windows": windows_out}} if windows_out else {}
-    return True, "gemini quota ok", usage
+        cap = None
+    if cap is None:
+        if stop():
+            return None
+        print(f"factory: the capacities could not be read (exit {proc.returncode})", file=sys.stderr)
+        return capacity.gather("", "", os.environ, now)  # no tool is run: only what is remembered of Vibe
+    for reading in (cap["agy"], cap["agy_claude"], cap["claude"]):
+        for window in (reading or {"windows": {}})["windows"].values():
+            at = window["resets_at"]
+            if at is not None and not 0 < at <= now + MAX_RESET_AHEAD_S:
+                window["resets_at"] = None
+    return cap
+
+
+def _quota_after(agy_bin: str, stop: Callable[[], bool] = lambda: False) -> Optional[Dict[str, dict]]:
+    """For the record only: None unless read now, never the reading remembered from before the session."""
+    now = time.time()
+    cap = _read_capacities(agy_bin, "", now, stop, max_age_s=0)
+    raw = cap and cap["agy_raw"]
+    return raw["windows"] if raw and raw["t"] >= now else None
+
+
+def _stopping(fdir: Path) -> bool:
+    return _STOP_REQUESTED or pause_requested(fdir)
+
+
+def _vibe_bin(a: argparse.Namespace) -> str:
+    return _find_bin(a.vibe, "FACTORY_VIBE", "vibe")
+
+
+def _policy(a: argparse.Namespace, repo: Path) -> dict:
+    policy = staffing.load_policy(repo)
+    if policy["problem"]:
+        print(f"factory: {policy['problem']}", file=sys.stderr)
+    if a.min_quota is not None:
+        policy["reserves"]["agy"] = {"weekly": a.min_quota, "five_hour": a.min_quota}
+    return policy
+
+
+def _capacities(a: argparse.Namespace, fdir: Path, now: float) -> Optional[dict]:
+    return _read_capacities(_find_bin(a.agy, "FACTORY_AGY", "agy"), _find_bin(a.claude, "FACTORY_CLAUDE", "claude"),
+                            now, lambda: _stopping(fdir))
+
+
+def _apply_decision(
+    a: argparse.Namespace, fdir: Path, slug: str, policy: dict, cap: dict, now: float, decision: dict,
+) -> object:
+    """Put a staffing decision in state.json: None to go on, "interrupted", or the decision of a hold, written as such."""
+    until = decision["until"] if decision["until"] and decision["until"] > now else None
+    usage, limits = capacity.state_figures(cap, policy["reserves"])
+    state = _read_json(fdir / "state.json", {})
+    offered = contractor.standing(policy, cap["vibe"], lambda: _vibe_bin(a))
+    _patch_state(
+        fdir, usage={**state.get("usage", {}), **usage}, limits={**state.get("limits", {}), **limits},
+        staffing={"t": now, "who": decision["who"], "reason": decision["reason"], "until": until,
+                  "contractor": offered},
+    )
+    if _stopping(fdir):
+        return "interrupted"
+    held = state.get("status") == "sleeping"  # one notice per series of holds, one when it ends
+    if decision["who"] != "hold":
+        if held:
+            _notify(fdir, slug, "resumed", decision["reason"])
+        return None
+    tail = f" (reset: {utc_iso(until)})" if until else "; checked again every 5 minutes"
+    msg = f"paused: {decision['reason'].rstrip('.')}{tail}"
+    _write_state(fdir, slug, "sleeping", msg, failures=_failures(fdir)["count"])
+    if not held:
+        _notify(fdir, slug, "hold", msg)
+        print(f"factory: {msg}")
+    return dict(decision, until=until)
+
+
+def _gate(
+    a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, worker: str,
+    guard: Callable[[], None],
+) -> Tuple[object, dict]:
+    """Before a session of `worker` ("agy" or "claude"): (None, capacities) to go on, (the decision, ...) to hold,
+    ("interrupted", ...) when a pause or a signal came during the readings ({} when it cut them short)."""
+    slug, m = a.slug or store.slug, store.current()
+    assert m is not None
+    policy = _policy(a, repo)
+    now = time.time()
+    cap = _capacities(a, fdir, now)
+    if cap is None:
+        return "interrupted", {}
+    guard()  # the readings take a while: write nothing into a folder that was replaced meanwhile
+    if worker == "claude":
+        decision = staffing.staff_client(cap, policy, now)
+    else:
+        new = (m["round"] == 1 and m["state"] in ("research", "ready-for-engineering", "ready-for-shop")
+               and not m.get("engineering_conversation_id") and "orders" not in m)
+        expected = staffing.expected_cost(_read_runs(fdir), store.done_ids(), policy)
+        decision = staffing.staff_engineer(cap, policy, now, new_milestone=new, expected=expected)
+    return _apply_decision(a, fdir, slug, policy, cap, now, decision), cap
+
+
+def _staff_order(
+    a: argparse.Namespace, fdir: Path, slug: str, policy: dict, guard: Callable[[], None], order: dict,
+) -> object:
+    """Who does one work order: "interrupted", or the decision (a hold is already written)."""
+    now = time.time()
+    cap = _capacities(a, fdir, now)
+    if cap is None:
+        return "interrupted"
+    guard()
+    decision = staffing.staff_order(cap, policy, now, order)
+    return _apply_decision(a, fdir, slug, policy, cap, now, decision) or decision
+
+
+def _offer(a: argparse.Namespace, repo: Path, fdir: Path, slug: str, m: dict) -> bool:
+    """Write or remove contractor.md. State says ready only when the offer was really made."""
+    offered = contractor.offer(repo, m, staffing.load_policy(repo), lambda: _vibe_bin(a),
+                               lambda kind, text: _notify(fdir, slug, kind, text))
+    state = _read_json(fdir / "state.json", {}).get("staffing")
+    said = state.get("contractor") if isinstance(state, dict) else None
+    if not offered and isinstance(said, dict) and said.get("ready"):
+        now = time.time()
+        held = capacity.gather("", "", os.environ, now)["vibe"]
+        held = held or {"kind": "batches", "reason": contractor.NO_BATCH, "until": now}
+        _patch_state(fdir, staffing={**state, "contractor": {**said, **held, "ready": False}})
+    return offered
+
+
+def _contractor_ctx(
+    a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, sroot: Path, guard: Callable[[], None],
+) -> contractor.Ctx:
+    slug = a.slug or store.slug
+    policy = _policy(a, repo)
+
+    def needs_user(why: str) -> None:
+        _write_state(fdir, slug, "needs-user", why)
+        _notify(fdir, slug, "needs-user", why)
+
+    return contractor.Ctx(
+        repo=repo, slug=slug, store=store, sroot=sroot, policy=policy,
+        vibe_bin=lambda: _vibe_bin(a),
+        run=_run_session,
+        claude_bin=lambda: _find_bin(a.claude, "FACTORY_CLAUDE", "claude"),
+        claude=lambda claude_bin, prompt, cwd, timeout_s, write, prefix: _run_claude(
+            claude_bin, prompt, contractor.BACKUP_MODEL, contractor.BACKUP_EFFORT, cwd, timeout_s, write=write,
+            prefix=prefix, sealed=(repo, sroot, factory_home())),
+        staff=lambda order: _staff_order(a, fdir, slug, policy, guard, order),
+        running=lambda message, step: _write_state(fdir, slug, "running", message, step=step),
+        tell=lambda run, notice: _tell(fdir, slug, run, notice),
+        notify=lambda kind, text: _notify(fdir, slug, kind, text),
+        needs_user=needs_user,
+        guard=guard,
+        stop=lambda: _stopping(fdir),
+    )
 
 
 def _run_claude(
     claude_bin: str, prompt: str, model: str, effort: str, cwd: Path, timeout_s: int,
-    *, write: Sequence[str], read: Sequence[Path] = (),
+    *, write: Sequence[str], read: Sequence[Path] = (), prefix: Sequence[str] = (), sealed: Sequence[Path] = (),
 ) -> Tuple[bool, str, dict]:
     """One Client session. `dontAsk` refuses whatever is not listed, so it writes only `write` (absolute paths or `/**`
     globs) and reads only `cwd` and `read`. It loads no project settings: Engineering can write those, hooks included.
-    The third value is the session's {"tokens", "cost_usd"}, also for a failed one that reported them."""
+    The third value is the session's {"tokens", "cost_usd"}, also for a failed one that reported them.
+
+    `sealed` is for a session in a folder whose files nobody vouches for (the Claude Code backup): no CLAUDE.md, memory,
+    skill, plugin or hook at all, and those folders are refused by name on top. `prefix` runs the session supervised."""
     rules = [f"Edit(/{p})" for p in write] + [f"Read(/{p})" for p in read]
     argv = [
-        claude_bin, "-p", prompt,
+        *prefix, claude_bin, "-p", prompt,
         "--model", model,
         "--effort", effort,
         "--output-format", "json",
@@ -355,11 +472,16 @@ def _run_claude(
         "--strict-mcp-config",
         "--no-session-persistence",
         "--tools", CLIENT_TOOLS,
-        "--allowedTools", *rules,
     ]
+    if rules:  # without a value the option would take the next one as its rule
+        argv += ["--allowedTools", *rules]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", npm_config_yes="false")
     env.pop("CLAUDE_EFFORT", None)
     env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+    if sealed:
+        hidden = [f"{tool}(/{os.path.realpath(p)}/**)" for p in sealed for tool in ("Read", "Edit")]
+        argv += ["--safe-mode", "--disallowedTools", *hidden]
+        env.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     proc = _run_session(argv, cwd, env, timeout_s)
     try:
         data = json.loads(proc.stdout)
@@ -463,18 +585,26 @@ def _run_agy(
     return True, text, new_cid, tokens
 
 
-def _previous_total(fdir: Path, conversation_id: str) -> Optional[int]:
-    """The `tokens_total` last recorded for this conversation."""
+def _read_runs(fdir: Path) -> List[dict]:
     try:
         lines = (fdir / "runs.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
-        return None
-    for line in reversed(lines):
+        return []
+    out: List[dict] = []
+    for line in lines:
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and rec.get("conversation_id") == conversation_id:
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def _previous_total(fdir: Path, conversation_id: str) -> Optional[int]:
+    """The `tokens_total` last recorded for this conversation."""
+    for rec in reversed(_read_runs(fdir)):
+        if rec.get("conversation_id") == conversation_id:
             total = rec.get("tokens_total")
             if isinstance(total, int):
                 return total
@@ -546,24 +676,38 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
     )
 
 
-def _engineering_prompt(repo: Path, m: Dict[str, object], rejected: bool, *, has_answers: bool = False) -> str:
+def _engineering_prompt(
+    repo: Path, m: Dict[str, object], rejected: bool, *, has_answers: bool = False, offered: bool = False,
+) -> str:
     ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if has_answers else ""
-    clarify = (
-        f" If blocked by ambiguous or contradictory requirements, write concrete options to "
-        f"{HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification instead of guessing."
-    )
+    contractor_note = OFFERED if offered else ""
     if rejected:
         return (
             f"Remediate milestone {m['id']} (round {m['round']}) in {repo}. "
             f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}.{ans} "
             "You own all engineering decisions. Fix root causes cleanly, keep protected files untouched, "
-            f"commit your changes, and mark delivered.{clarify}{COMMAND_LIMITS}"
+            f"commit your changes, and mark delivered.{BLOCKED}{contractor_note}{COMMAND_LIMITS}"
         )
     return (
         f"Deliver milestone {m['id']} in {repo}. "
         f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}.{ans} "
         f"Work on branch factory/{m['id']}. You own all engineering decisions. "
-        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered.{clarify}{COMMAND_LIMITS}"
+        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
+        f"{BLOCKED}{contractor_note}{COMMAND_LIMITS}"
+    )
+
+
+def _orders_done_prompt(repo: Path, m: Dict[str, object], *, has_answers: bool, offered: bool) -> str:
+    ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if has_answers else ""
+    verdict = f" {HANDOFF_DIR}/{VERDICT_FILE}," if int(m["round"]) > 1 else ""
+    return (
+        f"Go on with milestone {m['id']} (round {m['round']}) in {repo}: your work orders are back. "
+        f"Read {HANDOFF_DIR}/{work_orders.ORDERS_DIR}/{work_orders.RESULTS_FILE}, {HANDOFF_DIR}/{BRIEF_FILE},{verdict} "
+        f"{CHARTER_PATH}, and {SPEC_PATH}.{ans} "
+        f"Work on branch factory/{m['id']}. You own all engineering decisions. "
+        "Check every change and finding yourself before you rely on it, do what came back undone, then deliver. "
+        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
+        f"{BLOCKED}{OFFERED if offered else ''}{COMMAND_LIMITS}"
     )
 
 
@@ -581,8 +725,9 @@ def _check_same_repo(repo: Path, fdir: Path, lock, store: MilestoneStore) -> Non
 
 def _step_once(
     a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, sroot: Path, guard: Callable[[], None],
-) -> str:
-    """Execute one state transition. Returns: continue | waiting | quota-paused | needs-user | done | failed."""
+) -> object:
+    """Execute one state transition. Returns: continue | waiting | needs-user | done | failed | interrupted, or the
+    decision (a dict) of a hold."""
     slug = a.slug or store.slug
     m = store.current()
     if m is None:
@@ -595,12 +740,20 @@ def _step_once(
     state = str(m["state"])
     mid = str(m["id"])
     rnd = int(m["round"])
+    if state != "orders-ready" and contractor.leave_batch(m):
+        store.save()
 
     if state == "needs-user":
         msg = f"{mid} needs user intervention (see {HANDOFF_DIR}/{VERDICT_FILE})"
         _write_state(fdir, slug, "needs-user", msg)
         _notify(fdir, slug, "needs-user", msg)
         return "needs-user"
+
+    if state in ("spec", "scenarios", "needs-clarification"):  # the Client's sessions; verify is never gated
+        _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")  # a missing program is an error, not a reason to wait
+        blocked, _ = _gate(a, repo, fdir, store, "claude", guard)
+        if blocked:
+            return blocked
 
     if state == "research":
         if a.mode == "interactive":
@@ -616,12 +769,10 @@ def _step_once(
             _notify(fdir, slug, "sandbox-refused", sb_err)
             print(f"factory: {sb_err}", file=sys.stderr)
             return "needs-user"
-        quota_start: Dict[str, dict] = {}
-        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ, quota_start)
-        if not ok_q:
-            _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
-            print(f"factory: paused — {reason}")
-            return "quota-paused"
+        blocked, cap = _gate(a, repo, fdir, store, "agy", guard)
+        if blocked:
+            return blocked
+        quota_start: Dict[str, dict] = (cap["agy_raw"] or {}).get("windows") or {}
         key = f"{mid}:research:{rnd}"
         started = time.time()
         _write_state(
@@ -629,7 +780,6 @@ def _step_once(
             step={"key": key, "kind": "research", "ticket": mid, "role": "engineering",
                   "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
                   "attempt": rnd, "started": started},
-            usage=usage,
         )
         ok, out, new_cid, tokens = _run_agy(
             agy_bin,
@@ -643,7 +793,7 @@ def _step_once(
             conversation_id=str(m.get("engineering_conversation_id") or ""),
             timeout_s=a.step_timeout_s,
         )
-        quota_end = _read_quota(agy_bin, os.environ)
+        quota_end = _quota_after(agy_bin, lambda: _STOP_REQUESTED or pause_requested(fdir))
         guard()
         figures = _agy_figures(
             fdir, str(m.get("engineering_conversation_id") or ""), new_cid, tokens, quota_start, quota_end
@@ -754,10 +904,14 @@ def _step_once(
         store.prepare_handoff(reqs, snapshot_baseline(repo))
         return "continue"
 
-    if state in ("ready-for-engineering", "ready-for-shop", "rejected"):
+    if state == "orders-ready":
+        return contractor.step(_contractor_ctx(a, repo, fdir, store, sroot, guard), m)
+
+    if state in ("ready-for-engineering", "ready-for-shop", "rejected", "orders-done"):
         rejected = state == "rejected"
         if a.mode == "interactive":
-            skill = "/remediate" if rejected else "/craft"
+            skill = "/remediate" if rejected or (state == "orders-done" and rnd > 1) else "/craft"
+            _offer(a, repo, fdir, slug, m)
             msg = f"{mid} ({state}, round {rnd}) ready for Antigravity Orchestrator: run {skill}"
             _write_state(fdir, slug, "stopped", msg)
             print(f"factory: {msg}")
@@ -770,12 +924,10 @@ def _step_once(
             _notify(fdir, slug, "sandbox-refused", sb_err)
             print(f"factory: {sb_err}", file=sys.stderr)
             return "needs-user"
-        quota_start: Dict[str, dict] = {}
-        ok_q, reason, usage = check_gemini_quota(agy_bin, a.min_quota, os.environ, quota_start)
-        if not ok_q:
-            _write_state(fdir, slug, "sleeping", f"paused: {reason}", usage=usage)
-            print(f"factory: paused — {reason}")
-            return "quota-paused"
+        blocked, cap = _gate(a, repo, fdir, store, "agy", guard)
+        if blocked:
+            return blocked
+        quota_start: Dict[str, dict] = (cap["agy_raw"] or {}).get("windows") or {}
         key = f"{mid}:engineer:{rnd}"
         started = time.time()
         _write_state(
@@ -783,12 +935,14 @@ def _step_once(
             step={"key": key, "kind": "engineer", "ticket": mid, "role": "engineering",
                   "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
                   "attempt": rnd, "started": started},
-            usage=usage,
         )
         has_answers = (handoff_dir(repo) / ANSWERS_FILE).is_file()
+        offered = _offer(a, repo, fdir, slug, m)
+        prompt = (_orders_done_prompt(repo, m, has_answers=has_answers, offered=offered) if state == "orders-done"
+                  else _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers, offered=offered))
         ok, out, new_cid, tokens = _run_agy(
             agy_bin,
-            _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers),
+            prompt,
             repo,
             model=a.agy_model,
             effort=a.agy_effort,
@@ -803,7 +957,7 @@ def _step_once(
         ):
             ok, out, new_cid, tokens = _run_agy(
                 agy_bin,
-                _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers),
+                prompt,
                 repo,
                 model=a.agy_fallback_model,
                 effort=a.agy_effort,
@@ -813,7 +967,7 @@ def _step_once(
                 conversation_id=str(m.get("engineering_conversation_id") or ""),
                 timeout_s=a.step_timeout_s,
             )
-        quota_end = _read_quota(agy_bin, os.environ)
+        quota_end = _quota_after(agy_bin, lambda: _STOP_REQUESTED or pause_requested(fdir))
         guard()
         figures = _agy_figures(
             fdir, str(m.get("engineering_conversation_id") or ""), new_cid, tokens, quota_start, quota_end
@@ -830,6 +984,8 @@ def _step_once(
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
             return "failed"
         if m.get("state") == "needs-clarification" and (handoff_dir(repo) / QUESTIONS_FILE).is_file():
+            return "continue"
+        if m.get("state") == "orders-ready" and contractor.has_orders(repo, m):
             return "continue"
         store.mark_state("delivered")
         return "continue"
@@ -902,6 +1058,7 @@ def _step_once(
             git(repo, "add", MAP_PATH)
             git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Factory-Accepted: {mid}")
             store.accept("Automated Client verify passed all checks.")
+            work_orders.archive(repo, mid)
             print(f"factory: accepted {mid} (round {rnd})")
             return "continue"
         lines = [f"# Client Verdict — {mid} (round {rnd})", "", "**Status:** REJECTED", ""]
@@ -947,6 +1104,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     if lock is None:
         print("factory: another dispatcher holds .factory/lock", file=sys.stderr)
         return 75
+    awake = hold.Awake()
     try:
         store = MilestoneStore(repo)
         slug = a.slug or store.slug
@@ -959,7 +1117,16 @@ def cmd_run(a: argparse.Namespace) -> int:
         def guard() -> None:
             _check_same_repo(repo, fdir, lock, store)
 
-        for _ in range(a.max_steps):
+        def beat() -> None:
+            guard()
+            _patch_state(fdir, last_beat=time.time())
+
+        def stop() -> bool:
+            return _STOP_REQUESTED or pause_requested(fdir)
+
+        awake.start()
+        steps = 0
+        while steps < a.max_steps:
             guard()
             if _STOP_REQUESTED:
                 _write_state(fdir, slug, "stopped", "stopped by signal")
@@ -982,11 +1149,21 @@ def cmd_run(a: argparse.Namespace) -> int:
             if outcome == "failed" and _STOP_REQUESTED:
                 _write_state(fdir, slug, "stopped", "stopped by signal")
                 return 0
-            if outcome in ("done", "waiting", "quota-paused", "needs-user"):
+            if isinstance(outcome, dict):  # a hold: neither a step nor a failure
+                if a.hold == "exit":
+                    return 0
+                awake.stop()
+                hold.wait(hold.wait_s(outcome["until"], time.time()), beat=beat, stop=stop)
+                awake.start()
+                continue
+            if outcome == "interrupted":  # the top of the loop says why
+                continue
+            if outcome in ("done", "waiting", "needs-user"):
                 return 0
             if outcome == "failed":
                 return _count_failure(fdir, slug, repo, key)
             (fdir / FAILURES_FILE).unlink(missing_ok=True)
+            steps += outcome != "order"  # work orders have limits of their own
         _write_state(fdir, slug, "stopped", f"reached max-steps ({a.max_steps})")
         return 0
     except RepoChanged as exc:
@@ -995,6 +1172,7 @@ def cmd_run(a: argparse.Namespace) -> int:
               file=sys.stderr, flush=True)
         return 0
     finally:
+        awake.stop()
         lock.close()
 
 
@@ -1025,7 +1203,9 @@ def cmd_pause(a: argparse.Namespace) -> int:
         return 0
     request_pause(fdir)
     step = state.get("step")
-    if status == "running" and isinstance(step, dict) and step.get("key"):
+    if status == "running" and isinstance(step, dict) and step.get("kind") == "order":
+        print("pause asked: the contractor's attempt is stopped and the run stops within seconds")
+    elif status == "running" and isinstance(step, dict) and step.get("key"):
         print(f"pause asked: {step['key']} finishes first, then the run stops")
     elif status == "sleeping":
         print("pause asked: the run is waiting and stops within seconds")
@@ -1071,6 +1251,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--scenarios-dir")
     r.add_argument("--claude")
     r.add_argument("--agy")
+    r.add_argument("--vibe")
     r.add_argument("--agy-model")
     r.add_argument("--agy-fallback-model")
     r.add_argument("--agy-effort")
@@ -1078,7 +1259,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--worker-wrapper")
     r.add_argument("--no-agy-sandbox", action="store_true", help="Disable macOS Seatbelt sandbox and Turbo flags")
     r.add_argument("--skip-canary", action="store_true", help="Skip canary verification check (still runs Seatbelt + free probe)")
-    r.add_argument("--min-quota", type=float, default=DEFAULT_MIN_QUOTA)
+    r.add_argument("--min-quota", type=float, help="Both AGY Gemini reserves for this run (share left, 0 to 1)")
+    r.add_argument("--hold", choices=("wait", "exit"), default="wait", help="When capacity is low: wait, or exit 0")
     r.add_argument("--max-steps", type=int, default=40)
     r.add_argument("--step-timeout-s", type=int, default=1800)
     r.set_defaults(fn=cmd_run)

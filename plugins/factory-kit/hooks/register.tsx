@@ -19,7 +19,7 @@ const DEFAULT_REPO = '.'
 
 // The reference is spelled in literals so the engine can list what the module reads. Change the shape tag
 // when FactoryPanel changes: a stored value outlives a reload.
-const panel = atom({ plugin: 'factory-kit', key: 'panel' } as const, null as FactoryPanel | null, { shape: 'panel-1' })
+const panel = atom({ plugin: 'factory-kit', key: 'panel' } as const, null as FactoryPanel | null, { shape: 'panel-2' })
 
 // Not drawn from, so not state: a reload forgets them, which only costs one more open.
 let timer: Timer | null = null

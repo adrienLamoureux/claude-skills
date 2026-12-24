@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fake `claude` and `agy` CLI binaries for testing dispatcher.py without spending quota.
+"""Fake `claude`, `agy` and `vibe` CLI binaries for testing dispatcher.py without spending quota.
 
 Behavior is controlled by FAKE_CLI_SCENARIO (path to a JSON file) and optional FAKE_CLI_LOG.
 """
@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -53,29 +55,97 @@ def _commit(cwd: Path, message: str) -> None:
     )
 
 
+def _option(argv: list, name: str) -> str:
+    return argv[argv.index(name) + 1]
+
+
+def _garble(step: dict) -> None:
+    """With `garbled`: a byte that is not UTF-8 on both outputs."""
+    if step.get("garbled"):
+        for stream in (sys.stdout, sys.stderr):
+            stream.buffer.write(b"\xff\n")
+            stream.flush()
+
+
+def _vibe(argv: list, scenario: dict, scenario_path: str) -> int:
+    """One `vibe` run: `vibe_calls` in turn, then `vibe`. It writes into --workdir and --output-dir."""
+    counter = Path(f"{scenario_path}.vibe_count")  # not under the workdir: that folder is removed after each run
+    count = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+    counter.write_text(str(count + 1), encoding="utf-8")
+    calls = scenario.get("vibe_calls", [])
+    step = calls[count] if count < len(calls) else scenario.get("vibe", {})
+    work, out = Path(_option(argv, "--workdir")), Path(_option(argv, "--output-dir"))
+    _log({
+        "tool": "vibe", "argv": argv, "cwd": str(Path.cwd()),
+        "prompt": Path(_option(argv, "--prompt-file")).read_text(encoding="utf-8"),
+        "env": {k: v for k, v in os.environ.items() if k.startswith(("VIBE_", "MISTRAL_"))},
+        "seen": {rel: (work / rel).read_text(encoding="utf-8") for rel in step.get("read", [])},
+    })
+    _write_files(work, step.get("files", {}))
+    for path, content in step.get("outside", {}).items():  # something else happens to the product meanwhile
+        Path(path).write_text(content, encoding="utf-8")
+    if step.get("leave"):  # exits and leaves a child running: writes its pid
+        left = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        Path(step["leave"]).write_text(f"{left.pid}\n", encoding="utf-8")
+    if step.get("hang"):  # ignores SIGTERM, with a child and one in a session of its own: writes the pids, then waits
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        child = subprocess.Popen(["sleep", "60"])
+        apart = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        Path(step["hang"]).write_text(f"{os.getpid()} {child.pid} {apart.pid}\n", encoding="utf-8")
+        child.wait()
+        time.sleep(60)
+    export = step.get("export", {"outcome": "finished", "cost_usd": 0.0, "usage": {
+        "input_tokens": 30, "cached_input_tokens": 10, "output_tokens": 5, "total_tokens": 35}})
+    if export is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(export).encode("utf-8")
+        if step.get("garbled"):
+            data = data.replace(b"{", b'{"note": "\xff", ', 1)
+        (out / "export.json").write_bytes(data)
+    _garble(step)
+    if step.get("stderr"):
+        print(step["stderr"], file=sys.stderr)
+    print(step.get("text", "done"))
+    return int(step.get("exit", 0))
+
+
 def main() -> int:
     argv = sys.argv[1:]
     cwd = Path.cwd()
     scenario_path = os.environ.get("FAKE_CLI_SCENARIO")
     scenario = json.loads(Path(scenario_path).read_text(encoding="utf-8")) if scenario_path else {}
 
+    if "--prompt-file" in argv:
+        return _vibe(argv, scenario, str(scenario_path))
+
     if argv == ["--version"]:
         print("fake-agy 1.0.0")
         return 0
 
     if len(argv) >= 2 and argv[0] == "usage" and "--json" in argv:
-        usage = scenario.get(
-            "usage",
-            {"windows": [{"name": "five_hour", "remaining_fraction": 0.85, "reset_time": "2099-01-01T00:00:00Z"}]},
-        )
+        # A reset within a week, in whole days, so that two calls of one test give the same time.
+        reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((time.time() // 86400 + 6) * 86400))
+        usage = scenario.get("usage", {"windows": [
+            {"name": "five_hour", "remaining_fraction": 0.85, "reset_time": reset},
+            {"name": "gemini-weekly", "remaining_fraction": 0.90, "reset_time": reset},
+        ]})
+        if scenario.get("usage_calls"):  # one answer per call, then `usage` again
+            counter = Path(f"{scenario_path}.usage_count")
+            count = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+            counter.write_text(str(count + 1), encoding="utf-8")
+            usage = (scenario["usage_calls"][count:] or [usage])[0]
         print(json.dumps(usage))
-        return 0
+        return int(scenario.get("usage_exit", 0))
 
     prompt = ""
     if "-p" in argv:
         idx = argv.index("-p")
         if idx + 1 < len(argv):
             prompt = argv[idx + 1]
+    if prompt == "/usage":  # Claude Code's own command: no session, so not logged
+        text = "Current session: 2% used\nCurrent week (all models): 10% used\n"
+        print(json.dumps({"result": scenario.get("claude_usage", text)}))
+        return 0
     model = ""
     if "--model" in argv:
         idx = argv.index("--model")
@@ -112,6 +182,7 @@ def main() -> int:
             _write_files(cwd, step["files"], client_argv=argv)
         if step.get("stderr"):
             print(step["stderr"], file=sys.stderr)
+        _garble(step)
         print(json.dumps({"result": step.get("text", "ok"), **step.get("extra", {})}))
         return int(step.get("exit", 0))
 

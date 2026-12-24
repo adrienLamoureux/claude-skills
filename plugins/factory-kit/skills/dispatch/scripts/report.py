@@ -1,4 +1,4 @@
-"""factory-kit run report (contract C4): usage, progress and the last operations, from .factory.
+"""factory-kit run report (contract C4): capacity, progress, who did what and the last operations, from .factory.
 
   build(repo, last, now) -> dict    the JSON `track.py report --json` prints
   render(rep) -> str                the text `track.py report` prints
@@ -28,6 +28,9 @@ TAIL_BYTES = 256 * 1024
 STATUSES = ("running", "sleeping", "paused", "needs-user", "done", "stopped")
 TOKEN_KEYS = ("input", "cache_write", "cache_read", "output")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# The ids of runs.jsonl and state.json as a person reads them; the JSON keeps the ids.
+NAMES = {"claude": "Claude Code", "agy": "AGY Gemini", "agy-claude": "AGY Claude", "vibe": "Vibe",
+         "claude-backup": "Claude Code (backup)"}
 
 
 # ---- tolerant readers
@@ -187,7 +190,7 @@ def _progress(fdir: Path):
 
 def _defaults(backend: str) -> dict:
     if backend == "claude":
-        return {"five_hour": 0.85, "seven_day": 0.70}
+        return {"five_hour": 0.80, "seven_day": 0.75}
     return {}
 
 
@@ -210,6 +213,31 @@ def _windows(state: dict, fdir: Path, now: float) -> list:
                         "resets_in_s": round(resets - now, 1) if resets else None,
                         "seen_age_s": round(now - seen, 1) if seen else None})
     return out
+
+
+def _in(t, now: float):
+    t = _num(t)
+    return round(t - now, 1) if t else None
+
+
+def _staffing(state: dict, now: float):
+    """The last decision on who works, or None: a dispatcher before 1.1.0 wrote none."""
+    raw = state.get("staffing")
+    if not isinstance(raw, dict):
+        return None
+    con = raw.get("contractor")
+    if isinstance(con, dict):
+        con = {"on": con.get("on") is True, "ready": con.get("ready") is True, "kind": _str(con.get("kind")) or "",
+               "reason": _str(con.get("reason")) or "", "until_in_s": _in(con.get("until"), now)}
+    else:
+        con = None
+    return {"who": _str(raw.get("who")) or "", "reason": _str(raw.get("reason")) or "",
+            "until_in_s": _in(raw.get("until"), now), "contractor": con}
+
+
+def _worker(line: dict) -> str:
+    backend = _str(line.get("backend")) or ""
+    return "claude-backup" if backend == "claude" and line.get("role") == "contractor" else backend
 
 
 def _at(t: float) -> str:
@@ -237,6 +265,7 @@ def _sessions(fdir: Path) -> list:
         runs.append({"key": _str(line.get("key")) or "", "ticket": _str(line.get("ticket")),
                      "role": _str(line.get("role")), "model": _str(line.get("model")),
                      "effort": _str(line.get("effort")), "t": end or start or 0.0,
+                     "worker": _worker(line), "order": _str(line.get("order")) or "",
                      "duration_s": round(end - start, 1) if start and end else None,
                      "cost_usd": _num(line.get("cost_usd")), "tokens": tokens,
                      "outcome": _str(line.get("outcome")) or ""})
@@ -253,7 +282,8 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
     requested = pause_requested(fdir)
     runs = _sessions(fdir)
     ops = [_op("session", r["key"], r["ticket"], r["t"], r["outcome"], role=r["role"], model=r["model"],
-               effort=r["effort"], duration_s=r["duration_s"], cost_usd=r["cost_usd"], tokens=r["tokens"])
+               effort=r["effort"], duration_s=r["duration_s"], cost_usd=r["cost_usd"], tokens=r["tokens"],
+               detail=f"order {r['order']}" if r["order"] else "")
            for r in runs]
     for g in _jsonl(fdir / "gates.jsonl"):
         ops.append(_op("gate", _str(g.get("key")) or "", _str(g.get("ticket")), _num(g.get("t")) or 0.0,
@@ -277,6 +307,7 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
                      "pending": requested and status in ("running", "sleeping")},
            "tickets": tickets, "milestones": milestones, "totals": _group("total", runs),
            "by_role": _groups(runs, "role"), "by_model": _groups(runs, "model"),
+           "by_worker": _groups(runs, "worker"), "staffing": _staffing(state, now),
            "windows": _windows(state, fdir, now), "operations": ops[:last]}
     return _clean(rep, f"{repo}.scenarios")
 
@@ -325,6 +356,32 @@ def _group_text(g: dict) -> str:
     return line
 
 
+def _name(ident: str) -> str:
+    return NAMES.get(ident, ident)
+
+
+def _contractor_text(con: dict) -> str:
+    if not con["on"]:
+        return "off"
+    if con["ready"]:
+        return "ready"
+    if con["kind"] == "batches":  # nothing is wrong with Vibe, and no order of this round will ask it
+        return "not offered: no batch of work orders is left in this round, offered again in the next round or milestone"
+    s = con["until_in_s"]
+    again = ("not asked again until you run capacity.py vibe-clear" if s is None else
+             "asked again at the next order" if s <= 0 else f"asked again in {_span(s)}")
+    return f"not available: {con['reason'].rstrip('.')}, {again}"
+
+
+def _staffing_lines(st) -> list:
+    if not st:
+        return []
+    lines = [f"who works: {st['reason']}"]
+    if st["contractor"]:
+        lines.append(f"contractor: {_contractor_text(st['contractor'])}")
+    return lines
+
+
 def render(rep: dict) -> str:
     out = [f"status: {rep['status']} | {rep['message']}"]
     s = rep["step"]
@@ -340,17 +397,18 @@ def render(rep: dict) -> str:
     t = rep["tickets"]
     out.append(f"tickets: {t['done']} of {t['total']} done, {t['dropped']} dropped, "
                f"{t['needs_user']} need you, {t['open']} open")
+    out += _staffing_lines(rep["staffing"])
     for w in rep["windows"]:
-        line = f"usage {w['backend']} {w['name']}: {_pct(w['utilization'])}"
+        line = f"usage {_name(w['backend'])} {w['name']}: {_pct(w['utilization'])}"
         if w["limit"] is not None:
             line += f" of a {_pct(w['limit'])} limit" + (" (from config.json)" if w["limit_source"] == "config" else "")
         r = w["resets_in_s"]
         out.append(line + ("" if r is None else ", reset since the last reading" if r < 0
                            else f", resets in {_span(r)}"))
     out.append("total: " + _group_text(rep["totals"]))
-    for label, key in (("by role", "by_role"), ("by model", "by_model")):
+    for label, key in (("by worker", "by_worker"), ("by role", "by_role"), ("by model", "by_model")):
         out.append(f"{label}: " + ("none" if not rep[key] else "; ".join(
-            f"{g['name']} {_group_text(g)}" for g in rep[key])))
+            f"{_name(g['name']) if key == 'by_worker' else g['name']} {_group_text(g)}" for g in rep[key])))
     out.append("last operations:")
     for o in rep["operations"]:
         extra = " ".join(x for x in (o["model"], o["detail"]) if x)
