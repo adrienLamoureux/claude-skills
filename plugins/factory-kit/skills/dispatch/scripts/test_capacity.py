@@ -187,6 +187,7 @@ class Vibe(Case):
                 ("infrastructure_failure", None, "monthly allowance reached", "limit"),
                 ("config_error", "invalid_api_key", "bad", "signin"),
                 ("infrastructure_failure", None, "401: please sign in", "signin"),
+                ("config_error", "sign_in_expired", "renew it", "signin"),
                 ("usage_error", None, "no such flag", "setup"), ("config_error", None, "x", "setup"),
                 ("aborted", None, "request 14290 failed", "unknown"), (None, None, "", "unknown")):
             rows.append((outcome, code, message, "unavailable", kind))
@@ -209,6 +210,33 @@ class Vibe(Case):
         self.assertEqual(capacity.gather("", "", {}, NOW)["vibe"],
                          {"until": NOW + 1800, "kind": "unknown", "reason": "r"})
         self.assertIsNone(capacity.gather("", "", {}, NOW + 1800)["vibe"])
+
+    def test_a_lost_sign_in_holds_until_a_newer_one_is_saved(self) -> None:
+        tokens = self.home / "user/.vibe/factory-kit/oidc_tokens.json"
+        with mock.patch.dict(os.environ, {"HOME": str(self.home / "user")}):
+            for kind, saved_at, held in (("signin", None, True), ("signin", NOW - 1, True), ("signin", NOW + 1, False),
+                                         ("plan", NOW + 1, True)):
+                capacity.vibe_refused(kind, "r", NOW)
+                if saved_at is not None:
+                    tokens.parent.mkdir(parents=True, exist_ok=True)
+                    tokens.touch()
+                    os.utime(tokens, (saved_at, saved_at))
+                self.assertEqual(capacity.gather("", "", {}, NOW + 2)["vibe"] is not None, held, (kind, saved_at))
+
+    def test_what_agy_says_about_its_sign_in(self) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        tool = self.home / "agy"
+        for said, code, expected in (("Signed in as x@example.com", 0, "in"), ("Error: not signed in; run it", 1, "out"),
+                                     ("Error: could not verify saved credentials: dial", 1, "offline"),
+                                     ("flag provided but not defined: -status", 2, "")):
+            tool.write_text(f"#!/bin/sh\n[ \"$*\" = 'login --status' ] && echo '{said}' >&2\nexit {code}\n", encoding="utf-8")
+            tool.chmod(0o755)
+            self.assertEqual(capacity.agy_signin(str(tool), os.environ), expected, said)
+        self.assertEqual((capacity.agy_signin("", {}), capacity.agy_signin("/nonexistent/agy", {})), ("", ""))
+        tool.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+        self.assertEqual(capacity.agy_signin(str(tool), os.environ, lambda: True), "")
+        with mock.patch.object(capacity, "SIGNIN_TIMEOUT_S", 0.3):
+            self.assertEqual(capacity.agy_signin(str(tool), os.environ), "offline")
 
     def test_money_ends_only_with_vibe_clear(self) -> None:
         capacity.vibe_refused("money", "paid", NOW)

@@ -15,13 +15,14 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Iterator, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterator, Mapping, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,7 +32,7 @@ from launchd_common import factory_home, utc_iso  # noqa: E402
 from tokens import compact_tokens  # noqa: E402
 
 CAPACITY_FILE, LOCK_FILE, LEDGER_FILE = "capacity.json", "capacity.lock", "vibe-ledger.jsonl"
-AGY_TIMEOUT_S, CLAUDE_TIMEOUT_S = 30, 60
+AGY_TIMEOUT_S, CLAUDE_TIMEOUT_S, SIGNIN_TIMEOUT_S = 30, 60, 15
 MAX_AGE_S, STALE_S = 120, 1800
 MESSAGE_LIMIT = 500
 PARTNER_MARKERS = ("partner", "third", "3p", "claude", "anthropic", "gpt", "openai")
@@ -47,18 +48,21 @@ REFUSALS = (  # kind, error codes, wording; in the order of the table, after the
     ("plan", (), re.compile(r"plan upgrade|higher plan|requires a plan", re.I)),
     ("rate", ("rate_limit",), re.compile(r"(?<!\d)429(?!\d)|too many requests", re.I)),
     ("limit", ("usage_limit",), re.compile(r"(?<!\d)402(?!\d)|usage limit|allowance|quota|credit", re.I)),
-    ("signin", ("invalid_api_key", "credential_unavailable"), re.compile(r"(?<!\d)401(?!\d)|sign in", re.I)),
+    ("signin", ("invalid_api_key", "credential_unavailable", "sign_in_expired"), re.compile(r"(?<!\d)401(?!\d)|sign in", re.I)),
 )
 # Seconds before Vibe is asked again. None: only `capacity.py vibe-clear` ends it.
 RETRY_S = {"money": None, "unreadable": None, "plan": 86400, "rate": 900, "limit": 21600, "signin": 21600,
            "setup": 86400, "missing": 300, "guard": 21600}  # missing: one run's PATH may lack what another has
 UNKNOWN_RETRY_S, MAX_UNKNOWN_RETRY_S = 1800, 21600  # doubled per strike
+# Vibe renews its sign-in every few minutes and must then save it. In the Keychain it could not under its lock, so the
+# factory has a Vibe home of its own, with the sign-in in a file. It is inside ~/.vibe, which AGY's lock already hides.
+SIGN_IN = "mkdir -p ~/.vibe/factory-kit && VIBE_HOME=~/.vibe/factory-kit VIBE_TOKEN_STORE=file vibe --setup"
 REASONS = {
     "money": "Vibe spoke of pay-as-you-go: check it is off at console.mistral.ai, then run capacity.py vibe-clear.",
     "plan": "The Vibe plan does not include this model.",
     "rate": "Vibe was asked too often and refused for now.",
     "limit": "Vibe's allowance is used up.",
-    "signin": "Vibe is not signed in.",
+    "signin": f"Vibe is not signed in for the factory. In a terminal, run: {SIGN_IN}",
     "setup": "Vibe refused the way it was started or its settings.",
     "unknown": "Vibe failed for a reason factory-kit does not know.",
     "unreadable": "The capacity file was not readable, so what Vibe last said is lost; run capacity.py vibe-clear.",
@@ -119,6 +123,35 @@ def agy_windows(agy_bin: str, env: Mapping[str, str]) -> Optional[Dict[str, dict
         return (_parse_agy(json.loads(proc.stdout)) or None) if proc.returncode == 0 else None
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         return None
+
+
+def agy_signin(agy_bin: str, env: Mapping[str, str], stop: Callable[[], bool] = lambda: False) -> str:
+    """"in", "out", "offline" or "" (it did not say, or `stop()` came first). Free: no model is asked. What it prints
+    names the account, so it goes no further than this function."""
+    if not agy_bin:
+        return ""
+    end = time.monotonic() + SIGNIN_TIMEOUT_S
+    try:
+        with subprocess.Popen([agy_bin, "login", "--status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=strip_env(env), start_new_session=True) as proc:
+            try:
+                while True:
+                    try:
+                        said = proc.communicate(timeout=0.2)[0].decode("utf-8", "replace")
+                        break
+                    except subprocess.TimeoutExpired:
+                        if stop():
+                            return ""
+                        if time.monotonic() >= end:
+                            return "offline"
+            finally:
+                if proc.returncode is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, ValueError):
+        return ""
+    if proc.returncode == 0:
+        return "in"
+    return "out" if "not signed in" in said else "offline" if "could not verify" in said else ""
 
 
 def _epoch(value: object) -> Optional[float]:
@@ -305,9 +338,7 @@ def gather(agy_bin: str, claude_bin: str, env: Mapping[str, str], now: float, *,
         raw, gemini, partner = _agy_now(agy_bin, env, memory["agy_raw"], now, max_age_s)
     if claude_bin:
         claude = _claude_now(claude_bin, env, memory["claude"], now, max_age_s)
-    vibe = _peek(now)["vibe"]  # read again: a run may have refused while the tools answered
-    if vibe is not None and vibe["until"] is not None and vibe["until"] <= now:
-        vibe = None
+    vibe = _vibe_held(_peek(now)["vibe"], now)  # read again: a run may have refused while the tools answered
     return {"agy": gemini, "agy_claude": partner, "claude": claude, "agy_raw": raw,
             "vibe": {k: vibe[k] for k in ("until", "kind", "reason")} if vibe else None}
 
@@ -327,6 +358,27 @@ def state_figures(cap: dict, reserves: dict) -> Tuple[dict, dict]:
             limits[backend] = {w["id"]: round(1 - reserves[backend][kind], 4)
                                for kind, w in reading["windows"].items() if kind in reserves[backend]}
     return usage, limits
+
+
+def vibe_home() -> Path:
+    return Path.home() / ".vibe" / "factory-kit"
+
+
+def vibe_signed_in_at() -> Optional[float]:
+    """When the factory's Vibe sign-in was last saved, None without one. The file is never opened."""
+    try:
+        return (vibe_home() / "oidc_tokens.json").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _vibe_held(vibe: Optional[dict], now: float) -> Optional[dict]:
+    """The refusal while it holds: until its time, or, for a lost sign-in, until a newer one was saved."""
+    if vibe is None or (vibe["until"] is not None and vibe["until"] <= now):
+        return None
+    if vibe["kind"] == "signin" and (vibe_signed_in_at() or 0) > vibe["t"]:
+        return None
+    return vibe
 
 
 def vibe_refused(kind: str, reason: str, now: float) -> dict:
@@ -403,7 +455,7 @@ def _when(epoch: float) -> str:
 
 def _show() -> None:
     memory, now = _peek(time.time()), time.time()
-    raw, vibe = memory["agy_raw"], memory["vibe"]
+    raw, vibe = memory["agy_raw"], _vibe_held(memory["vibe"], now)
     gemini, partner = split_agy(raw["windows"], raw["t"]) if raw else (None, None)
     for name, reading in (("AGY Gemini", gemini), ("AGY Claude", partner), ("Claude Code", memory["claude"])):
         parts = [f"{'5-hour' if kind == 'five_hour' else kind} {w['remaining']:.0%} left"
@@ -411,7 +463,7 @@ def _show() -> None:
                  for kind, w in (reading or {"windows": {}})["windows"].items()]
         age = f"; read {now - reading['t']:.0f} s ago" if reading else ""
         print(f"{name}: {', '.join(parts) or 'never read'}{age}")
-    if not vibe or (vibe["until"] is not None and vibe["until"] <= now):
+    if not vibe:
         print("Vibe: not held back")
     else:
         end = "until capacity.py vibe-clear" if vibe["until"] is None else f"asked again: {_when(vibe['until'])}"

@@ -264,8 +264,20 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       `CANNOT DO: <reason>`, and the order goes back to Engineering after that one attempt, with the
       reason. Its answer to a failed build, test or fix is no longer thrown away. In the live run the
       hopeless second attempt had used 14,467 of 18,141 output tokens.
-- [ ] Find out why Vibe's sign-in expired about 20 minutes after it was renewed (the lock lets Vibe read
-      the Keychain, not write to it: suspected, not proven). No unattended contractor runs before that.
+- [x] 1.1.2 (two real renewals passed on 2026-12-25; after a night without use is still open): the factory has a Vibe
+      sign-in of its own, in a file under `~/.vibe/factory-kit`. Vibe renews its sign-in every 15 minutes or
+      so and then saves it; the lock blocked that save in the Keychain, so the sign-in was lost (macOS's log
+      shows it at each refusal, and never in a run that worked). The user's `~/.vibe` and Keychain are now
+      closed to the contractor. Without a sign-in Vibe is not called. A new one ends the
+      stop; a waiting run notices within 30 minutes.
+- [x] 1.1.3 (tested with fakes; `agy login --status` read for real signed in, signed out and offline): nothing
+      starts while AGY is signed out or offline, and a session that failed for that is done again, not counted.
+      Vibe's sign-in is waited for at the start, 10 minutes at most. The run goes on by itself after a sign-in.
+- [x] 1.1.4 (tested for real on 2026-12-25: signed out, page, signed in without a click, order done, 37 s): a lost Vibe sign-in opens Mistral's page by itself, 3 a day at most,
+      and the work goes on meanwhile. Passwords, codes and approvals stay with the user.
+- [ ] 1.1.4 when the browser is not signed in to Mistral: the page should wait for the user (not seen yet).
+- [ ] Live check of 1.1.2 (two of three passed on 2026-12-25; the third runs after a night without use): two orders 25 minutes apart and one the next day, with no new sign-in. No
+      unattended contractor runs before that.
 - [ ] One real backup session: that `--safe-mode` and the permission rules hold as described.
 - [ ] craft-kit 0.4.0 in `antigravity-skills`, so AGY Gemini writes work orders.
 - [ ] Live check with a paid Vibe plan and pay-as-you-go off: editing under the lock, settings

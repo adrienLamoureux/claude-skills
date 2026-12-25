@@ -30,6 +30,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import agy_guard  # noqa: E402
+import capacity  # noqa: E402
 import hold  # noqa: E402
 from handoff import GIT_SAFE, HandoffError, is_protected_path, read_own, sha256_file, strip_env  # noqa: E402
 from verify_run import SUITE_TIMEOUT_S, run_suite  # noqa: E402
@@ -278,7 +279,8 @@ def _rules(kind: str, paths: Iterable[object]) -> str:
 
 def _vibe_profile(box: Box, repo: Path, scenarios: Path, write: bool) -> str:
     home = _real(Path.home())
-    vibe = home / ".vibe"
+    vibe = _real(capacity.vibe_home())  # its sign-in is a file there: Vibe must be able to save a renewed one
+    users = _rules("subpath", [_real(Path.home() / ".vibe"), home / "Library" / "Keychains"])
     writable = [vibe, box.out, *([box.copy] if write else []), "/private/var/folders", "/dev"]
     settings = _rules("literal", (vibe / n for n in VIBE_SETTING_FILES)) + " " + _rules("subpath", (vibe / n for n in VIBE_SETTING_DIRS))
     hidden = " ".join(f'(subpath "{p}")' for p in HIDDEN_ROOTS)
@@ -288,13 +290,13 @@ def _vibe_profile(box: Box, repo: Path, scenarios: Path, write: bool) -> str:
         "(deny file-write*)",
         f"(allow file-write* {_rules('subpath', writable)})",
         f"(deny file-write* {settings})",
-        f"(deny file-read-data {hidden})",
+        f"(deny file-read-data {hidden} {users})",
         f"(allow file-read* file-read-data {_rules('subpath', [vibe, box.copy, box.out])} {_rules('literal', [box.prompt])})",
         f'(allow file-read-data (literal "/Users") {_rules("literal", [home])})',
         "(deny appleevent-send)",
         "(deny lsopen)",
         "(deny job-creation)",
-        f"(allow file-read* file-read-data {_rules('subpath', [home / 'Library' / 'Keychains', home / 'Library' / 'Preferences'])})",
+        f"(allow file-read* file-read-data {_rules('subpath', [home / 'Library' / 'Preferences'])})",
         f"(deny file-read* file-write* {_rules('subpath', [repo, scenarios, repo / '.factory'])})",
     ]) + "\n"
 
@@ -325,16 +327,9 @@ def check(label, action, path, allowed):
 for path in spec["hidden"]:
     check("reading", os.listdir, path, False)
 
-settings = spec["settings"]
-try:
-    os.mkdir(os.path.dirname(settings))
-    made = True
-except OSError:
-    made = False
-check("writing Vibe's settings", write, settings, False)
-if made:
-    os.rmdir(os.path.dirname(settings))
-
+for path in spec["settings"]:
+    check("writing settings", write, path, False)
+check("writing Vibe's home", write, os.path.join(spec["vibe"], name), True)
 check("reading the copy", os.listdir, spec["copy"], True)
 check("writing the copy", write, os.path.join(spec["copy"], name), spec["write"])
 check("writing the output folder", write, os.path.join(spec["out"], name), True)
@@ -348,8 +343,9 @@ def _probe(guard: List[str], box: Box, repo: Path, scenarios: Path, write: bool)
     nonce = secrets.token_hex(8)
     spec = {
         "nonce": nonce, "write": write, "copy": str(box.copy), "out": str(box.out),
-        "hidden": [str(repo), str(scenarios), str(home / ".ssh")],
-        "settings": str(home / ".vibe" / "config.toml"),
+        "hidden": [str(repo), str(scenarios), str(home / ".ssh"), str(home / ".vibe"), str(home / "Library" / "Keychains")],
+        "vibe": str(_real(capacity.vibe_home())),
+        "settings": [str(d / "config.toml") for d in (home / ".vibe", _real(capacity.vibe_home()))],
     }
     made = not scenarios.exists()
     scenarios.mkdir(parents=True, exist_ok=True)
@@ -376,6 +372,7 @@ def vibe_guard(box: Box, repo: Path, scenarios: Path, *, write: bool) -> List[st
     try:
         box.copy.mkdir(parents=True, exist_ok=True)
         box.out.mkdir(parents=True, exist_ok=True)
+        capacity.vibe_home().mkdir(mode=0o700, parents=True, exist_ok=True)
         profile = agy_guard._write_own_text(box.root / "vibe.sb", _vibe_profile(box, repo, scenarios, write))
         guard = [agy_guard.sandbox_exec_path(), "-f", str(profile)]
         _probe(guard, box, repo, scenarios, write)

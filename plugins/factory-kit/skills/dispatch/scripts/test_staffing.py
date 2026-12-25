@@ -203,7 +203,8 @@ class FileTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Mistral", said)
         self.assertIn("Pay-as-you-go must be off at console.mistral.ai", said)
-        self.assertIn("sign Vibe in with your Mistral plan, not with an API key", said)
+        self.assertIn("with your Mistral plan and not with an API key", said)
+        self.assertIn("VIBE_HOME=~/.vibe/factory-kit VIBE_TOKEN_STORE=file vibe --setup", said)
         real = os.path.realpath(self.repo)
         self.assertEqual(json.loads(self.file.read_text()), {
             "version": 1, "note": "mine", "claude_backup": True, "products": {real: {"contractor": True}}})

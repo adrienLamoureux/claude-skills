@@ -1,6 +1,6 @@
-# How `factory-kit` 1.1.1 works
+# How `factory-kit` 1.1.4 works
 
-`factory-kit` 1.1.1 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.1.4 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.1.1 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.1.4 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -116,9 +116,15 @@ AGY Claude has no rule: it may run out, and Engineering uses AGY Gemini instead.
 
 A hold ends by itself. The dispatcher waits in its own process, shows `sleeping` with the reason, then reads again: just after a known reset, at most 30 minutes later, or every 5 minutes when no time is known. A hold counts neither as a step nor as a failure. `pause` and SIGTERM end it within seconds. While holding, the Mac may sleep. With `--hold exit` the run exits 0 instead, and nothing restarts it.
 
+**Sign-ins.** A run starts work only when AGY is signed in (`agy login --status`: free, no model). It asks again after every AGY session that failed, and when AGY Gemini's limits cannot be read. Signed out or no network is a hold, not a failure: `sleeping`, one `sign-in` notice with the command, a look every 30 seconds, then the same step again. `state.json` lists the tools to sign in to under `signin` during that time. Any other answer leaves the failure counted. With the contractor on, a run also waits for the factory's Vibe sign-in, for at most 10 minutes after it starts (not with `--hold exit`); later, AGY Gemini does the orders until Vibe is signed in again. Claude Code is not checked.
+
+**Vibe signs in again by itself.** When Vibe is signed out, the run opens Mistral's page in the default browser through Vibe's own editor program (`vibe-acp`), locked out of the Keychain and of the user's own `~/.vibe`. Work goes on meanwhile. The page may finish alone; a password, a code or an approval that Mistral asks for is for the user, within 5 minutes. No AI takes part. The new sign-in is made in a new folder and moved into place, so a try that fails changes nothing. One page at a time for all products, one per refusal, at most 3 in 24 hours. To switch it off, set `"vibe_auto_sign_in": false` in `~/.factory-kit/staffing.json`. By hand: `python3 skills/dispatch/scripts/vibe_signin.py`.
+
+Limit: Vibe has no free check, so a sign-in that Mistral ended shows only at the first order.
+
 ## The Contractor: What You Must Do
 
 - **Keep pay-as-you-go off at Mistral** (console.mistral.ai). `factory-kit` cannot switch it off, and cannot tell from a run whether you were billed.
-- **Sign Vibe in with your Mistral plan, not with an API key.** Vibe uses a key it has stored.
+- **Sign Vibe in once for the factory, with your Mistral plan and not with an API key.** `staffing.py contractor on` prints the command. This sign-in is separate from your own; why is in "Contractor Lock" in [protocol.md](protocol.md).
 - **A product's code goes to Mistral only after you switch the contractor on for that product:** `staffing.py contractor on <repo>`. `off` stops it.
 - To change reserves, or to clear a Vibe stop, see "Staffing" in [the dispatch skill](../skills/dispatch/SKILL.md).
