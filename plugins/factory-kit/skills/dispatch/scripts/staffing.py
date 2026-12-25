@@ -18,6 +18,7 @@ from typing import List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import capacity  # noqa: E402
 from handoff import HandoffError, atomic_write_json  # noqa: E402
 from launchd_common import factory_home  # noqa: E402
 
@@ -55,6 +56,7 @@ SHAPE = {  # a leaf is (default, what it may hold)
     "reserves": {"agy": {"weekly": (0.20, _share), "five_hour": (0.15, _share)},
                  "claude": {"weekly": (0.25, _share), "five_hour": (0.20, _share)}},
     "milestone_points": (None, lambda v: v is None or _share(v)),
+    "vibe_auto_sign_in": (True, lambda v: isinstance(v, bool)),
     "claude_backup": (True, lambda v: isinstance(v, bool)),
     "contractor": {"model": ("mistral-5-flash", _text), "thinking": ("high", _text), "max_turns": (80, _count),
                    "max_tokens": (8000000, _count), "time_limit_s": (1200, _count)},
@@ -266,7 +268,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if on:
         print("Vibe will be given this product's tracked files, so they go to Mistral.\n"
               "Pay-as-you-go must be off at console.mistral.ai: factory-kit cannot switch it off for you.\n"
-              "Also sign Vibe in with your Mistral plan, not with an API key: Vibe uses a key it has stored.")
+              "The factory needs a Vibe sign-in of its own, once, with your Mistral plan and not with an API key:\n"
+              f"  {capacity.SIGN_IN}")
     return 0
 
 

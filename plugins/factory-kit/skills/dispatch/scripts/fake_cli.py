@@ -122,6 +122,19 @@ def main() -> int:
         print("fake-agy 1.0.0")
         return 0
 
+    if argv == ["login", "--status"]:  # `signin_calls` in turn, then `signin`: "in", "out", "offline" or other words
+        said = scenario.get("signin", "in")
+        if scenario.get("signin_calls"):
+            counter = Path(f"{scenario_path}.signin_count")
+            count = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+            counter.write_text(str(count + 1), encoding="utf-8")
+            said = (scenario["signin_calls"][count:] or [said])[0]
+        print({"in": "Signed in as secret@example.com (Google OAuth).",
+               "out": "Error: not signed in; run 'antigravity login' to sign in",
+               "offline": "Error: could not verify saved credentials: dial tcp"}.get(said, said),
+              file=sys.stdout if said == "in" else sys.stderr)
+        return int(said != "in")
+
     if len(argv) >= 2 and argv[0] == "usage" and "--json" in argv:
         # A reset within a week, in whole days, so that two calls of one test give the same time.
         reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((time.time() // 86400 + 6) * 86400))

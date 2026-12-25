@@ -32,7 +32,8 @@ import work_orders  # noqa: E402
 FAKE_CLI = HERE / "fake_cli.py"
 RUN_LIMIT_S = 60
 _HOME = tempfile.TemporaryDirectory()  # the capacity memory and staffing rules of the tests, never the real ones
-_ENV = mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": _HOME.name, "FACTORY_VIBE": "/nonexistent/vibe"})
+_ENV = mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": _HOME.name, "HOME": _HOME.name, "FACTORY_VIBE": "/nonexistent/vibe"})
+SIGN_IN = Path(_HOME.name) / ".vibe/factory-kit/oidc_tokens.json"  # that it exists is all that is looked at
 
 CHARTER = """# One
 
@@ -48,6 +49,8 @@ TRAILER = "Factory-Contractor: Vibe (mistral-5-flash)"
 
 def setUpModule() -> None:
     _ENV.start()
+    SIGN_IN.parent.mkdir(parents=True)
+    SIGN_IN.touch()
     os.environ.pop("FACTORY_KEEP_AWAKE", None)
 
 
@@ -213,7 +216,8 @@ class EndToEnd(_Case):
             self.assertEqual(argv[argv.index("--model") + 1], "mistral-5-flash")
             self.assertFalse({"--trust", "--auto-approve", "--max-price"} & set(argv))
             self.assertEqual(Path(call["cwd"]).parent, contractor.box.box_for(p.repo).copy)
-            self.assertEqual(call["env"], contractor.VIBE_ENV)  # no MISTRAL_* key
+            self.assertEqual(call["env"], {**contractor.VIBE_ENV, "VIBE_HOME": str(SIGN_IN.parent),
+                                           "VIBE_TOKEN_STORE": "file"})  # no MISTRAL_* key
         self.assertIn("## Diff (material to review)", p.calls("vibe")[1]["prompt"])
 
         log = p.git("log", "--format=%an|%B%x00")
@@ -402,6 +406,55 @@ class Capacities(_Case):
         self.assertEqual(p.run("--max-steps", "1", "--vibe", "/nonexistent/vibe"), 0)
         self.assertEqual(capacity.gather("", "", os.environ, time.time())["vibe"]["kind"], "plan")
 
+    def test_vibe_works_again_as_soon_as_it_is_signed_in_again(self) -> None:
+        p = self.product()
+        p.ordered({"01-a": _order()})
+        self.addCleanup(SIGN_IN.touch)
+        SIGN_IN.unlink()
+        ready = contractor.standing({"contractor_on": True}, None, lambda: "vibe")
+        self.assertEqual((ready["ready"], ready["kind"]), (False, "signin"))
+        self.assertIn("vibe --setup", ready["reason"])
+        capacity.vibe_refused("signin", capacity.REASONS["signin"], time.time() - 5)
+        SIGN_IN.touch()
+        p.scenario({"vibe_calls": [_build()]})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual((p.items()[0]["status"], len(p.calls("vibe"))), ("done", 1))
+
+    def test_a_sign_in_lost_in_the_middle_comes_back_by_itself(self) -> None:
+        p = self.product()
+        p.ordered({"01-a": _order(), "02-b": _order(allow=("lib/more.py",))})
+        self.addCleanup((Path(os.environ["FACTORY_KIT_HOME"]) / "vibe-signin.json").unlink, missing_ok=True)
+        (p.root / "vibe").symlink_to(FAKE_CLI)
+        acp = p.root / "vibe-acp"  # Mistral's page, finished after half a second
+        acp.write_text(f"#!{sys.executable}\n" + """import json, os, time
+input()
+print(json.dumps({"id": 1, "result": {}}), flush=True)
+input()
+time.sleep(0.5)
+with open(os.environ["VIBE_HOME"] + "/oidc_tokens.json", "a") as fh:
+    os.utime(fh.fileno())
+print(json.dumps({"id": 2, "result": {}}), flush=True)
+""", encoding="utf-8")
+        acp.chmod(0o755)
+        lost = {"export": {"outcome": "failed", "error": {"code": "sign_in_expired"}}, "exit": 1}
+        p.scenario({"vibe_calls": [lost, _build(), _build(path="lib/more.py")], "usage": {"windows": [
+            {"name": "five_hour", "remaining_fraction": 0.9}, {"name": "gemini-weekly", "remaining_fraction": 0.1}]}})
+        waits = []
+
+        def wait(seconds: float, **_: object) -> bool:
+            waits.append(seconds)
+            if p.milestone()["state"] == "orders-done":
+                dispatcher.request_pause(p.repo / ".factory")
+            time.sleep(1)
+            return True
+
+        with mock.patch.object(dispatcher.hold, "wait", wait):
+            self.assertEqual(p.run("--hold", "wait", "--vibe", str(p.root / "vibe")), 0)
+        self.assertEqual([(i["status"], i["attempts"]) for i in p.items()], [("done", 1)] * 2)
+        self.assertEqual((len(p.calls("vibe")), len(p.calls("agy"))), (3, 0))
+        self.assertEqual(waits[0], dispatcher.SIGNIN_LOOK_S)
+        self.assertEqual(p.text(".factory/notify.log").count("page is opening"), 1)
+
     def test_a_held_back_vibe_and_a_low_agy_gemini_hold_the_order(self) -> None:
         p = self.product()
         p.ordered({"01-a": _order()})
@@ -417,8 +470,11 @@ class Capacities(_Case):
         def refuse(*args: object, **kwargs: object) -> list:
             raise handoff.HandoffError("cannot lock the contractor: canary not verified")
 
-        for kind, extra, patch in (("missing", ("--vibe", "/nonexistent/vibe"), None), ("guard", (), refuse)):
+        self.addCleanup(SIGN_IN.touch)
+        for kind, extra, patch in (("missing", ("--vibe", "/nonexistent/vibe"), None), ("guard", (), refuse), ("signin", (), None)):
             with self.subTest(kind=kind):
+                if kind == "signin":
+                    SIGN_IN.unlink()
                 (Path(os.environ["FACTORY_KIT_HOME"]) / "capacity.json").unlink(missing_ok=True)
                 p = self.product()
                 p.ordered({"01-a": _order()})
@@ -1105,7 +1161,9 @@ class UnderTheRealLocks(_Case):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(readable.cleanup)
         root, tools = Path(os.path.realpath(tmp.name)), Path(os.path.realpath(readable.name))
-        (root / "home").mkdir()
+        sign_in = root / "home" / SIGN_IN.relative_to(_HOME.name)
+        sign_in.parent.mkdir(parents=True)
+        sign_in.touch()
         fake = tools / "fake_cli.py"
         shutil.copy2(FAKE_CLI, fake)
         p = _Product(root, fake)

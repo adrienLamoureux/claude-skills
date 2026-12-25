@@ -105,6 +105,21 @@ def _refuse(notify: Callable[[str, str], None], kind: str, reason: str) -> None:
         notify("contractor-unavailable", reason)
 
 
+def _absent(vibe_bin: Callable[[], str]) -> str:
+    """Why Vibe cannot even be started: "missing", "signin" or ""."""
+    return "missing" if not vibe_bin() else "signin" if capacity.vibe_signed_in_at() is None else ""
+
+
+def signed_out(now: float) -> bool:
+    """No sign-in of Vibe for the factory, or one that Vibe refused and that was not renewed since."""
+    held = capacity.gather("", "", os.environ, now)["vibe"]
+    return capacity.vibe_signed_in_at() is None or bool(held and held["kind"] == "signin")
+
+
+def _absent_reason(kind: str) -> str:
+    return MISSING_REASON if kind == "missing" else capacity.REASONS[kind]
+
+
 def _give_back(ctx: Ctx, item: dict, outcome: str = "interrupted") -> str:
     item.update(status="waiting", attempts=item["attempts"] - 1, by="", applying={})
     _save(ctx)
@@ -184,8 +199,9 @@ def offer(
     if on:
         now = time.time()
         on = capacity.gather("", "", os.environ, now)["vibe"] is None  # only what is remembered: no tool is run
-        if on and not vibe_bin():
-            _refuse(notify, "missing", MISSING_REASON)
+        absent = _absent(vibe_bin) if on else ""
+        if absent:
+            _refuse(notify, absent, _absent_reason(absent))
             on = False
     if on or os.path.lexists(handoff.handoff_dir(repo) / work_orders.CONTRACTOR_FILE):
         work_orders.write_offer(repo, on, left)
@@ -195,8 +211,9 @@ def offer(
 def standing(policy: dict, held: Optional[dict], vibe_bin: Callable[[], str]) -> dict:
     """state.json's "contractor" (C9). Ready only when an offer could be made."""
     on = policy["contractor_on"]
-    if on and held is None and not vibe_bin():
-        held = {"kind": "missing", "reason": MISSING_REASON, "until": time.time()}
+    absent = _absent(vibe_bin) if on and held is None else ""
+    if absent:
+        held = {"kind": absent, "reason": _absent_reason(absent), "until": time.time()}
     return {"on": on, "ready": on and held is None, **(held or {"kind": "", "reason": "", "until": None})}
 
 
@@ -376,9 +393,9 @@ def _session(
     """One Vibe run in the copy: (how the step ends without judging it, or ""; the limit it broke; its answer; its
     figures)."""
     started = time.time()
-    # No MISTRAL_* key from here. Vibe still uses one it stored itself (~/.vibe/.env, Keychain), so how a run is billed
-    # depends on how Vibe is signed in: with the Mistral plan, not with an API key.
-    env = {**handoff.strip_env(os.environ), **VIBE_ENV}
+    # No MISTRAL_* key from here. Vibe still uses one stored in the factory's Vibe home, so how a run is billed depends
+    # on how it was signed in there: with the Mistral plan, not with an API key.
+    env = {**handoff.strip_env(os.environ), **VIBE_ENV, "VIBE_HOME": str(capacity.vibe_home()), "VIBE_TOKEN_STORE": "file"}
     proc = ctx.run(argv, here.copy, env, ctx.policy["contractor"]["time_limit_s"] + SESSION_MARGIN_S)
     export = _read_export(here.out)
     verdict = capacity.classify_vibe(export, proc.returncode)
@@ -499,12 +516,13 @@ def _attempt(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, by: str, p
 
 
 def _program(ctx: Ctx) -> str:
-    """The vibe program, or "". Looked for before anybody is staffed: a missing one is then never taken for Vibe being
-    back, which would end a hold that goes on. What Vibe last said is not replaced."""
+    """The vibe program, or "" when it is missing or not signed in. Looked for before anybody is staffed: it is then never
+    taken for Vibe being back, which would end a hold that goes on. What Vibe last said is not replaced."""
     vibe = ctx.vibe_bin()
-    if not vibe and ctx.policy["contractor_on"] and capacity.gather("", "", os.environ, time.time())["vibe"] is None:
-        _refuse(ctx.notify, "missing", MISSING_REASON)
-    return vibe
+    absent = _absent(lambda: vibe)
+    if absent and ctx.policy["contractor_on"] and capacity.gather("", "", os.environ, time.time())["vibe"] is None:
+        _refuse(ctx.notify, absent, _absent_reason(absent))
+    return "" if absent else vibe
 
 
 def _order(ctx: Ctx, m: dict, item: dict) -> object:

@@ -38,6 +38,7 @@ import capacity  # noqa: E402
 import contractor  # noqa: E402
 import hold  # noqa: E402
 import staffing  # noqa: E402
+import vibe_signin  # noqa: E402
 import work_orders  # noqa: E402
 from factory_tool import GIT_ID, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
@@ -329,6 +330,10 @@ def _vibe_bin(a: argparse.Namespace) -> str:
     return _find_bin(a.vibe, "FACTORY_VIBE", "vibe")
 
 
+SIGNIN_LOOK_S, VIBE_SIGNIN_WAIT_S = 30, 600
+SIGN_INS = {"agy": ("AGY", "agy login"), "vibe": ("The factory's Vibe", capacity.SIGN_IN)}
+
+
 def _policy(a: argparse.Namespace, repo: Path) -> dict:
     policy = staffing.load_policy(repo)
     if policy["problem"]:
@@ -341,6 +346,60 @@ def _policy(a: argparse.Namespace, repo: Path) -> dict:
 def _capacities(a: argparse.Namespace, fdir: Path, now: float) -> Optional[dict]:
     return _read_capacities(_find_bin(a.agy, "FACTORY_AGY", "agy"), _find_bin(a.claude, "FACTORY_CLAUDE", "claude"),
                             now, lambda: _stopping(fdir))
+
+
+def _signin_hold(fdir: Path, slug: str, tools: List[str], offline: bool = False) -> dict:
+    """Wait for a sign-in, or for the network. Neither a step nor a failure; one notice, then a look every 30 seconds."""
+    says = [f"{SIGN_INS[tool][0]} is signed out. In a terminal, run: {SIGN_INS[tool][1]}" for tool in tools]
+    if offline:
+        says.insert(0, "AGY cannot be reached. Is this Mac online?")
+    msg = f"paused: {' '.join(says)} (checked again every {SIGNIN_LOOK_S} seconds)"
+    if _read_json(fdir / "state.json", {}).get("message") != msg:
+        _notify(fdir, slug, "sign-in" if tools else "hold", msg)
+    _write_state(fdir, slug, "sleeping", msg, failures=_failures(fdir)["count"])
+    _patch_state(fdir, signin=tools)
+    return {"who": "hold", "reason": msg, "until": None, "look_s": SIGNIN_LOOK_S}
+
+
+def _agy_gone(a: argparse.Namespace, fdir: Path, slug: str, guard: Callable[[], None]) -> Optional[dict]:
+    """The hold when AGY is signed out or cannot be reached, else None: what went wrong is then something else."""
+    said = capacity.agy_signin(_find_bin(a.agy, "FACTORY_AGY", "agy"), os.environ, lambda: _stopping(fdir))
+    guard()
+    return _signin_hold(fdir, slug, ["agy"] if said == "out" else [], said == "offline") if said in ("out", "offline") else None
+
+
+def _sign_ins(
+    a: argparse.Namespace, repo: Path, fdir: Path, slug: str, guard: Callable[[], None], vibe_by: float,
+) -> Optional[dict]:
+    """Before the first step, and again while a sign-in is waited for: a hold, or None when the work can go on. Vibe is
+    waited for only until `vibe_by`, and only by a run that can wait: AGY Gemini can do its work."""
+    said = capacity.agy_signin(_find_bin(a.agy, "FACTORY_AGY", "agy"), os.environ, lambda: _stopping(fdir))
+    if _stopping(fdir):
+        return None  # the step sees the pause or the signal too
+    now = time.time()
+    vibe_out = bool(_policy(a, repo)["contractor_on"] and _vibe_bin(a) and contractor.signed_out(now))
+    guard()
+    if said in ("out", "offline") or (vibe_out and a.hold == "wait" and now < vibe_by):
+        outcome = _signin_hold(fdir, slug, ["agy"] * (said == "out") + ["vibe"] * vibe_out, said == "offline")
+        return dict(outcome, offline=said == "offline")
+    if _read_json(fdir / "state.json", {}).get("status") == "sleeping":
+        _notify(fdir, slug, "resumed", "Going on without Vibe." if vibe_out else "Signed in.")
+        _write_state(fdir, slug, "running", "started")
+    return None
+
+
+def _vibe_page(a: argparse.Namespace, repo: Path, fdir: Path, slug: str) -> None:
+    """Vibe is signed out: open Mistral's page, if the limits of vibe_signin allow it. The work goes on meanwhile."""
+    policy, now = _policy(a, repo), time.time()
+    if not (policy["contractor_on"] and policy["vibe_auto_sign_in"] and contractor.signed_out(now)):
+        return
+    held = capacity.gather("", "", os.environ, now)["vibe"]
+    refused_at = held["until"] - capacity.RETRY_S["signin"] if held and held["kind"] == "signin" else None
+    try:
+        if vibe_signin.start(vibe_signin.program(_vibe_bin(a)), refused_at, now):
+            _notify(fdir, slug, "sign-in", vibe_signin.NOTICE)
+    except OSError as e:
+        print(f"factory: Vibe's sign-in page could not be opened: {e}", file=sys.stderr)
 
 
 def _apply_decision(
@@ -393,6 +452,9 @@ def _gate(
                and not m.get("engineering_conversation_id") and "orders" not in m)
         expected = staffing.expected_cost(_read_runs(fdir), store.done_ids(), policy)
         decision = staffing.staff_engineer(cap, policy, now, new_milestone=new, expected=expected)
+        gone = _agy_gone(a, fdir, slug, guard) if decision["who"] == "hold" and cap["agy"] is None else None
+        if gone:
+            return gone, cap
     return _apply_decision(a, fdir, slug, policy, cap, now, decision), cap
 
 
@@ -406,6 +468,9 @@ def _staff_order(
         return "interrupted"
     guard()
     decision = staffing.staff_order(cap, policy, now, order)
+    gone = _agy_gone(a, fdir, slug, guard) if decision["who"] == "hold" and cap["agy"] is None else None
+    if gone:
+        return gone
     return _apply_decision(a, fdir, slug, policy, cap, now, decision) or decision
 
 
@@ -805,6 +870,9 @@ def _step_once(
             "outcome": "progressed" if ok else "failed", **figures,
         })
         m = _take_request(store, fdir, slug, new_cid)
+        gone = None if ok else _agy_gone(a, fdir, slug, guard)
+        if gone:
+            return gone
         if not ok:
             _write_state(fdir, slug, "stopped", f"research failed for {mid}", failures=1)
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
@@ -979,6 +1047,9 @@ def _step_once(
             "outcome": "progressed" if ok else "failed", **figures,
         })
         m = _take_request(store, fdir, slug, new_cid)
+        gone = None if ok else _agy_gone(a, fdir, slug, guard)
+        if gone:
+            return gone
         if not ok:
             _write_state(fdir, slug, "stopped", f"engineering failed for {mid}", failures=1)
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
@@ -1125,7 +1196,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             return _STOP_REQUESTED or pause_requested(fdir)
 
         awake.start()
-        steps = 0
+        steps, look, vibe_by = 0, a.mode == "headless", time.time() + VIBE_SIGNIN_WAIT_S
         while steps < a.max_steps:
             guard()
             if _STOP_REQUESTED:
@@ -1138,7 +1209,13 @@ def cmd_run(a: argparse.Namespace) -> int:
                 return 0
             key = _step_key(store)
             try:
-                outcome = _step_once(a, repo, fdir, store, sroot, guard)
+                current = store.current()
+                look = look and current is not None and current["state"] != "needs-user"
+                outcome = _sign_ins(a, repo, fdir, slug, guard, vibe_by) if look else None
+                if a.mode == "headless" and current and current["state"] != "needs-user" and not _stopping(fdir) and not (
+                        outcome and outcome.get("offline")):
+                    _vibe_page(a, repo, fdir, slug)
+                outcome = outcome or _step_once(a, repo, fdir, store, sroot, guard)
             except RepoChanged:
                 raise
             except (HandoffError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -1153,9 +1230,12 @@ def cmd_run(a: argparse.Namespace) -> int:
                 if a.hold == "exit":
                     return 0
                 awake.stop()
-                hold.wait(hold.wait_s(outcome["until"], time.time()), beat=beat, stop=stop)
+                look = "look_s" in outcome
+                look_s = outcome.get("look_s") or (SIGNIN_LOOK_S if vibe_signin.running() else 0)
+                hold.wait(look_s or hold.wait_s(outcome["until"], time.time()), beat=beat, stop=stop)
                 awake.start()
                 continue
+            look = False
             if outcome == "interrupted":  # the top of the loop says why
                 continue
             if outcome in ("done", "waiting", "needs-user"):

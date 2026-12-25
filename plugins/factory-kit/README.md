@@ -1,4 +1,4 @@
-# factory-kit (1.1.1)
+# factory-kit (1.1.4)
 
 Autonomous Factory control plane for `Claude Code`:
 
@@ -11,7 +11,7 @@ Autonomous Factory control plane for `Claude Code`:
 ```mermaid
 flowchart TB
     Human["Human (approves charter, resolves needs-user, Run Panel / inbox)"]
-    Client["factory-kit 1.1.1 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
+    Client["factory-kit 1.1.4 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
     Handoff[".handoff/ (research, questions/answers, brief, app, delivery, ux-evidence, verdict)"]
     Eng["craft-kit (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
 
@@ -26,7 +26,7 @@ flowchart TB
 ## Before you switch the contractor on
 
 - **Keep pay-as-you-go off on your Mistral account** (console.mistral.ai). `factory-kit` cannot do it for you.
-- **Sign Vibe in with your Mistral plan, not with an API key.** Vibe uses a key it has stored, and `factory-kit` cannot see how a run is billed.
+- **Sign Vibe in once for the factory, with your Mistral plan and not with an API key:** `mkdir -p ~/.vibe/factory-kit && VIBE_HOME=~/.vibe/factory-kit VIBE_TOKEN_STORE=file vibe --setup`. It is separate from your own Vibe sign-in. `factory-kit` cannot see how a run is billed.
 - **A product's code goes to Mistral only after you switch the contractor on for that product:** `python3 -I <plugin-root>/skills/dispatch/scripts/staffing.py contractor on <repo>`.
 - Changing reserves and clearing a Vibe stop: "Staffing" in [skills/dispatch/SKILL.md](skills/dispatch/SKILL.md).
 

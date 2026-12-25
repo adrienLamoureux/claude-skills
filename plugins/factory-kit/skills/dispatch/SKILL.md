@@ -1,11 +1,11 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.1.1 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.1.4 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.1.1)
+# dispatch (`factory-kit` 1.1.4)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
@@ -75,10 +75,10 @@ Fixed rules, no model, decide who works from what AGY Gemini, Claude Code and Vi
 
 **The contractor, before switching it on** (tell the user both, every time):
 
-- **Keep pay-as-you-go off at Mistral** (console.mistral.ai). factory-kit cannot switch it off. Also sign Vibe in with your Mistral plan, not with an API key: Vibe uses a key it has stored.
+- **Keep pay-as-you-go off at Mistral** (console.mistral.ai). factory-kit cannot switch it off. The user also signs Vibe in once for the factory, with the Mistral plan and not with an API key: `mkdir -p ~/.vibe/factory-kit && VIBE_HOME=~/.vibe/factory-kit VIBE_TOKEN_STORE=file vibe --setup`. Without it Vibe is not called.
 - **The product's committed files go to Mistral**, as git stores them and never as they are on disk, and only for a product where the contractor is switched on. Switch it on or off only on the user's word.
 
-It needs macOS, a signed-in `vibe` installed outside the home folder (the lock hides `/Users`), and an Engineering that writes work orders (`craft-kit` 0.4.0, not released yet).
+It needs macOS, a `vibe` installed outside the home folder (the lock hides `/Users`), and an Engineering that writes work orders (`craft-kit` 0.4.0, not released yet).
 
 **Claude Code as last backup** (on by default, only where the contractor is on). When Vibe cannot be asked, AGY Gemini has under 35% of its week and Claude Code over 50% and over its weekly reserve (5-hour limit not under its reserve), a `claude -p` session (`sonnet`, `medium`) does a written order, on the user's Claude Code allowance. Same copy folders, change rules, proof, commit and marked text as Vibe; it is held by permission rules, not `sandbox-exec` ("Contractor Lock" in `protocol.md`). A failed session returns the order. `"claude_backup": false` switches it off.
 
@@ -87,14 +87,16 @@ It needs macOS, a signed-in `vibe` installed outside the home folder (the lock h
 ```json
 {"version": 1,
  "reserves": {"agy": {"weekly": 0.20, "five_hour": 0.15}, "claude": {"weekly": 0.25, "five_hour": 0.20}},
- "milestone_points": null, "claude_backup": true,
+ "milestone_points": null, "claude_backup": true, "vibe_auto_sign_in": true,
  "contractor": {"model": "mistral-5-flash", "thinking": "high", "max_turns": 80, "max_tokens": 8000000, "time_limit_s": 1200},
  "products": {"/absolute/path/to/product": {"contractor": true}}}
 ```
 
 A reserve is the share that must stay unused. Both reserves of a worker at 0 switch its check off (the way out if `claude -p /usage` can no longer be read). `milestone_points` is what a new milestone is expected to cost in AGY Gemini's week (0.11 is 11%); `null` means measured from the last accepted ones.
 
-**Clear a Vibe stop.** `capacity.py show` says why Vibe is not asked and until when. Most stops end by themselves. A stop about money (any pay-as-you-go wording), or about an unreadable `capacity.json`, lasts until `capacity.py vibe-clear`: check first that pay-as-you-go is off.
+**Sign-in.** When `state.json` has a non-empty `signin` (`agy`, `vibe`), give the user the command in `message` (`agy login`, or the factory's Vibe command). The user signs in; the run then goes on by itself within 30 seconds, with no `resume`. For Vibe the run first opens Mistral's page in the browser by itself (notice `sign-in`): only what that page asks for is left to the user. Never fill in or approve that page yourself.
+
+**Clear a Vibe stop.** `capacity.py show` says why Vibe is not asked and until when. Most stops end by themselves; one about the sign-in ends when the user has signed in again with the command it shows (a waiting run notices within 30 minutes). A stop about money (any pay-as-you-go wording), or about an unreadable `capacity.json`, lasts until `capacity.py vibe-clear`: check first that pay-as-you-go is off.
 
 ## Background (`launchd`), Tracking, and Run Panel
 

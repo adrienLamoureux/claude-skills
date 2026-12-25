@@ -439,6 +439,7 @@ class _Home(_Repo):
         super().setUp()
         self.home = self.root / "home"
         self.secrets = [_put(self.home / p) for p in (".vibe/config.toml", ".ssh/id", "Library/Keychains/login")]
+        self.secrets.append(_put(self.home / ".vibe/factory-kit/oidc_tokens.json"))
         self.scenarios = self.root / "prod.scenarios"
         self.secrets.append(_put(self.scenarios / "m1/check.py"))
         self.commit(**{"a.py": "a\n"})
@@ -497,15 +498,18 @@ class SeatbeltTests(_Home):
         cb.fresh_copy(self.repo, self.box.copy)
         os.symlink(self.repo / "a.py", self.box.copy / "out-link")
         inside = [str(self.box.copy / "a.py"), str(self.box.out / "o")]
-        keychain = str(self.secrets[2])  # Vibe reads its sign-in from the Keychain; only the proof is kept out of it
-        refused = [str(self.home / ".vibe" / n) for n in ("config.toml", ".env", "hooks")]
-        refused += [keychain, str(self.repo / "b"), str(self.root / "elsewhere")]
-        spec = {"read": [*map(str, self.secrets[1:]), str(self.box.copy / "out-link"), inside[0]], "write": [*refused, *inside]}
-        for write, expected in ((True, inside), (False, inside[1:])):
+        own = self.home / ".vibe/factory-kit"
+        tokens = str(self.secrets[3])  # Vibe must be able to save a renewed sign-in, there and only there
+        refused = [str(d / n) for d in (own, own.parent) for n in ("config.toml", ".env", "hooks")]
+        refused += [str(own.parent / "oidc_tokens.json"), str(self.secrets[2]), str(self.home / "Library/Keychains/new")]
+        refused += [str(self.repo / "b"), str(self.root / "elsewhere")]
+        spec = {"read": [*(s for s in map(str, self.secrets) if s != tokens), str(self.box.copy / "out-link"), tokens, inside[0]],
+                "write": [*refused, tokens, *inside]}
+        for write, expected in ((True, [tokens, *inside]), (False, [tokens, inside[1]])):
             guard = cb.vibe_guard(self.box, self.repo, self.scenarios, write=write)
             done = subprocess.run([*guard, sys.executable, "-I", "-c", self.SPY, json.dumps(spec)], cwd=str(self.box.copy),
                                   capture_output=True, text=True, check=True)
-            self.assertEqual(json.loads(done.stdout), [[keychain, inside[0]], expected])
+            self.assertEqual(json.loads(done.stdout), [[tokens, inside[0]], expected])
 
     def test_a_proof_cannot_read_secrets(self) -> None:
         paths = [str(p) for p in (*self.secrets, self.box.copy / "c")]

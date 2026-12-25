@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import signal
 import sys
 import tempfile
@@ -60,7 +61,8 @@ def _write_charter(root: Path) -> Path:
 
 
 _HOME = tempfile.TemporaryDirectory()  # the capacity memory and staffing rules of the tests, never the real ones
-_ENV = mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": _HOME.name, "FACTORY_VIBE": "/nonexistent/vibe"})
+_ENV = mock.patch.dict(os.environ, {"FACTORY_KIT_HOME": _HOME.name, "HOME": _HOME.name, "FACTORY_VIBE": "/nonexistent/vibe"})
+SIGN_IN = Path(_HOME.name) / ".vibe/factory-kit/oidc_tokens.json"  # that it exists is all that is looked at
 
 
 RUN_LIMIT_S = 60  # a test that is still going is one that holds: fail it, never hang the suite
@@ -74,6 +76,8 @@ def _too_long(signum: int, frame: object) -> None:
 
 def setUpModule() -> None:
     _ENV.start()
+    SIGN_IN.parent.mkdir(parents=True)
+    SIGN_IN.touch()
     os.environ.pop("FACTORY_KEEP_AWAKE", None)  # no real caffeinate; _ENV.stop() puts it back
 
 
@@ -700,6 +704,105 @@ class DispatcherTests(unittest.TestCase):
                                                "claude": {"five_hour": 0.8, "seven_day": 0.75}})
             self.assertEqual(sorted(state["usage"]), ["agy", "claude"])
             self.assertEqual(state["staffing"]["who"], "agy")  # the last gate: verify has none
+
+    def test_nothing_starts_while_agy_is_signed_out_or_offline(self) -> None:
+        for first, words in (("out", "AGY is signed out. In a terminal, run: agy login"), ("offline", "AGY cannot be reached.")):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), dict(_delivery(), signin_calls=[first] * 3))
+                seen = []
+                look = lambda: seen.append((_state(repo), calls()))  # noqa: E731
+                holding, waits = _holding(repo, look, look, look)
+                with holding:
+                    self.assertEqual(run("--hold", "wait"), 0)
+                self.assertEqual([w[0] for w in waits], [30] * 3)
+                self.assertEqual([(s["status"], s["signin"], s["failures"], done) for s, done in seen],
+                                 [("sleeping", ["agy"] if first == "out" else [], 0, [])] * 3)
+                self.assertIn(words, seen[0][0]["message"])
+                notify = (repo / ".factory/notify.log").read_text()
+                self.assertEqual((notify.count("paused: AGY"), notify.count(" resumed \u2014 ")), (1, 1))
+                self.assertNotIn("secret@example.com", notify)
+                self.assertEqual((_state(repo)["status"], "signin" in _state(repo)), ("done", False))
+
+    def test_a_session_that_failed_for_the_sign_in_is_done_again_and_not_counted(self) -> None:
+        for gone, counted in ((["out", "out"], False), (["offline"], False), (["in"], True), (["odd words"], True)):
+            with self.subTest(gone=gone), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                base = _delivery()
+                scenario = dict(base, agy_calls=[{"exit": 1, "stderr": "authentication failed or timed out"}],
+                                signin_calls=["in", *gone])
+                repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), scenario)
+                holding, waits = _holding(repo, *[lambda: None] * len(gone))
+                with holding:
+                    self.assertEqual(run("--hold", "wait"), 1 if counted else 0)
+                self.assertEqual((_state(repo)["status"], (repo / ".factory/failures.json").exists()),
+                                 ("stopped", True) if counted else ("done", False))
+                self.assertEqual(len(waits), 0 if counted else len(gone))
+                self.assertEqual("step-failed" in (repo / ".factory/notify.log").read_text(), counted)
+                self.assertEqual(len([c for c in calls() if c["tool"] == "agy"]), 1 if counted else 2)
+
+    def test_a_limit_nobody_can_read_because_agy_is_signed_out_says_so(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = dict(_delivery(), usage_exit=1, signin_calls=["in", "out"])
+            repo, run, calls = self._one_milestone(Path(os.path.realpath(tmp)), scenario)
+            self.assertEqual(run("--hold", "exit"), 0)
+            self.assertEqual((_state(repo)["status"], _state(repo)["signin"]), ("sleeping", ["agy"]))
+            self.assertEqual([c["tool"] for c in calls()], ["claude", "claude"])
+
+    def test_vibe_is_waited_for_at_the_start_and_not_for_ever(self) -> None:
+        self.addCleanup(SIGN_IN.touch)
+        real_time = time.time
+        for back in (True, False):
+            with self.subTest(back=back), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                repo, run, _ = self._one_milestone(Path(os.path.realpath(tmp)), _delivery())
+                dispatcher.staffing.set_contractor(repo, True)
+                SIGN_IN.unlink()
+                passed, seen = [0.0], []
+
+                def act() -> None:
+                    seen.append(_state(repo))
+                    if back:
+                        SIGN_IN.touch()
+                    else:
+                        passed[0] += 400
+
+                holding, waits = _holding(repo, *[act] * (1 if back else 2))
+                with holding, mock.patch.object(time, "time", lambda: real_time() + passed[0]):
+                    self.assertEqual(run("--hold", "wait", "--vibe", str(FAKE_CLI)), 0)
+                self.assertEqual((seen[0]["status"], seen[0]["signin"]), ("sleeping", ["vibe"]))
+                self.assertIn("vibe --setup", seen[0]["message"])
+                notify = (repo / ".factory/notify.log").read_text()
+                self.assertIn("Signed in." if back else "Going on without Vibe.", notify)
+                self.assertEqual((_state(repo)["status"], len(waits)), ("done", 1 if back else 2))
+                if not back:
+                    SIGN_IN.touch()
+
+    def test_a_page_opens_once_when_vibe_is_signed_out_and_the_switch_is_on(self) -> None:
+        self.addCleanup(SIGN_IN.touch)
+        for auto, contractor_on, opened in ((True, True, 1), (False, True, 0), (True, False, 0)):
+            with self.subTest(auto=auto, on=contractor_on), tempfile.TemporaryDirectory() as tmp:
+                _forget_capacity()
+                root, started = Path(os.path.realpath(tmp)), []
+                (root / "vibe").symlink_to(FAKE_CLI)
+                (root / "vibe-acp").symlink_to(FAKE_CLI)
+                repo, run, _ = self._one_milestone(root, _delivery())
+                dispatcher.staffing.set_contractor(repo, contractor_on)
+                kit = Path(os.environ["FACTORY_KIT_HOME"])
+                (kit / "vibe-signin.json").unlink(missing_ok=True)
+                staffing_file = kit / "staffing.json"
+                staffing_file.write_text(json.dumps(dict(json.loads(staffing_file.read_text()), vibe_auto_sign_in=auto)))
+                SIGN_IN.unlink(missing_ok=True)
+                holding, _ = _holding(repo, SIGN_IN.touch)
+                real = subprocess.Popen
+                spy = lambda argv, *a, **kw: (  # noqa: E731
+                    started.append(argv) if "vibe_signin.py" in str(argv) else real(argv, *a, **kw))
+                with holding, mock.patch.object(dispatcher.vibe_signin.subprocess, "Popen", spy):
+                    self.assertEqual(run("--hold", "wait", "--vibe", str(root / "vibe")), 0)
+                self.assertEqual([argv[-1] for argv in started], [str(root / "vibe-acp")] * opened)
+                self.assertEqual((repo / ".factory/notify.log").read_text().count("page is opening"), opened)
+                self.assertEqual(_state(repo)["status"], "done")
+                staffing_file.unlink()
 
     def test_capacity_that_is_low_or_unreadable_starts_no_session(self) -> None:
         for extra, tools, message in (
