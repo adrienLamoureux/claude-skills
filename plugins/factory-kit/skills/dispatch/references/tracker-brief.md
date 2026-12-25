@@ -1,4 +1,4 @@
-# Tracker Brief (`factory-kit` 1.1.0)
+# Tracker Brief (`factory-kit` 1.1.1)
 
 Run `python3 -I <dispatch-skill-dir>/scripts/track.py wait <repo>` in the background to follow a Factory run without wasting tokens polling.
 

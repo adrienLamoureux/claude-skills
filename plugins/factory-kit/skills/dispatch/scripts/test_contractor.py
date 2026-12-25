@@ -299,6 +299,63 @@ class EndToEnd(_Case):
         self.assertEqual(len(p.calls("vibe")), 1)
 
 
+class Impossible(_Case):
+    """An order the contractor calls impossible goes back at once, and what it said of a failure is kept."""
+    SAID = "I looked first.\n**CANNOT DO:** tests/golden.json is missing"
+
+    def _check(self, p: _Product, by: str, head: str) -> None:
+        item = p.items()[0]
+        self.assertEqual((item["status"], item["attempts"], item["by"], item["note"]),
+                         ("returned", 1, by, contractor.IMPOSSIBLE))
+        self.assertEqual([(r["backend"], r["outcome"]) for r in p.runs()], [(by, "failed")])
+        results = p.text(".handoff/work-orders/results.md")
+        self.assertIn("    **CANNOT DO:** tests/golden.json is missing", results)
+        for name in ("notify.log", "record.json", "state.json", "runs.jsonl"):
+            self.assertNotIn("golden.json", p.text(f".factory/{name}"))
+        self.assertEqual((p.git("rev-parse", "HEAD"), p.text("lib/util.py")), (head, "VALUE = 1\n"))
+        self.assertEqual(p.state()["failures"], 0)
+        self.assert_clean(p)
+
+    def test_vibe_is_asked_once_even_when_the_proof_would_pass(self) -> None:
+        p = self.product()
+        p.ordered({"01-a": _order()})
+        p.scenario({"vibe": {**_build(), "text": self.SAID}})
+        head = p.git("rev-parse", "HEAD")
+        with mock.patch.object(contractor.box, "prove", side_effect=AssertionError("no proof is run")):
+            self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual(len(p.calls("vibe")), 1)
+        self._check(p, "vibe", head)
+
+    def test_claude_code_is_asked_once(self) -> None:
+        p = self.product()
+        p.ordered({"01-a": _order()})
+        _refuse_vibe()
+        p.scenario({**_room(), "claude": {**_build(), "text": self.SAID}})
+        head = p.git("rev-parse", "HEAD")
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self._check(p, "claude", head)
+
+    def test_a_review_may_quote_the_words(self) -> None:
+        p = self.product()
+        p.ordered({"01-look": _order("review", read=("lib/util.py",))})
+        p.scenario({"vibe": {"text": self.SAID}})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual(p.items()[0]["status"], "done")
+
+    def test_the_answer_to_a_failed_proof_is_kept_and_told_to_the_next_attempt(self) -> None:
+        p = self.product()
+        p.ordered({"01-a": _order(proof=PROOF_FAILS)})
+        said = "x" * 9000 + "\nThe proof looks wrong to me."
+        p.scenario({"vibe": {**_build(), "text": said}})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual((p.items()[0]["attempts"], p.items()[0]["note"]), (2, "the proof failed"))
+        for text in (p.calls("vibe")[1]["prompt"], p.text(".handoff/work-orders/results.md")):
+            self.assertIn("    the proof says nope", text)
+            self.assertIn("    The proof looks wrong to me.", text)
+            self.assertNotIn("x" * 2001, text)
+        self.assertNotIn("looks wrong", p.text(".factory/record.json") + p.text(".factory/notify.log"))
+
+
 class Capacities(_Case):
     def test_orders_run_while_agy_gemini_is_at_its_reserve_and_then_it_holds(self) -> None:
         p = self.product()

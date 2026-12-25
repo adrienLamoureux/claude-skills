@@ -1,7 +1,7 @@
 {
   "name": "factory-kit",
   "description": "Autonomous Factory control plane (Client PM/BA/QA/Judge): turns an approved charter into behavioral milestone specs and hidden black-box scenarios, invokes the external Engineering Orchestrator via .handoff/, can run its small work orders with Vibe (off until switched on per product), holds when AGY Gemini or Claude Code runs low and goes on by itself, verifies deliveries, accepts or rejects milestones, and supports launchd, pause/resume, tracking, and a live run panel.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "types": "./types/index.d.ts",
   "author": { "name": "Adrien Lamoureux" },
   "repository": "https://github.com/adrienLamoureux/claude-skills",

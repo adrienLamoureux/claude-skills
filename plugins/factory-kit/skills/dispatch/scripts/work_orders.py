@@ -81,6 +81,13 @@ Existing tests, dependencies, build settings and design stay with you.
 
 Commit everything, set the milestone state to `orders-ready`, then end your turn.
 """
+CANNOT = "CANNOT DO:"  # how the contractor says that an order is impossible as written
+IMPOSSIBLE = (
+    "Only if the order cannot be done as written, for example because it or its proof needs a file that is missing and "
+    f"that you may not create: stop, and end your answer with a line that starts with `{CANNOT}` and gives the reason. "
+    "The order then goes back at once and none of your changes are kept. That you cannot run commands, or that the work "
+    "is hard, is no such reason."
+)
 WORDS_HEADING = "Contractor's words (not checked; may be wrong)"
 WORKERS = {"vibe": "Vibe", "claude": "Claude Code"}
 STATUS_HINTS = {"returned": " (yours to do)", "refused": " (the order was not valid)"}
@@ -303,6 +310,8 @@ def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff:
     if order.proof:
         parts.append(f"## Proof\nA script runs this command after you finish, and it must pass:\n{order.proof}")
     parts.append(_section("Rules (one broken rule refuses the whole attempt)", RULES + QUALITY))
+    if not review:
+        parts.append(f"## If the order cannot be done\n{IMPOSSIBLE}")
     if earlier:
         parts.append(f"## Problems with the earlier attempt\n{earlier}")
     if diff:
@@ -335,6 +344,15 @@ def write_offer(repo: Path, offered: bool, left: int) -> None:
         handoff.atomic_write_text(path, f"{OFFER}\nBatches left in this round: {left}\n")
     elif os.path.lexists(path):
         path.unlink()
+
+
+def cannot_do(answer: str) -> str:
+    """The contractor's answer from its `CANNOT DO:` line on, or "" when it has none."""
+    lines = _clean(answer).split("\n")
+    for i, line in enumerate(lines):
+        if line.translate({ord(c): None for c in "*_`"}).lstrip("#>- \t").upper().startswith(CANNOT):
+            return "\n".join(lines[i:]).strip()
+    return ""
 
 
 def quoted(words: str) -> str:

@@ -260,6 +260,12 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       proof and commit; `claude_backup: false` switches it off. A child left by Vibe or a proof no longer
       holds the run up. It is ended on exit or pause, except one in its own session that lost its
       parent and left the attempt's folder.
+- [x] 1.1.1 (tested with fakes, and once live with Mistral 5 Flash): the contractor can say
+      `CANNOT DO: <reason>`, and the order goes back to Engineering after that one attempt, with the
+      reason. Its answer to a failed build, test or fix is no longer thrown away. In the live run the
+      hopeless second attempt had used 14,467 of 18,141 output tokens.
+- [ ] Find out why Vibe's sign-in expired about 20 minutes after it was renewed (the lock lets Vibe read
+      the Keychain, not write to it: suspected, not proven). No unattended contractor runs before that.
 - [ ] One real backup session: that `--safe-mode` and the permission rules hold as described.
 - [ ] craft-kit 0.4.0 in `antigravity-skills`, so AGY Gemini writes work orders.
 - [ ] Live check with a paid Vibe plan and pay-as-you-go off: editing under the lock, settings

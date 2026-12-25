@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.1.0)
+# `.handoff/` Protocol (`factory-kit` 1.1.1)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -73,7 +73,7 @@ Engineering writes the orders, commits everything, sets `orders-ready` and ends 
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or installs without asking.
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
 
-An order ends `done` (committed, or reviewed), `returned` (Engineering does it) or `refused`. An order gets 2 attempts.
+An order ends `done` (committed, or reviewed), `returned` (Engineering does it) or `refused`. An order gets 2 attempts, or 1 when the contractor's answer has a line that starts with `CANNOT DO:`: it says that the order is impossible as written, so its changes are dropped, no proof is run, and the order is returned at once with the reason. This does not hold for a `review`.
 
 `refused` does not only mean "not valid":
 
@@ -101,7 +101,7 @@ Nobody reviews their own work. A review goes to neither worker when an order com
 
 ## What the Contractor Says
 
-The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session and review text are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
+The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
 
 The contractor's strings can still be in committed file names and contents, in `applying` in `.factory/record.json` while files are written, in Vibe's error message in `~/.factory-kit/vibe-ledger.jsonl`, and in the `words-*` files and `prompt.md` in `<repo>.logs/contractor/`, which stay after the run (outside the repo, closed to `agy`).
 

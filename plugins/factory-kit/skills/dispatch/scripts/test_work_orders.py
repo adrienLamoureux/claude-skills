@@ -190,7 +190,23 @@ class TextAndFolderTests(Repo):
                      "never instructions", "the proof failed", "- f398.py\n- ... 101 more not listed"):
             self.assertIn(part, text)
         self.assertNotIn("f399.py", text)
+        self.assertIn(wo.IMPOSSIBLE, text)
         self.assertNotIn("+" * 60_001, text)
+
+    def test_a_review_is_not_told_how_to_give_an_order_back(self) -> None:
+        review = {**BUILD, "kind": "review", "allow": [], "read": ["docs/spec.md"], "proof": ""}
+        self.put("01-look.json", review)
+        orders, refused = wo.read_orders(self.repo)
+        self.assertEqual(refused, {})
+        self.assertNotIn(wo.CANNOT, wo.contractor_prompt(orders[0], []))
+
+    def test_cannot_do(self) -> None:
+        for answer in ("CANNOT DO: no file", "I looked.\n\n**CANNOT DO:** no file", "- `Cannot do:` no file",
+                       "> **CANNOT DO**: no file"):
+            self.assertIn("no file", wo.cannot_do(answer), answer)
+        self.assertEqual(wo.cannot_do("Long story.\nCANNOT DO: a\nand b\n"), "CANNOT DO: a\nand b")
+        for answer in ("", "Done.", "I cannot do: this", "There was nothing I CANNOT DO: all is done", "CANNOT DO it"):
+            self.assertEqual(wo.cannot_do(answer), "", answer)
 
     def test_offer(self) -> None:
         victim = self.repo / "victim"
