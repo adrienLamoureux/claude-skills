@@ -1,11 +1,11 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.1.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.1.1 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.1.0)
+# dispatch (`factory-kit` 1.1.1)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 

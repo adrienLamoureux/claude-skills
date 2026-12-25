@@ -43,6 +43,8 @@ VIBE_ENV = {
 # wrote, printed or named goes under work_orders.WORDS_HEADING.
 UNLIKE = "file(s) on disk are not byte for byte what git has committed"
 CHANGED = "the repository changed while the contractor worked, so nothing was written"
+IMPOSSIBLE = "the contractor says the order cannot be done as written, so nothing of it was kept"
+MAX_ANSWER = 2000  # characters of its answer kept next to why a build, test or fix failed
 NO_BATCH = "No batch of work orders is left in this round."
 MISSING_REASON = "The vibe program was not found."
 GUARD_REASON = "Vibe's lock could not be proven on this machine, so Vibe was not started."
@@ -414,6 +416,13 @@ def _unlocked(ctx: Ctx, item: dict) -> str:
     return _settle(ctx, item, "returned", BACKUP_UNLOCKED)
 
 
+def _to_tell(answer: str, detail: List[str], review: bool) -> str:
+    """What is kept of a failed attempt: what the script saw, then the end of what the worker said about its work."""
+    said = "" if review else answer.strip()[-MAX_ANSWER:]
+    seen = "\n".join(detail)[:work_orders.MAX_WORDS - MAX_ANSWER - 100] if said else "\n".join(detail)
+    return "\n\n".join(filter(None, (seen, said and f"Its own answer:\n{said}")))
+
+
 def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: box.Box, program: str) -> str:
     started, review = time.time(), order.kind == "review"
     head = handoff.git_head(ctx.repo)
@@ -447,6 +456,9 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
         ended, reasons, answer, figures = _session(ctx, m, item, argv, here)
         if ended:
             return _give_back(ctx, item, ended)
+    blocked = "" if review else work_orders.cannot_do(answer)
+    if blocked:  # another attempt would end the same, and a proof that passes would not answer the reason
+        return _finish(ctx, m, item, [IMPOSSIBLE], started, figures, blocked, final=True)
     if not reasons:
         changes, reasons, detail = _judge(ctx, m, order, here, before, answer)
     if not reasons and not review:
@@ -459,7 +471,7 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
         reasons, detail, final = _apply(ctx, m, item, order, changes, head)
         if reasons and ctx.stop():
             return _give_back(ctx, item)
-    words = answer.strip() if review and not reasons else "\n".join(detail)
+    words = _to_tell(answer, detail, review) if reasons else answer.strip() if review else ""
     return _finish(ctx, m, item, reasons, started, figures, words, final=final)
 
 

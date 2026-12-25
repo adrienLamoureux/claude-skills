@@ -1,4 +1,4 @@
-# factory-kit (1.1.0)
+# factory-kit (1.1.1)
 
 Autonomous Factory control plane for `Claude Code`:
 
@@ -11,7 +11,7 @@ Autonomous Factory control plane for `Claude Code`:
 ```mermaid
 flowchart TB
     Human["Human (approves charter, resolves needs-user, Run Panel / inbox)"]
-    Client["factory-kit 1.1.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
+    Client["factory-kit 1.1.1 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
     Handoff[".handoff/ (research, questions/answers, brief, app, delivery, ux-evidence, verdict)"]
     Eng["craft-kit (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
 
