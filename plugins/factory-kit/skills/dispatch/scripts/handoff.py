@@ -613,9 +613,8 @@ def validate_app_data(data: object) -> AppConfig:
             raise HandoffError(f'app.json: "{key}" must not deploy, provision, or publish')
         if val and npx_auto_yes(val):
             raise HandoffError(f'app.json: "{key}" must not use npx -y/--yes or npm_config_yes')
-    suite = data.get("suite", "").strip()
+    suite, cli = data.get("suite", "").strip(), data.get("cli", "").strip()
     if kind == "cli":
-        cli = data.get("cli", "").strip()
         if not cli:
             raise HandoffError('app.json: kind "cli" requires "cli"')
         return AppConfig(kind="cli", cli=cli, suite=suite)
@@ -638,6 +637,7 @@ def validate_app_data(data: object) -> AppConfig:
         raise HandoffError(f'app.json: "ready_timeout_s" must be in (0, {MAX_READY_TIMEOUT_S}]')
     return AppConfig(
         kind="http",
+        cli=cli,
         build=data.get("build", "").strip(),
         start=start,
         url=url.rstrip("/"),

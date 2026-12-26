@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Who works, by fixed rules (rows A1 to A5 and O1 to O8). No model is ever asked.
+"""Who works, by fixed rules (rows A1 to A5 and O1 to O9). No model is ever asked.
 
 The `staff_*` functions and `expected_cost` are pure: everything they judge comes in as plain dicts.
 Usage: staffing.py show <repo> | contractor on|off <repo>
@@ -24,6 +24,7 @@ from launchd_common import factory_home  # noqa: E402
 
 STAFFING_FILE, LOCK_FILE = "staffing.json", "staffing.lock"
 MAX_ATTEMPTS = 2
+READ_ONLY = ("review", "design")  # the order kinds that change nothing and answer with text
 NEW_MILESTONE_CAP = 0.80
 DEFAULT_COST, MIN_COST, MAX_COST = 0.11, 0.02, 0.60
 COST_SAMPLE, MIN_SAMPLE, COST_WINDOW = 5, 3, "gemini-weekly"
@@ -31,6 +32,8 @@ BACKUP_AGY_UNDER, BACKUP_CLAUDE_OVER = 0.35, 0.50
 EPS = 1e-9  # a reading of 1 - 80/100 is still "at" a reserve of 0.20
 NAMES = {"agy": "AGY Gemini", "claude": "Claude Code"}
 WINDOWS = {"weekly": "week", "five_hour": "5-hour limit"}
+THINKING, NANO_THINKING = "high", "low"  # the user's choice; Mistral refuses "medium" for both models
+FLASH, DESIGN_THINKING = "mistral-5-flash", "max"  # the one model a design order is given its own effort on
 
 
 def _share(v: object) -> bool:
@@ -58,8 +61,8 @@ SHAPE = {  # a leaf is (default, what it may hold)
     "milestone_points": (None, lambda v: v is None or _share(v)),
     "vibe_auto_sign_in": (True, lambda v: isinstance(v, bool)),
     "claude_backup": (True, lambda v: isinstance(v, bool)),
-    "contractor": {"model": ("mistral-5-flash", _text), "thinking": ("high", _text), "max_turns": (80, _count),
-                   "max_tokens": (8000000, _count), "time_limit_s": (1200, _count)},
+    "contractor": {"model": (FLASH, _text), "thinking": (THINKING, _text), "design_thinking": (DESIGN_THINKING, _text),
+                   "max_turns": (80, _count), "max_tokens": (8000000, _count), "time_limit_s": (1200, _count)},
     "products": ({}, _products),
 }
 
@@ -87,7 +90,11 @@ def _read(path: Path) -> Tuple[dict, dict, str]:
             given = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             given = {}
-        return given, _merge(SHAPE, given, STAFFING_FILE), ""
+        policy = _merge(SHAPE, given, STAFFING_FILE)
+        contractor = policy["contractor"]
+        if "nano" in contractor["model"] and "thinking" not in given["contractor"]:
+            contractor["thinking"] = NANO_THINKING
+        return given, policy, ""
     except (OSError, ValueError, RecursionError) as e:
         problem = f"{path} is not valid ({e}), so the default rules apply and the contractor is off."
         return {}, _merge(SHAPE, {}, STAFFING_FILE), problem
@@ -114,6 +121,14 @@ def set_contractor(repo: Path, on: bool, home: Optional[Path] = None) -> None:
             entry.update(products.pop(key))
         products[real] = dict(entry, contractor=on)
         atomic_write_json(home / STAFFING_FILE, {"version": 1, **given, "products": products})
+
+
+def order_thinking(contractor: dict, kind: str) -> str:
+    """Vibe's effort for an order of this kind. A refused effort would stop Vibe for every product, so only Flash is
+    given `design_thinking`."""
+    if kind == "design" and contractor["model"] == FLASH:
+        return contractor["design_thinking"]
+    return contractor["thinking"]
 
 
 def _decision(who: str, reason: str, until: Optional[float] = None) -> dict:
@@ -192,17 +207,28 @@ def _backup_fits(cap: dict, reserves: dict) -> bool:
             and not _under(claude["windows"]["five_hour"]["remaining"], reserves["five_hour"]))
 
 
+def _first_choice(vibe: Optional[dict], kind: str) -> Optional[dict]:
+    """O4 and O9: Vibe when it is ready. A design check has nobody else: it never waits and never goes to Claude Code."""
+    if vibe is None:
+        return _decision("vibe", "Vibe is ready, so it takes this order.")  # O4
+    if kind == "design":
+        reason = "Vibe is not available and a design check is never handed to Claude Code, so Engineering does it."
+        return _decision("return", reason)  # O9
+    return None
+
+
 def staff_order(cap: dict, policy: dict, now: float, order: dict) -> dict:
     if not policy["contractor_on"]:
         return _decision("return", "The contractor is off for this product, so AGY Gemini does it.")  # O1
     if order["attempts"] >= MAX_ATTEMPTS:
         return _decision("return", f"This order used its {MAX_ATTEMPTS} attempts, so AGY Gemini takes it over.")  # O2
-    if order["kind"] == "review" and "vibe" in order["authors"]:
+    if order["kind"] in READ_ONLY and "vibe" in order["authors"]:
         reason = "Vibe wrote what is to be reviewed and nobody reviews their own work, so AGY Gemini does it."
         return _decision("return", reason)  # O3
     vibe = cap["vibe"]
-    if vibe is None:
-        return _decision("vibe", "Vibe is ready, so it takes this order.")  # O4
+    first = _first_choice(vibe, order["kind"])
+    if first:
+        return first
     reserves, reading = policy["reserves"]["agy"], cap["agy"]
     if not _gate_off(reserves):
         if not _readable(reading):

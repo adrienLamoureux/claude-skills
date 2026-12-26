@@ -107,8 +107,11 @@ class HandoffTests(unittest.TestCase):
         ok = handoff.validate_app_data(
             {"kind": "http", "build": "npm run build", "start": "npm start", "url": "http://127.0.0.1:4173", "suite": "npm test"}
         )
-        self.assertEqual(ok.kind, "http")
+        self.assertEqual((ok.kind, ok.cli), ("http", ""))
+        both = handoff.validate_app_data({"kind": "http", "cli": " ./tool ", "start": "./tool serve", "url": "http://127.0.0.1:4173"})
+        self.assertEqual((both.kind, both.cli, both.start), ("http", "./tool", "./tool serve"))
         for bad in (
+            {"kind": "http", "cli": "cdk deploy", "start": "npm start", "url": "http://127.0.0.1:4173"},
             {"kind": "cli", "cli": "cdk deploy"},
             {"kind": "cli", "cli": "python3 app.py", "suite": "npx -y pytest"},
             {"kind": "http", "start": "npm start", "url": "https://example.com:443"},

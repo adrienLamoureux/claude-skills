@@ -312,7 +312,7 @@ def run_verify(
         if app.kind == "http":
             proc, problem = _start_app(repo, app, runs, round_num, build_timeout_s, lock)
             env["FACTORY_APP_URL"] = app.url
-        else:
+        if app.cli:
             env["FACTORY_APP_CLI"] = _cli_command(repo, app, lock)
         if problem:
             failed = [{"id": "app", "title": "app start", "lines": [problem]}]

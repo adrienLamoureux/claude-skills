@@ -734,8 +734,8 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
         f"scenarios.json holds at most {MAX_SCENARIOS} scenarios: cover several requirements in one where needed. "
         'scenarios.json is exactly {"version": 1, "scenarios": [{"id": "greets-by-name", "title": "one line", '
         '"run": "python3 check_greets.py"}]}: lower-case kebab ids, each script directly in that folder. '
-        "Scripts must reach the app ONLY through the environment: FACTORY_APP_URL (http apps), or FACTORY_APP_CLI "
-        "(cli apps: a command to split on spaces, add arguments to, and run with cwd=os.environ['FACTORY_REPO']). "
+        "Scripts must reach the app ONLY through the environment: FACTORY_APP_URL (an app with a server) and FACTORY_APP_CLI "
+        "(an app with a command: split it on spaces, add arguments to, and run with cwd=os.environ['FACTORY_REPO']). "
         "Never start the app's own files: that would run them outside their lock. "
         "Exit 0 on success; on failure print one `SCENARIO: ...` line on what was seen and exit 1, never source or tracebacks."
     )

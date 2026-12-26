@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -108,6 +109,16 @@ class VerifyRunTests(unittest.TestCase):
             )
             app = AppConfig(kind="http", start="python3 srv.py", url=f"http://127.0.0.1:{port}", ready="/", ready_timeout_s=10)
             res = verify_run.run_verify(repo, sroot, ["m1"], app, 1)
+            self.assertTrue(res.ok, res.failed)
+
+            # A product with a server and a command: the checks reach both.
+            (repo / "tool.py").write_text("print('tool')\n", encoding="utf-8")
+            with open(m1 / "ping.py", "a", encoding="utf-8") as fh:
+                fh.write("import subprocess\n"
+                         "out = subprocess.check_output(os.environ['FACTORY_APP_CLI'].split(), cwd=os.environ['FACTORY_REPO'], text=True)\n"
+                         "assert out == 'tool\\n'\n")
+            self.assertFalse(verify_run.run_verify(repo, sroot, ["m1"], app, 1).ok)
+            res = verify_run.run_verify(repo, sroot, ["m1"], replace(app, cli="python3 tool.py"), 1)
             self.assertTrue(res.ok, res.failed)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
