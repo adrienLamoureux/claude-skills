@@ -506,6 +506,7 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
 
 
 def _attempt(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, by: str, program: str) -> str:
+    box.wipe_reading(ctx.repo)  # it holds hidden checks: while it cannot be removed, nobody is started
     model, effort, _ = _worker(ctx, by, order.kind)
     shared, own = box.box_for(ctx.repo), secrets.token_hex(4)
     # Folders of its own: what an earlier attempt left running can write none of them.

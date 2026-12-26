@@ -80,6 +80,7 @@ flowchart LR
 2. **`dispatcher.py run <repo>`** advances each milestone autonomously:
    - `spec`: `Claude Code` (Opus, high) writes behavioral requirements (`R1..Rn`).
    - `scenarios`: `Claude Code` (Sonnet, medium) writes at most 12 hidden acceptance scripts into `<repo>.scenarios/<mid>/`; a refused manifest is retried once.
+     With the check reader on (off by default), `Vibe` then reads those checks once against the spec, and after doubts `Claude Code` (Sonnet) corrects or dismisses each. It is skipped when the reader is off or Vibe cannot be asked, and it never holds the run: on a failure the checks as written are handed over. The one exception: checks that cannot be restored stop the step. A correction that changes the set of scenarios is undone. Details: "Check Reading" in [protocol.md](protocol.md).
    - `ready-for-engineering` / `rejected`: invokes the external Engineering Orchestrator (`agy`) as a single opaque call (in `headless` mode) or pauses with the brief path (in `interactive` mode).
    - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets, full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
 3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
@@ -128,4 +129,5 @@ Limit: Vibe has no free check, so a sign-in that Mistral ended shows only at the
 - **Keep pay-as-you-go off at Mistral** (console.mistral.ai). `factory-kit` cannot switch it off, and cannot tell from a run whether you were billed.
 - **Sign Vibe in once for the factory, with your Mistral plan and not with an API key.** `staffing.py contractor on` prints the command. This sign-in is separate from your own; why is in "Contractor Lock" in [protocol.md](protocol.md).
 - **A product's code goes to Mistral only after you switch the contractor on for that product:** `staffing.py contractor on <repo>`. `off` stops it.
+- **The check reader has its own consent**, off by default: `staffing.py check-reader on|off <repo>`. It sends `docs/spec.md` and the hidden checks of each milestone to Mistral. The pay-as-you-go and sign-in rules above hold for it too; no sign-in page opens on its behalf.
 - To change reserves, or to clear a Vibe stop, see "Staffing" in [the dispatch skill](../skills/dispatch/SKILL.md).

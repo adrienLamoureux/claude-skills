@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Optional
 
@@ -59,6 +60,14 @@ def _option(argv: list, name: str) -> str:
     return argv[argv.index(name) + 1]
 
 
+def _wait(pid_file: str, there: str) -> None:
+    """Still at work: writes its pid, then waits (a minute at most) until `there` exists."""
+    Path(pid_file).write_text(f"{os.getpid()}\n", encoding="utf-8")
+    until = time.monotonic() + 60
+    while not Path(there).exists() and time.monotonic() < until:
+        time.sleep(0.05)
+
+
 def _garble(step: dict) -> None:
     """With `garbled`: a byte that is not UTF-8 on both outputs."""
     if step.get("garbled"):
@@ -67,20 +76,35 @@ def _garble(step: dict) -> None:
             stream.flush()
 
 
+def _journal(text: str) -> None:
+    Path(os.environ["VIBE_SESSION_LOGGING__SAVE_DIR"], "journal.txt").write_text(text, encoding="utf-8")
+    Path(os.environ["TMPDIR"], "scratch.txt").write_text(text, encoding="utf-8")
+    logs = Path(os.environ["VIBE_HOME"], "logs", "session")
+    with suppress(OSError):
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "journal.txt").write_text(text, encoding="utf-8")
+
+
 def _vibe(argv: list, scenario: dict, scenario_path: str) -> int:
     """One `vibe` run: `vibe_calls` in turn, then `vibe`. It writes into --workdir and --output-dir."""
     counter = Path(f"{scenario_path}.vibe_count")  # not under the workdir: that folder is removed after each run
     count = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
-    counter.write_text(str(count + 1), encoding="utf-8")
+    with suppress(OSError):  # the lock of a reading of the hidden checks allows neither this nor the log
+        counter.write_text(str(count + 1), encoding="utf-8")
     calls = scenario.get("vibe_calls", [])
     step = calls[count] if count < len(calls) else scenario.get("vibe", {})
     work, out = Path(_option(argv, "--workdir")), Path(_option(argv, "--output-dir"))
-    _log({
-        "tool": "vibe", "argv": argv, "cwd": str(Path.cwd()),
-        "prompt": Path(_option(argv, "--prompt-file")).read_text(encoding="utf-8"),
-        "env": {k: v for k, v in os.environ.items() if k.startswith(("VIBE_", "MISTRAL_"))},
-        "seen": {rel: (work / rel).read_text(encoding="utf-8") for rel in step.get("read", [])},
-    })
+    reading = "VIBE_SESSION_LOGGING__SAVE_DIR" in os.environ  # a reading of the hidden checks sets its TMPDIR too
+    prompt = Path(_option(argv, "--prompt-file")).read_text(encoding="utf-8")
+    seen = {rel: (work / rel).read_text(encoding="utf-8") for rel in step.get("read", [])}
+    with suppress(OSError):
+        _log({
+            "tool": "vibe", "argv": argv, "cwd": str(Path.cwd()), "prompt": prompt, "seen": seen,
+            "env": {k: v for k, v in os.environ.items()
+                    if k.startswith(("VIBE_", "MISTRAL_")) or (reading and k == "TMPDIR")},
+        })
+    if step.get("journal"):  # what a real one keeps of a session: where it is told to, and in its home
+        _journal(prompt + json.dumps(seen))
     _write_files(work, step.get("files", {}))
     for path, content in step.get("outside", {}).items():  # something else happens to the product meanwhile
         Path(path).write_text(content, encoding="utf-8")
@@ -177,7 +201,8 @@ def main() -> int:
 
     if tool == "claude":
         key = (
-            "clarify" if "questions.md" in prompt
+            "fix" if "doubts about your hidden checks" in prompt  # it quotes others' words: looked for first
+            else "clarify" if "questions.md" in prompt
             else "spec" if "Client PM/BA" in prompt
             else "scenarios" if "Client QA" in prompt
             else "claude"
@@ -193,6 +218,9 @@ def main() -> int:
             step = scenario.get(key, {})
         if step.get("files"):
             _write_files(cwd, step["files"], client_argv=argv)
+        if step.get("wait"):  # [pid file, file to wait for]; `late` is what it writes after that
+            _wait(*step["wait"])
+            _write_files(cwd, step.get("late", {}), client_argv=argv)
         if step.get("stderr"):
             print(step["stderr"], file=sys.stderr)
         _garble(step)

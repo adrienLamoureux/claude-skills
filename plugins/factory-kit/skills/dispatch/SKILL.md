@@ -24,7 +24,7 @@ orders-done -> delivered | needs-clarification
 - **`research`** *(optional)*: `agy` investigates `.handoff/research-brief.md` without editing product code, writes `.handoff/research.md`, and transitions to `research-done` (or `needs-clarification` if blocked).
 - **`research-done`**: advances automatically to `spec`.
 - **`spec`**: `claude -p` (`opus`, `high`) writes `docs/spec.md` (`R1..Rn`, purely behavioral; grounded in `.handoff/research.md` if present).
-- **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/` (at most 12; a refused `scenarios.json` gets one retry with the error). Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
+- **`scenarios`**: `claude -p` (`sonnet`, `medium`) writes hidden checks in `<repo>.scenarios/<mid>/` (at most 12; a refused `scenarios.json` gets one retry with the error). With the check reader on (off by default), Vibe then reads the checks against the spec, and after doubts `claude -p` (`sonnet`, `medium`) corrects or dismisses them; it never holds the run (`protocol.md`, "Check Reading"). Commits `docs/spec.md`, snapshots tamper baseline, writes `.handoff/brief.md`.
 - **`ready-for-engineering` / `rejected`**:
   - In `headless` mode (default): runs the macOS Seatbelt sandbox check (`agy_guard.py`) and canary verification gate, checks that AGY Gemini has enough left (see Staffing), invokes `agy -p ... --no-server --output-format json` in unattended Turbo mode (`--dangerously-skip-permissions --mode auto`, enabled **only** when the Seatbelt sandbox or an explicit `--worker-wrapper` is active) with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
   - In `interactive` mode: stops with exit `0` and prints the handoff brief path so you can invoke `/craft` or `/remediate` in Antigravity.
@@ -43,6 +43,7 @@ orders-done -> delivered | needs-clarification
 - **Engineering steps:** `tokens` is this step's share of `agy`'s total, `tokens_total` that total for the conversation so far. Both cover the main conversation's input and output only, with no cache reads or helper agents (`tokens_scope`). `tokens` is null when an earlier total of a resumed conversation is missing, and a step that follows a failed one includes its tokens.
 - **Engineering quota:** `quota_start` and `quota_end`, every window of `agy usage --json` before and after the step.
 - **Contractor attempts:** one line per finished order attempt, with `role: "contractor"`, the backend that did it, `order`, `batch` and `why`. A Vibe that cannot be asked writes no line here, only `~/.factory-kit/vibe-ledger.jsonl` and `notify.log`.
+- **Check reader:** one line `<mid>:check-reading:<round>` (role `check-reader`, `vibe`, `mistral-5-flash`, `high`) and, after doubts, one `<mid>:check-fix:<round>` (role `client-qa`, `claude`, `sonnet`, `medium`). Vibe's doubts and Claude Code's answer stay in `<repo>.logs/checks/<mid>/`.
 
 The dispatcher stops, writing nothing more, if the repo folder is replaced or removed, or if `.factory/record.json` is changed by anything else. So pause a run before `factory_tool.py answer`, `accept`, `reject` or `dispatcher.py reset`. `factory_tool.py init` refuses a folder whose lock a dispatcher holds.
 
@@ -63,6 +64,7 @@ python3 -I <skill-dir>/scripts/dispatcher.py resume <repo>
 python3 -I <skill-dir>/scripts/dispatcher.py reset <repo>
 python3 -I <skill-dir>/scripts/staffing.py show <repo>
 python3 -I <skill-dir>/scripts/staffing.py contractor on|off <repo>
+python3 -I <skill-dir>/scripts/staffing.py check-reader on|off <repo>
 python3 -I <skill-dir>/scripts/capacity.py show
 python3 -I <skill-dir>/scripts/capacity.py vibe-clear
 ```
@@ -80,16 +82,18 @@ Fixed rules, no model, decide who works from what AGY Gemini, Claude Code and Vi
 
 It needs macOS, a `vibe` installed outside the home folder (the lock hides `/Users`), and an Engineering that writes work orders (`craft-kit` 0.4.0, and 0.5.0 for `design` orders; neither is released yet).
 
+**The check reader, before switching it on** (`check-reader`; tell the user, every time): it sends `docs/spec.md` and the hidden checks of each milestone to Mistral. It is a consent of its own, separate from `contractor`, off by default, and switched on or off only on the user's word. The pay-as-you-go and sign-in rules above hold for it too. It costs one Vibe session per milestone and at most one Claude Code session more. A signed-out Vibe opens no sign-in page for it: the notice says so and the checks go unread.
+
 **Claude Code as last backup** (on by default, only where the contractor is on). When Vibe cannot be asked, AGY Gemini has under 35% of its week and Claude Code over 50% and over its weekly reserve (5-hour limit not under its reserve), a `claude -p` session (`sonnet`, `medium`) does a written order, on the user's Claude Code allowance. Same copy folders, change rules, proof, commit and marked text as Vibe; it is held by permission rules, not `sandbox-exec` ("Contractor Lock" in `protocol.md`). A failed session returns the order. `"claude_backup": false` switches it off.
 
-**Change reserves** by editing `~/.factory-kit/staffing.json`, on the user's word. Missing keys take these defaults; a file that is not valid gives all defaults with the contractor off.
+**Change reserves** by editing `~/.factory-kit/staffing.json`, on the user's word. Missing keys take these defaults; a file that is not valid gives all defaults with the contractor and the check reader off.
 
 ```json
 {"version": 1,
  "reserves": {"agy": {"weekly": 0.20, "five_hour": 0.15}, "claude": {"weekly": 0.25, "five_hour": 0.20}},
  "milestone_points": null, "claude_backup": true, "vibe_auto_sign_in": true,
  "contractor": {"model": "mistral-5-flash", "thinking": "high", "design_thinking": "max", "max_turns": 80, "max_tokens": 8000000, "time_limit_s": 1200},
- "products": {"/absolute/path/to/product": {"contractor": true}}}
+ "products": {"/absolute/path/to/product": {"contractor": true, "check_reader": false}}}
 ```
 
 A reserve is the share that must stay unused. Both reserves of a worker at 0 switch its check off (the way out if `claude -p /usage` can no longer be read). `milestone_points` is what a new milestone is expected to cost in AGY Gemini's week (0.11 is 11%); `null` means measured from the last accepted ones. Orders go to `mistral-5-flash` on `high`. A `design` order (a check of a written design) uses `design_thinking` only on exactly `mistral-5-flash`, else `thinking`, and when Vibe is not available it goes back to Engineering, never to Claude Code; its whole answer is in `.handoff/design-review.md` (`protocol.md`, "Work Orders"); `mistral-5-nano` is not used for building (too weak, user's decision of 2026-12-26). Without a `thinking` key, a Nano model runs on `low`. Mistral refuses `medium` for both: Vibe would then count as unavailable and every order would go back to AGY Gemini.

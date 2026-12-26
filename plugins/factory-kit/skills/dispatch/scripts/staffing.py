@@ -2,7 +2,7 @@
 """Who works, by fixed rules (rows A1 to A5 and O1 to O9). No model is ever asked.
 
 The `staff_*` functions and `expected_cost` are pure: everything they judge comes in as plain dicts.
-Usage: staffing.py show <repo> | contractor on|off <repo>
+Usage: staffing.py show <repo> | contractor on|off <repo> | check-reader on|off <repo>
 """
 from __future__ import annotations
 
@@ -34,6 +34,9 @@ NAMES = {"agy": "AGY Gemini", "claude": "Claude Code"}
 WINDOWS = {"weekly": "week", "five_hour": "5-hour limit"}
 THINKING, NANO_THINKING = "high", "low"  # the user's choice; Mistral refuses "medium" for both models
 FLASH, DESIGN_THINKING = "mistral-5-flash", "max"  # the one model a design order is given its own effort on
+# The user's consents for a product, each on its own, and what each one sends to Mistral.
+SENT = {"contractor": "this product's tracked files",
+        "check_reader": "docs/spec.md and the hidden checks of each milestone"}
 
 
 def _share(v: object) -> bool:
@@ -50,7 +53,8 @@ def _text(v: object) -> bool:
 
 def _products(v: object) -> bool:
     return isinstance(v, dict) and all(
-        os.path.isabs(k) and "\0" not in k and isinstance(e, dict) and isinstance(e.get("contractor", False), bool)
+        os.path.isabs(k) and "\0" not in k and isinstance(e, dict)
+        and all(isinstance(e.get(name, False), bool) for name in SENT)
         for k, e in v.items())
 
 
@@ -96,7 +100,7 @@ def _read(path: Path) -> Tuple[dict, dict, str]:
             contractor["thinking"] = NANO_THINKING
         return given, policy, ""
     except (OSError, ValueError, RecursionError) as e:
-        problem = f"{path} is not valid ({e}), so the default rules apply and the contractor is off."
+        problem = f"{path} is not valid ({e}), so the default rules apply, and the contractor and the check reader are off."
         return {}, _merge(SHAPE, {}, STAFFING_FILE), problem
 
 
@@ -104,11 +108,12 @@ def load_policy(repo: Path, home: Optional[Path] = None) -> dict:
     _, policy, problem = _read(Path(home or factory_home()) / STAFFING_FILE)
     real = os.path.realpath(repo)
     found = [e for k, e in policy["products"].items() if os.path.realpath(k) == real]
-    on = bool(found) and all(e.get("contractor") is True for e in found)
-    return dict(policy, contractor_on=on, problem=problem)
+    switches = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in SENT}
+    return dict(policy, **switches, problem=problem)
 
 
-def set_contractor(repo: Path, on: bool, home: Optional[Path] = None) -> None:
+def set_switch(repo: Path, name: str, on: bool, home: Optional[Path] = None) -> None:
+    """Turn one consent of a product on or off; `name` is a key of SENT, and the other stays as it is."""
     home = Path(home or factory_home())
     home.mkdir(parents=True, exist_ok=True)
     with open(home / LOCK_FILE, "a", encoding="utf-8") as lock:
@@ -119,8 +124,12 @@ def set_contractor(repo: Path, on: bool, home: Optional[Path] = None) -> None:
         real, entry, products = os.path.realpath(repo), {}, dict(given.get("products", {}))
         for key in [k for k in products if os.path.realpath(k) == real]:
             entry.update(products.pop(key))
-        products[real] = dict(entry, contractor=on)
+        products[real] = {**entry, name: on}
         atomic_write_json(home / STAFFING_FILE, {"version": 1, **given, "products": products})
+
+
+def set_contractor(repo: Path, on: bool, home: Optional[Path] = None) -> None:
+    set_switch(repo, "contractor", on, home)
 
 
 def order_thinking(contractor: dict, kind: str) -> str:
@@ -275,24 +284,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="staffing.py", description="factory-kit staffing: who works")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("show").add_argument("repo", type=Path)
-    contractor = sub.add_parser("contractor")
-    contractor.add_argument("switch", choices=("on", "off"))
-    contractor.add_argument("repo", type=Path)
+    for name in SENT:
+        consent = sub.add_parser(name.replace("_", "-"))
+        consent.add_argument("switch", choices=("on", "off"))
+        consent.add_argument("repo", type=Path)
     a = parser.parse_args(argv)
     if a.command == "show":
         print(json.dumps(load_policy(a.repo), indent=2))
         return 0
-    on = a.switch == "on"
+    on, name = a.switch == "on", a.command.replace("-", "_")
     try:
         if on and not a.repo.is_dir():
             raise HandoffError(f"no such folder: {a.repo}")
-        set_contractor(a.repo, on)
+        set_switch(a.repo, name, on)
     except (HandoffError, OSError) as e:
         print(f"staffing: {e}", file=sys.stderr)
         return 1
-    print(f"Contractor {a.switch} for {os.path.realpath(a.repo)}.")
+    print(f"{a.command.replace('-', ' ').capitalize()} {a.switch} for {os.path.realpath(a.repo)}.")
     if on:
-        print("Vibe will be given this product's tracked files, so they go to Mistral.\n"
+        print(f"Vibe will be given {SENT[name]}, so they go to Mistral.\n"
               "Pay-as-you-go must be off at console.mistral.ai: factory-kit cannot switch it off for you.\n"
               "The factory needs a Vibe sign-in of its own, once, with your Mistral plan and not with an API key:\n"
               f"  {capacity.SIGN_IN}")

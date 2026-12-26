@@ -460,9 +460,25 @@ class LockTests(_Home):
     def test_a_lock_that_does_not_hold_is_refused(self) -> None:
         stand_in = _put(self.root / "open-sandbox", '#!/bin/sh\nshift 2\nexec "$@"\n')
         stand_in.chmod(0o755)
-        with mock.patch.dict(os.environ, {"FACTORY_SANDBOX_EXEC": str(stand_in)}), self.assertRaisesRegex(HandoffError, "does not hold"):
-            cb.vibe_guard(self.box, self.repo, self.scenarios, write=True)
+        for box, write, sealed in ((self.box, True, False), (cb.reading_box(self.repo), False, True)):
+            with self.subTest(sealed=sealed), mock.patch.dict(os.environ, {"FACTORY_SANDBOX_EXEC": str(stand_in)}), \
+                    self.assertRaisesRegex(HandoffError, "does not hold"):
+                cb.vibe_guard(box, self.repo, self.scenarios, write=write, sealed=sealed)
         self.assertEqual(self.secrets[0].read_text(), "x\n")
+
+    def test_the_folder_of_a_reading_is_removed_whole_or_it_fails(self) -> None:
+        box = cb.reading_box(self.repo)
+        self.assertEqual((box.root, box.copy, box.out, box.prompt), tuple(
+            self.root / "prod.logs/checks" / p for p in ("reading", "reading/copy", "reading/out", "reading/prompt.md")))
+        cb.wipe_reading(self.repo)  # nothing is there yet
+        _put(box.copy / "checks/s.py").parent.chmod(0o500)
+        kept = _put(cb.checks_root(self.repo) / "m1/doubts.md")
+        cb.wipe_reading(self.repo)
+        self.assertEqual((box.root.exists(), kept.exists()), (False, True))
+        _put(box.out / "session/x")
+        for remove in (mock.Mock(side_effect=PermissionError("held")), mock.Mock()):  # it says so, or says nothing
+            with mock.patch.object(cb.shutil, "rmtree", remove), self.assertRaisesRegex(HandoffError, "cannot remove"):
+                cb.wipe_reading(self.repo)
 
     def test_prove_uses_a_new_export_with_the_installed_packages(self) -> None:
         self.commit(**{".gitignore": "node_modules/\n.venv/\n", "web/w.js": "w\n"})
@@ -510,6 +526,62 @@ class SeatbeltTests(_Home):
             done = subprocess.run([*guard, sys.executable, "-I", "-c", self.SPY, json.dumps(spec)], cwd=str(self.box.copy),
                                   capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(done.stdout), [[tokens, inside[0]], expected])
+
+    def spy(self, guard: list, cwd: Path, read: list, write: list) -> list:
+        """[what the stand-in could read, what it could write] of these paths, run in `cwd`."""
+        spec = json.dumps({"read": read, "write": write})
+        done = subprocess.run([*guard, sys.executable, "-I", "-c", self.SPY, spec], cwd=str(cwd), capture_output=True,
+                              text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_a_work_order_cannot_read_what_a_reading_keeps(self) -> None:
+        checks = cb.checks_root(self.repo)
+        cb.vibe_guard(self.box, self.repo, self.scenarios, write=True)
+        self.assertFalse(checks.exists())  # the folder the probe made to list is gone again
+        kept = [str(_put(checks / p)) for p in
+                ("reading/copy/checks/s.py", "reading/out/session/x", "m1/doubts.md", "m1/before/s.py")]
+        # HIDDEN_ROOTS hides this product anyway; for one that lives outside them only the lock's last rule does.
+        for roots in (cb.HIDDEN_ROOTS, (str(self.home),)):
+            for write in (True, False):
+                with self.subTest(roots=roots, write=write), mock.patch.object(cb, "HIDDEN_ROOTS", roots):
+                    guard = cb.vibe_guard(self.box, self.repo, self.scenarios, write=write)
+                    self.assertEqual(self.spy(guard, self.box.copy, kept, kept), [[], []])
+
+    def test_a_stand_in_under_the_sealed_lock(self) -> None:
+        box = cb.reading_box(self.repo)
+        script = str(_put(box.copy / "checks/s.py"))
+        own, tokens, output = self.home / ".vibe/factory-kit", str(self.secrets[3]), str(box.out / "o")
+        of_vibe = [str(_put(own / p)) for p in ("logs/session/x", "logs/vibe.log", "vibehistory")]
+        temp = tempfile.TemporaryDirectory()  # in the system's temp folder
+        self.addCleanup(temp.cleanup)
+        unkept = [*of_vibe, os.path.join(os.path.realpath(temp.name), "x")]
+        guard = cb.vibe_guard(box, self.repo, self.scenarios, write=False, sealed=True)
+        self.assertEqual(self.spy(guard, box.copy, [script, tokens], [*unkept, script, output, tokens]),
+                         [[script, tokens], [output, tokens]])
+        guard = cb.vibe_guard(self.box, self.repo, self.scenarios, write=False)
+        self.assertEqual(self.spy(guard, self.box.copy, [], of_vibe), [[], of_vibe])  # a work order's Vibe keeps its logs
+
+    def test_the_probe_refuses_the_other_lock_s_profile(self) -> None:
+        real = cb._vibe_profile
+        cases = ((self.box, False, ["reading is possible", "prod.logs/checks"]),
+                 (cb.reading_box(self.repo), True, ["vibe/factory-kit/logs/", "vibehistory", tempfile.gettempdir()]))
+        for box, sealed, said in cases:
+            def other(box, repo, scenarios, write, sealed):
+                return real(box, repo, scenarios, write, not sealed)
+
+            with self.subTest(sealed=sealed), mock.patch.object(cb, "_vibe_profile", other), \
+                    mock.patch.object(cb, "HIDDEN_ROOTS", (str(self.home),)), \
+                    self.assertRaisesRegex(HandoffError, "does not hold") as raised:
+                cb.vibe_guard(box, self.repo, self.scenarios, write=False, sealed=sealed)
+            for text in said:
+                self.assertIn(text, str(raised.exception))
+
+    def test_a_proof_cannot_reach_what_a_reading_keeps(self) -> None:
+        checks = cb.checks_root(self.repo)  # this product is outside the home folder, where only a rule by name hides it
+        kept = [str(_put(checks / p)) for p in ("m1/doubts.md", "reading/copy/checks/s.py")]
+        own = str(_put(self.box.proof / "own"))
+        guard = cb.proof_lock(self.box, self.repo, self.scenarios)
+        self.assertEqual(self.spy(guard, self.box.proof, [own, *kept], [own, *kept]), [[own], [own]])
 
     def test_a_proof_cannot_read_secrets(self) -> None:
         paths = [str(p) for p in (*self.secrets, self.box.copy / "c")]
