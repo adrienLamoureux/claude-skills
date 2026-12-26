@@ -264,7 +264,7 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       `CANNOT DO: <reason>`, and the order goes back to Engineering after that one attempt, with the
       reason. Its answer to a failed build, test or fix is no longer thrown away. In the live run the
       hopeless second attempt had used 14,467 of 18,141 output tokens.
-- [x] 1.1.2 (two real renewals passed on 2026-12-25; after a night without use is still open): the factory has a Vibe
+- [x] 1.1.2 (two real renewals passed on 2026-12-25; a third passed after 3 hours without use): the factory has a Vibe
       sign-in of its own, in a file under `~/.vibe/factory-kit`. Vibe renews its sign-in every 15 minutes or
       so and then saves it; the lock blocked that save in the Keychain, so the sign-in was lost (macOS's log
       shows it at each refusal, and never in a run that worked). The user's `~/.vibe` and Keychain are now
@@ -276,10 +276,23 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
 - [x] 1.1.4 (tested for real on 2026-12-25: signed out, page, signed in without a click, order done, 37 s): a lost Vibe sign-in opens Mistral's page by itself, 3 a day at most,
       and the work goes on meanwhile. Passwords, codes and approvals stay with the user.
 - [ ] 1.1.4 when the browser is not signed in to Mistral: the page should wait for the user (not seen yet).
-- [ ] Live check of 1.1.2 (two of three passed on 2026-12-25; the third runs after a night without use): two orders 25 minutes apart and one the next day, with no new sign-in. No
-      unattended contractor runs before that.
+- [x] Live check of 1.1.2: three real orders passed on 2026-12-25 with a sign-in 25, 26 and 186 minutes old, each
+      renewed and saved, no new sign-in. The third ran the same day, at the user's request.
+- [x] A sign-in left unused for a night: passed on 2026-12-26, renewed and saved after 10 hours, no page.
+- [ ] 1.1.5 (fixed and tested, not installed): a product with a server and a command (`"kind": "http"` with
+      `cli`) lost its `cli`, so every hidden check that used the command failed, and a correct delivery was
+      rejected. Found on the Harbour trial on 2026-12-26: 6 of 12 checks failed for this reason, one of them
+      also for a mistake of its own.
+      A Nano model for the contractor now runs on `low` when the staffing file names no effort; Flash stays on `high`.
+- [ ] 1.2.0 (built, tested with fakes only, not installed): a `design` work order. Vibe checks a written design,
+      on `max` on Flash, and the whole answer goes to `.handoff/design-review.md`; never to Claude Code. The
+      trial's set-up C (a script that starts a separate AGY session for each step) is not part of it.
+- [ ] The hidden checks themselves are never checked: on Harbour one miscounted its own test data (6 boats for
+      5), which would have cost a correct delivery another round.
 - [ ] One real backup session: that `--safe-mode` and the permission rules hold as described.
 - [ ] craft-kit 0.4.0 in `antigravity-skills`, so AGY Gemini writes work orders.
+- [ ] craft-kit 0.5.0 (built, tested with fakes only, not installed): the approved staffing rules.
+- [ ] One real `design` order through the two kits, with how long it took.
 - [ ] Live check with a paid Vibe plan and pay-as-you-go off: editing under the lock, settings
       read-only, export fields and cost.
 - [ ] Measure AGY Gemini's week per milestone with orders against 10.6% without.

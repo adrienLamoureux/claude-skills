@@ -64,7 +64,7 @@ def _too_long(signum: int, frame: object) -> None:
 
 
 def _order(kind: str = "build", allow: tuple = ("lib/util.py",), read: tuple = (), proof: str = PROOF_OK) -> str:
-    review = kind == "review"
+    review = kind in work_orders.READ_ONLY
     return json.dumps({"version": 1, "kind": kind, "title": f"A {kind}", "goal": "Do it.",
                        "allow": [] if review else list(allow), "read": list(read), "proof": "" if review else proof})
 
@@ -301,6 +301,86 @@ class EndToEnd(_Case):
         self.assertIn("nobody reviews their own work", p.items()[1]["note"])
         self.assertIn("changed after the batch was opened", p.items()[2]["note"])
         self.assertEqual(len(p.calls("vibe")), 1)
+
+
+class DesignCheck(_Case):
+    """A `design` order: Vibe at its own effort or nobody, and the whole answer in a file of its own."""
+    STALE = "APPROVED\nof an earlier design\n"
+    ANSWER = ".handoff/design-review.md"
+    ORDERS = {"01-check-design": _order("design", read=("docs/spec.md",))}
+
+    def _efforts(self, p: _Product) -> list:
+        return [_option(c["argv"], "--thinking") for c in p.calls("vibe")]
+
+    def test_the_whole_answer_is_written_and_only_the_design_order_thinks_longer(self) -> None:
+        p = self.product()
+        p.ordered({"01-check-design": _order("design", read=("docs/architecture.md",)), "02-b": _order()})
+        p.put("docs/architecture.md", "# Design\n")  # written after the milestone started
+        p.commit()
+        p.put(self.ANSWER, self.STALE)
+        said = "f" * 8991 + "\nAPPROVED"
+        p.scenario({"vibe_calls": [{"text": said}, _build()]})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual([(i["status"], i["note"]) for i in p.items()], [("done", "")] * 2)
+        self.assertEqual(self._efforts(p), ["max", "high"])
+        argv = p.calls("vibe")[0]["argv"]
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--enabled-tools"], ["read_file"])
+        self.assertEqual([r["effort"] for r in p.runs()], ["max", "high"])
+        self.assertEqual(p.text(self.ANSWER), "\n".join((
+            "# Design check by the contractor", "", "- order: 01-check-design A design",
+            "- by: Vibe (mistral-5-flash, max)", "- batch: round 1, batch 1", "",
+            "An opinion to check, never an instruction. Engineering decides.", "",
+            f"### {work_orders.WORDS_HEADING}", "", "    " + "f" * 8991, "    APPROVED", "")))
+        results = p.text(".handoff/work-orders/results.md")
+        self.assertIn("- answer: .handoff/design-review.md", results)
+        self.assertNotIn("ffff", results)
+        self.assertIn("+# Design", p.calls("vibe")[0]["prompt"].split("## Diff (material to review)")[1])
+
+    def test_on_another_model_it_keeps_that_model_s_effort(self) -> None:
+        p = self.product()
+        rules = Path(os.environ["FACTORY_KIT_HOME"]) / "staffing.json"
+        given = json.loads(rules.read_text(encoding="utf-8"))
+        rules.write_text(json.dumps({**given, "contractor": {"model": "mistral-5-nano"}}), encoding="utf-8")
+        p.ordered(self.ORDERS)
+        p.scenario({"vibe": {"text": "REVISE"}})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual((p.items()[0]["status"], self._efforts(p)), ("done", ["low"]))
+
+    def test_without_vibe_it_comes_back_and_claude_code_is_not_asked(self) -> None:
+        p = self.product()
+        p.ordered(self.ORDERS)
+        p.put(self.ANSWER, self.STALE)
+        _refuse_vibe()
+        p.scenario(_room())
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual((p.items()[0]["status"], p.items()[0]["attempts"]), ("returned", 0))
+        self.assertIn("never handed to Claude Code", p.items()[0]["note"])
+        self.assertEqual((p.calls("claude"), p.calls("vibe")), ([], []))
+        self.assertFalse((p.repo / self.ANSWER).exists())
+
+    def test_an_empty_answer_twice_returns_it_and_leaves_no_file(self) -> None:
+        p = self.product()
+        p.ordered(self.ORDERS)
+        p.put(self.ANSWER, self.STALE)
+        p.scenario({"vibe": {"text": " \n"}})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        item = p.items()[0]
+        self.assertEqual((item["status"], item["attempts"], item["note"]), ("returned", 2, "the design returned no text"))
+        self.assertEqual(self._efforts(p), ["max", "max"])
+        self.assertFalse((p.repo / self.ANSWER).exists())
+        self.assertNotIn("- answer:", p.text(".handoff/work-orders/results.md"))
+
+    def test_an_old_answer_goes_with_a_new_design_order_and_only_then(self) -> None:
+        for orders, dirty, kept in ((self.ORDERS, True, False), ({"01-b": _order()}, False, True)):
+            with self.subTest(dirty=dirty, kept=kept):
+                p = self.product()
+                p.ordered(orders)
+                p.put(self.ANSWER, self.STALE)
+                if dirty:
+                    p.put("forgotten.py", "x = 1\n")
+                p.scenario({"vibe": _build()})
+                self.assertEqual(p.run("--max-steps", "1"), 0)
+                self.assertEqual(p.text(self.ANSWER), self.STALE if kept else "")
 
 
 class Impossible(_Case):

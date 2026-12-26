@@ -1,6 +1,6 @@
-# How `factory-kit` 1.1.4 works
+# How `factory-kit` 1.2.0 works
 
-`factory-kit` 1.1.4 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.2.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.1.4 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.2.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -24,7 +24,7 @@ flowchart TB
     subgraph Eng["antigravity-skills — craft-kit (Antigravity)"]
         Orch["AGY-Gemini Orchestrator (sole Engineering Lead)"]
         Arch["AGY-Gemini Carbon High (/architect)"]
-        Rev["AGY-Claude Partner (Design Review & side review)"]
+        Rev["AGY-Claude Partner (second design check)"]
         Build["AGY-Gemini Crafters (branch factory/mid)"]
     end
 
@@ -41,11 +41,11 @@ flowchart TB
     Handoff --> Orch
     Orch --> Arch
     Orch --> Build
-    Arch --> Rev
-    Build --> Rev
+    Arch -->|"critical work"| Rev
     Build -->|"craft_check.py --mark-delivered"| Handoff
     Orch -->|"work orders"| Handoff
     Handoff -->|"one order at a time, run by the script"| Vibe
+    Vibe -->|"design check: .handoff/design-review.md"| Handoff
     Vibe -->|"checked files, committed by the script"| Handoff
     Handoff -->|"when Vibe cannot be asked and AGY Gemini runs short"| Backup
     Backup -->|"checked files, committed by the script"| Handoff
@@ -100,11 +100,12 @@ A script decides from what each one has left. "Low" means less is left than the 
 
 For each work order, the first line that fits wins:
 
-1. The contractor is off for this product, the order used its 2 attempts, the contractor said it is impossible as written, or it is a review of files Vibe wrote: AGY Gemini does it.
+1. The contractor is off for this product, the order used its 2 attempts, the contractor said it is impossible as written, or it is a review or design check of files Vibe wrote: AGY Gemini does it.
 2. Vibe can be asked: Vibe does it, also when AGY Gemini is low.
-3. Vibe cannot be asked and AGY Gemini is low or unreadable: the order waits.
-4. AGY Gemini has under 35% of its week, Claude Code has over 50% of its week (and over its weekly reserve, if that is higher) and its 5-hour limit is not under the reserve: Claude Code (Sonnet, medium effort) does it, as the last backup. It never reviews files it wrote.
-5. Otherwise AGY Gemini does it.
+3. Vibe cannot be asked and it is a design check: AGY Gemini does it. It never waits and never goes to Claude Code.
+4. Vibe cannot be asked and AGY Gemini is low or unreadable: the order waits.
+5. AGY Gemini has under 35% of its week, Claude Code has over 50% of its week (and over its weekly reserve, if that is higher) and its 5-hour limit is not under the reserve: Claude Code (Sonnet, medium effort) does it, as the last backup. It never reviews files it wrote.
+6. Otherwise AGY Gemini does it.
 
 "Wrote" means any order commit of this milestone that touched a file under review, also from before a clarification.
 

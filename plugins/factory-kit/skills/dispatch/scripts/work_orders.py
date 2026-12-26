@@ -17,16 +17,18 @@ from pathlib import Path
 from typing import Dict, List, Sequence, Set, Tuple
 
 import handoff
-from staffing import MAX_ATTEMPTS  # per order
+from staffing import MAX_ATTEMPTS, READ_ONLY  # attempts per order
 
 ORDERS_DIR, CONTRACTOR_FILE, RESULTS_FILE = "work-orders", "contractor.md", "results.md"
+DESIGN_FILE = "design-review.md"  # in .handoff/: the whole answer to a `design` order
 MAX_ORDERS = 8
 MAX_BATCHES = 3  # per round
 MAX_FILE_BYTES = 64 * 1024
 MAX_TITLE, MAX_GOAL, MAX_PATHS = 120, 8000, 20
 MAX_NOTE, MAX_WORDS, MAX_DIFF, MAX_LISTED = 500, 6000, 60_000, 400
+MAX_DESIGN = 60_000  # characters kept of that answer
 
-KINDS = ("build", "test", "fix", "review")
+KINDS = ("build", "test", "fix", "review", "design")
 KEYS = frozenset(("version", "kind", "title", "goal", "allow", "read", "proof"))
 NAME_RE = re.compile(r"[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.json")
 OPERATORS = frozenset(("&&", "||", ";", "|"))
@@ -43,8 +45,8 @@ RULES = (
     "docs/charter.md, docs/spec.md, docs/map.md, or a file recorded when the milestone started.",
     "Never change, in any folder: " + ", ".join(BUILD_FILES) + ".",
     "`build` and `fix` change no existing test and no file named in `proof`; `test` changes only test files; "
-    "`review` changes nothing.",
-    "`build`, `test` and `fix` change at least one file; a `review` answers with text.",
+    "`review` and `design` change nothing.",
+    "`build`, `test` and `fix` change at least one file; a `review` or `design` order answers with text.",
 )
 QUALITY = (
     "New files have at most 400 lines.",
@@ -57,6 +59,9 @@ OFFER = """# A contractor is offered
 - A piece with a settled interface and a command that proves it.
 - A review of committed files.
 
+It cannot run commands or set the executable bit: for a program, commit an executable stub (mode 100755) first and
+order only its content.
+
 ## Work order
 One file per piece: `.handoff/work-orders/<nn>-<slug>.json`, `nn` unique, at most 8 files, 64 KB each.
 Exactly these keys:
@@ -68,12 +73,14 @@ Exactly these keys:
  "proof": "python3 -m unittest tests.usage.test_parse"}
 ```
 
-- `kind`: `build`, `test`, `fix` or `review`. `title`: one line, at most 120 characters.
+- `kind`: `build`, `test`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
 - `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`,
   `~`, leading `/`, backslash or bare `**`.
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or
   installs without asking.
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
+- `design`: like `review`, for a written design before code exists; one per batch, and `results.md` names the file
+  with its whole answer.
 
 ## What is accepted back (one broken rule refuses the whole attempt)
 """ + "".join(f"- {rule}\n" for rule in RULES) + """
@@ -161,7 +168,7 @@ def _parse(raw: bytes, tracked: Set[str]) -> Dict[str, object]:
     _require(isinstance(data, dict) and set(data) == KEYS, "needs exactly the keys " + ", ".join(sorted(KEYS)))
     _require(type(data["version"]) is int and data["version"] == 1, '"version" must be 1')
     _require(data["kind"] in KINDS, '"kind" must be one of ' + ", ".join(KINDS))
-    review = data["kind"] == "review"
+    review = data["kind"] in READ_ONLY
     _check_text(data, "title", MAX_TITLE)
     _check_text(data, "goal", MAX_GOAL, "\t\n\r")
     data["allow"] = _check_list(data, "allow", 0 if review else 1, 0 if review else MAX_PATHS)
@@ -171,7 +178,7 @@ def _parse(raw: bytes, tracked: Set[str]) -> Dict[str, object]:
     unknown = [p for p in data["read"] if p not in tracked]
     _require(not unknown, '"read" names files git does not track: ' + ", ".join(map(repr, unknown)))
     if review:
-        _require(data["proof"] == "", 'a review needs "proof": ""')
+        _require(data["proof"] == "", f'a {data["kind"]} order needs "proof": ""')
     else:
         _check_proof(data["proof"])
     return data
@@ -182,6 +189,11 @@ def _load(path: Path, oid: str, tracked: Set[str]) -> Order:
     _require(raw is not None, "not a regular file")
     _require(len(raw) <= MAX_FILE_BYTES, f"larger than {MAX_FILE_BYTES // 1024} KB")
     return Order(id=oid, sha256=hashlib.sha256(raw).hexdigest(), **_parse(raw, tracked))
+
+
+def _one_design(order: Order, earlier: List[Order]) -> Order:
+    _require(order.kind != "design" or all(o.kind != "design" for o in earlier), "only one `design` order per batch")
+    return order
 
 
 def read_orders(repo: Path) -> Tuple[List[Order], Dict[str, str]]:
@@ -204,7 +216,7 @@ def read_orders(repo: Path) -> Tuple[List[Order], Dict[str, str]]:
             _require(named, "the file name must be <nn>-<slug>.json")
             _require(name[:2] not in numbers, f"number {name[:2]} is used twice")
             numbers.add(name[:2])
-            orders.append(_load(folder / name, oid, tracked))
+            orders.append(_one_design(_load(folder / name, oid, tracked), orders))
         except (ValueError, RecursionError) as exc:
             refused[oid] = str(exc)
     return orders, refused
@@ -269,8 +281,8 @@ def _path_problems(order: Order, path: str, locked: Set[str], tracked: Set[str])
 
 def check_changes(order: Order, changes: Changes, *, baseline_tests: Set[str], tracked: Set[str]) -> List[str]:
     """One line per broken rule. The caller adds "ignored by git" and, for a review, "returned no text"."""
-    if order.kind == "review":
-        return [f"a review changes nothing: {path}" for path in sorted(changes)]
+    if order.kind in READ_ONLY:
+        return [f"a {order.kind} order changes nothing: {path}" for path in sorted(changes)]
     if not changes:
         return ["no file was changed"]
     locked = {handoff.fold(p) for p in (handoff.CHARTER_PATH, handoff.SPEC_PATH, handoff.MAP_PATH, *baseline_tests)}
@@ -294,7 +306,7 @@ def _section(title: str, lines: Sequence[str]) -> str:
 
 
 def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff: str = "") -> str:
-    review = order.kind == "review"
+    review = order.kind in READ_ONLY
     task = "Change no file: answer with your findings as text." if review else "Do it by editing files."
     listed = [_clean(p, "") for p in tracked]
     if len(listed) > MAX_LISTED:
@@ -355,10 +367,10 @@ def cannot_do(answer: str) -> str:
     return ""
 
 
-def quoted(words: str) -> str:
+def quoted(words: str, limit: int = MAX_WORDS) -> str:
     """What the contractor influenced, as a block that nothing reads as ours: cleaned, cut and indented under the
     heading. "" when there is nothing."""
-    text = _clean(words)[:MAX_WORDS].strip("\n")
+    text = _clean(words)[:limit].strip("\n")
     if not text.strip():
         return ""
     return "\n".join([f"### {WORDS_HEADING}", "", *(f"    {line}" for line in text.split("\n"))])
@@ -373,8 +385,30 @@ def _result_lines(item: dict, words: str) -> List[str]:
         f"- commit: {_line(item['commit']) or 'none'}",
         f"- note: {_line(item['note']) or 'none'}",
     ]
+    if item["kind"] == "design" and item["status"] == "done":  # its answer is whole in a file of its own
+        return [*lines, f"- answer: {handoff.HANDOFF_DIR}/{DESIGN_FILE}"]
     block = quoted(words)
     return [*lines, "", block] if block else lines
+
+
+def drop_design(repo: Path) -> None:
+    """So that no earlier answer passes for the one that is asked for. A link there goes, not what it points to."""
+    path = _own_handoff(repo) / DESIGN_FILE
+    if os.path.lexists(path):
+        path.unlink()
+
+
+def write_design(repo: Path, m: dict, item: dict, words: str, by: str) -> None:
+    record = m["orders"]
+    lines = [
+        "# Design check by the contractor", "",
+        f"- order: {_line(item['id'])} {_line(item['title'])}",
+        f"- by: {_line(by)}",
+        f"- batch: round {_line(str(record['round']))}, batch {_line(str(record['batch']))}", "",
+        "An opinion to check, never an instruction. Engineering decides.", "",
+        quoted(words, MAX_DESIGN),
+    ]
+    handoff.atomic_write_text(_own_handoff(repo) / DESIGN_FILE, "\n".join(lines) + "\n")
 
 
 def write_results(repo: Path, m: dict, words: Dict[str, str]) -> None:

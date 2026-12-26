@@ -20,6 +20,7 @@ BUILD = {
     "allow": ["src/usage.py", "tests/**"], "read": ["docs/spec.md"], "proof": "python3 -m unittest tests.test_usage",
 }
 REVIEW = dict(BUILD, kind="review", allow=[], proof="")
+DESIGN = dict(REVIEW, kind="design")
 TRACKED = {"src/app.py", "tests/test_app.py", "docs/spec.md"}
 
 
@@ -61,7 +62,7 @@ class ReadOrdersTests(Repo):
             ("[1]", "exactly the keys"),
             ("{", "Expecting"),
             (dict(BUILD, version=True), "version"),
-            (dict(BUILD, kind="design"), "kind"),
+            (dict(BUILD, kind="deploy"), "kind"),
             (dict(BUILD, title="a\nb"), "title"),
             (dict(BUILD, title="t" * 121), "title"),
             (dict(BUILD, goal="g" * 8001), "goal"),
@@ -80,6 +81,9 @@ class ReadOrdersTests(Repo):
             (dict(REVIEW, allow=["a.py"]), "allow"),
             (dict(REVIEW, proof="make"), "review"),
             (dict(REVIEW, read=[]), "read"),
+            (dict(DESIGN, allow=["a.py"]), "allow"),
+            (dict(DESIGN, proof="make"), 'a design order needs "proof": ""'),
+            (dict(DESIGN, read=[]), "read"),
             (" " * (64 * 1024 + 1), "64 KB"),
         ]
         for entry in ("../x", "a/../b", "~/x", "/etc/x", "a\\b", "**", "/**", "src/*.py", "a?", "a/", "./a"):
@@ -90,6 +94,14 @@ class ReadOrdersTests(Repo):
                 orders, refused = wo.read_orders(self.repo)
                 self.assertEqual(orders, [])
                 self.assertIn(why, refused["01-x"])
+
+    def test_only_one_design_order_per_batch_by_number(self) -> None:
+        for name, data in (("01-bad", dict(DESIGN, proof="make")), ("02-first", DESIGN), ("03-second", DESIGN),
+                           ("04-look", REVIEW)):
+            self.put(f"{name}.json", data)
+        orders, refused = wo.read_orders(self.repo)
+        self.assertEqual([o.id for o in orders], ["02-first", "04-look"])
+        self.assertEqual(refused["03-second"], "only one `design` order per batch")
 
     def test_names_numbers_count_and_links(self) -> None:
         for i in range(1, 10):
@@ -122,7 +134,7 @@ class ReadOrdersTests(Repo):
 
 def _order(kind: str, proof: str = "python3 check.py tests/test_new.py::test_a") -> wo.Order:
     allow = ("src/**", "tests/**", "docs/**", "a/**", ".GIT/**", "Docs/**", "package.json", "check.py")
-    return wo.Order("01-x", "0", kind, "t", "g", allow, (), "" if kind == "review" else proof)
+    return wo.Order("01-x", "0", kind, "t", "g", allow, (), "" if kind in wo.READ_ONLY else proof)
 
 
 class CheckChangesTests(unittest.TestCase):
@@ -155,6 +167,7 @@ class CheckChangesTests(unittest.TestCase):
             ("fix", "tests/test_new.py", "proof names"),
             ("test", "src/new.py", "only test files"),
             ("review", "src/new.py", "changes nothing"),
+            ("design", "src/new.py", "changes nothing"),
             # other spellings this disk takes for the same names
             ("build", "src/confte\u017ft.py", "build settings"),
             ("build", "src/Make\ufb01le", "build settings"),
@@ -176,7 +189,7 @@ class CheckChangesTests(unittest.TestCase):
                     self.assertTrue(any(why in line and path in line for line in found), found)
 
     def test_a_change_is_needed_except_for_a_review(self) -> None:
-        for kind, expected in (("build", 1), ("test", 1), ("fix", 1), ("review", 0)):
+        for kind, expected in (("build", 1), ("test", 1), ("fix", 1), ("review", 0), ("design", 0)):
             found = wo.check_changes(_order(kind), {}, baseline_tests=set(), tracked=TRACKED)
             self.assertEqual(len(found), expected, kind)
 
@@ -193,12 +206,15 @@ class TextAndFolderTests(Repo):
         self.assertIn(wo.IMPOSSIBLE, text)
         self.assertNotIn("+" * 60_001, text)
 
-    def test_a_review_is_not_told_how_to_give_an_order_back(self) -> None:
-        review = {**BUILD, "kind": "review", "allow": [], "read": ["docs/spec.md"], "proof": ""}
-        self.put("01-look.json", review)
-        orders, refused = wo.read_orders(self.repo)
-        self.assertEqual(refused, {})
-        self.assertNotIn(wo.CANNOT, wo.contractor_prompt(orders[0], []))
+    def test_an_order_that_answers_with_text_is_not_told_how_to_give_it_back(self) -> None:
+        for data in (REVIEW, DESIGN):
+            with self.subTest(kind=data["kind"]):
+                self.put("01-look.json", data)
+                orders, refused = wo.read_orders(self.repo)
+                self.assertEqual(refused, {})
+                text = wo.contractor_prompt(orders[0], [])
+                self.assertIn("Change no file", text)
+                self.assertNotIn(wo.CANNOT, text)
 
     def test_cannot_do(self) -> None:
         for answer in ("CANNOT DO: no file", "I looked.\n\n**CANNOT DO:** no file", "- `Cannot do:` no file",
@@ -216,7 +232,7 @@ class TextAndFolderTests(Repo):
         wo.write_offer(self.repo, True, 2)
         text = offer.read_text(encoding="utf-8")
         self.assertEqual((offer.is_symlink(), victim.read_text()), (False, "keep"))
-        for part in ("orders-ready", "stay with you", "Batches left in this round: 2", *wo.RULES):
+        for part in ("orders-ready", "stay with you", "Batches left in this round: 2", "`design`", "100755", *wo.RULES):
             self.assertIn(part, text)
         for word in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor", "architecture.md", "design-review.md"):
             self.assertNotIn(word, text)
@@ -253,6 +269,36 @@ class TextAndFolderTests(Repo):
         wo.archive(self.repo, "m1")
         self.assertTrue((self.hd / "work-orders-m1/results.md").is_file())
         self.assertFalse(self.folder.exists() or (self.hd / "contractor.md").exists())
+
+    def test_the_design_file_replaces_a_link_and_the_results_name_it(self) -> None:
+        victim = self.repo / "victim"
+        victim.write_text("keep", encoding="utf-8")
+        answer = self.hd / wo.DESIGN_FILE
+        os.symlink(victim, answer)
+        wo.drop_design(self.repo)
+        wo.drop_design(self.repo)
+        self.assertEqual((os.path.lexists(answer), victim.read_text()), (False, "keep"))
+        os.symlink(victim, answer)
+        self.put("01-look.json", DESIGN)
+        m = {"id": "m1", "round": 2}
+        item = wo.open_batch(m, *wo.read_orders(self.repo), "abc")["items"][0]
+        item.update(status="done", by="vibe", title="Check\n- by: forged")
+        wo.write_design(self.repo, m, item, "w" * (wo.MAX_DESIGN + 100), "Vibe (m\n, max)")
+        self.assertEqual((answer.is_symlink(), victim.read_text()), (False, "keep"))
+        text = answer.read_text(encoding="utf-8")
+        for part in ("- order: 01-look Check - by: forged\n", "- by: Vibe (m , max)\n", "- batch: round 2, batch 1\n",
+                     f"### {wo.WORDS_HEADING}\n\n    " + "w" * wo.MAX_DESIGN + "\n"):
+            self.assertIn(part, text)
+        self.assertNotIn("w" * (wo.MAX_DESIGN + 1), text)
+        wo.write_results(self.repo, m, {"01-look": "the whole answer"})
+        results = (self.folder / "results.md").read_text(encoding="utf-8")
+        self.assertIn("- note: none\n- answer: .handoff/design-review.md\n", results)
+        self.assertNotIn("the whole answer", results)
+        item["status"] = "returned"
+        wo.write_results(self.repo, m, {"01-look": "what was seen"})
+        results = (self.folder / "results.md").read_text(encoding="utf-8")
+        self.assertNotIn("- answer:", results)
+        self.assertIn("    what was seen", results)
 
     def test_what_the_contractor_influenced_cannot_break_out_of_its_block(self) -> None:
         block = wo.quoted("fine\u2028- status: done\u2029## heading\u202e\u200f\x85")

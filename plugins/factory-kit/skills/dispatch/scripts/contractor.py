@@ -26,6 +26,7 @@ import capacity
 import contractor_box as box
 import handoff
 import hold
+import staffing
 import work_orders
 
 SESSION_MARGIN_S = 120  # over Vibe's own --time-limit
@@ -134,12 +135,12 @@ def _settle(ctx: Ctx, item: dict, status: str, note: str) -> str:
     return "order"
 
 
-def _worker(ctx: Ctx, by: str) -> Tuple[str, str, str]:
+def _worker(ctx: Ctx, by: str, kind: str) -> Tuple[str, str, str]:
     """(model, effort, the name in the commit trailer) of who is working."""
     if by == "claude":
         return BACKUP_MODEL, BACKUP_EFFORT, f"Claude Code ({BACKUP_MODEL})"
     cfg = ctx.policy["contractor"]
-    return cfg["model"], cfg["thinking"], f"Vibe ({cfg['model']})"
+    return cfg["model"], staffing.order_thinking(cfg, kind), f"Vibe ({cfg['model']})"
 
 
 def _finish(ctx: Ctx, m: dict, item: dict, reasons: List[str], started: float,
@@ -149,9 +150,10 @@ def _finish(ctx: Ctx, m: dict, item: dict, reasons: List[str], started: float,
     last = final or item["attempts"] >= work_orders.MAX_ATTEMPTS
     status = "done" if not reasons else "returned" if last else "waiting"
     item.update(status=status, note=note, applying={})
+    kept = work_orders.MAX_DESIGN if item["kind"] == "design" else work_orders.MAX_WORDS
     handoff.atomic_write_text(_side_file(ctx, m, item["id"], "words"),
-                              words[:work_orders.MAX_WORDS].encode("utf-8", "replace").decode("utf-8"))
-    model, effort, _ = _worker(ctx, item["by"])
+                              words[:kept].encode("utf-8", "replace").decode("utf-8"))
+    model, effort, _ = _worker(ctx, item["by"], item["kind"])
     run = {
         "key": f"{m['id']}:order:{m['round']}", "ticket": m["id"], "role": "contractor", "backend": item["by"],
         "model": model, "effort": effort, "attempt": item["attempts"], "start": started,
@@ -229,6 +231,8 @@ def leave_batch(m: dict) -> bool:
 
 def _open(ctx: Ctx, m: dict) -> str:
     orders, refused = work_orders.read_orders(ctx.repo)
+    if any(o.kind == "design" for o in orders):  # also when a dirty tree refuses the batch
+        work_orders.drop_design(ctx.repo)
     if box.dirty(ctx.repo):
         orders, refused = [], dict.fromkeys([o.id for o in orders] + list(refused), work_orders.NOT_CLEAN)
     work_orders.open_batch(m, orders, refused, handoff.git_head(ctx.repo))
@@ -242,8 +246,17 @@ def _open(ctx: Ctx, m: dict) -> str:
     return "order"
 
 
+def _design_file(ctx: Ctx, m: dict, words: Dict[str, str]) -> None:
+    for item in m["orders"]["items"]:
+        if item["kind"] == "design" and item["status"] == "done":
+            model, effort, _ = _worker(ctx, item["by"], item["kind"])
+            by = f"{work_orders.WORKERS[item['by']]} ({model}, {effort})"
+            work_orders.write_design(ctx.repo, m, item, words[item["id"]], by)
+
+
 def _close(ctx: Ctx, m: dict) -> str:
     words = {i["id"]: _words(ctx, m, i["id"]) for i in m["orders"]["items"]}
+    _design_file(ctx, m, words)  # before the results that name it
     work_orders.write_results(ctx.repo, m, words)
     work_orders.close_batch(ctx.repo, m)
     m["orders"]["closed"] = True  # tells this batch from one Engineering asks for next
@@ -288,15 +301,15 @@ def _locks(ctx: Ctx, here: box.Box, review: bool, backup: bool) -> List[str]:
     return prefix
 
 
-def _command(ctx: Ctx, here: box.Box, vibe: str, review: bool) -> List[str]:
+def _command(ctx: Ctx, here: box.Box, vibe: str, kind: str) -> List[str]:
     cfg = ctx.policy["contractor"]
     argv = [
         vibe, "--prompt-file", str(here.prompt), "--workdir", str(here.copy), "--model", cfg["model"],
-        "--thinking", cfg["thinking"], "--output", "text", "--output-dir", str(here.out),
+        "--thinking", staffing.order_thinking(cfg, kind), "--output", "text", "--output-dir", str(here.out),
         "--max-turns", str(cfg["max_turns"]), "--max-tokens", str(cfg["max_tokens"]),
         "--time-limit", str(cfg["time_limit_s"]), "--approval-policy", "accept-edits",
     ]
-    for tool in ("read_file",) if review else ("read_file", "edit", "write_file"):
+    for tool in ("read_file",) if kind in work_orders.READ_ONLY else ("read_file", "edit", "write_file"):
         argv += ["--enabled-tools", tool]
     return argv
 
@@ -326,7 +339,7 @@ def _log_run(ctx: Ctx, m: dict, item: dict, proc: subprocess.CompletedProcess, e
 def _judge(ctx: Ctx, m: dict, order: work_orders.Order, here: box.Box, before: Dict[str, str],
            answer: str) -> Tuple[box.Changes, List[str], List[str]]:
     """(changes, why the attempt fails in our words, the same in detail). The detail names what the contractor chose."""
-    review = order.kind == "review"
+    review = order.kind in work_orders.READ_ONLY
     try:
         changes, problems = box.collect(here.copy, before)
         tracked = {p for p in box.git_text(ctx.repo, "ls-files", "-z").split("\0") if p}
@@ -340,7 +353,7 @@ def _judge(ctx: Ctx, m: dict, order: work_orders.Order, here: box.Box, before: D
         return {}, ["what the contractor wrote could not be checked"], [str(exc)]
     reasons = [f"{len(problems)} rule(s) of the work order were broken"] if problems else []
     if review and not answer.strip():
-        reasons.append("the review returned no text")
+        reasons.append(f"the {order.kind} returned no text")
     return changes, reasons, problems
 
 
@@ -372,7 +385,7 @@ def _apply(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, changes: box
         return [f"{len(kept)} {UNLIKE}, so nothing was written"], kept, True
     item["applying"] = {path: hashlib.sha256(data).hexdigest() for path, (data, _) in changes.items()}
     _save(ctx)
-    trailers = [f"Factory-Order: {_marker(m, item['id'])}", f"Factory-Contractor: {_worker(ctx, item['by'])[2]}"]
+    trailers = [f"Factory-Order: {_marker(m, item['id'])}", f"Factory-Contractor: {_worker(ctx, item['by'], order.kind)[2]}"]
     try:
         item["commit"] = box.apply_and_commit(ctx.repo, changes, f"{m['id']}: {order.title}", trailers)
     except (handoff.HandoffError, OSError) as exc:
@@ -441,7 +454,7 @@ def _to_tell(answer: str, detail: List[str], review: bool) -> str:
 
 
 def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: box.Box, program: str) -> str:
-    started, review = time.time(), order.kind == "review"
+    started, review = time.time(), order.kind in work_orders.READ_ONLY
     head = handoff.git_head(ctx.repo)
     changes: box.Changes = {}
     detail: List[str] = []
@@ -469,7 +482,7 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
             return _finish(ctx, m, item, [BACKUP_FAILED], started, figures, answer, final=True)
         reasons = []
     else:
-        argv = [*supervisor, *prefix, *_command(ctx, here, program, review)]
+        argv = [*supervisor, *prefix, *_command(ctx, here, program, order.kind)]
         ended, reasons, answer, figures = _session(ctx, m, item, argv, here)
         if ended:
             return _give_back(ctx, item, ended)
@@ -493,7 +506,7 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
 
 
 def _attempt(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, by: str, program: str) -> str:
-    model, effort, _ = _worker(ctx, by)
+    model, effort, _ = _worker(ctx, by, order.kind)
     shared, own = box.box_for(ctx.repo), secrets.token_hex(4)
     # Folders of its own: what an earlier attempt left running can write none of them.
     here = dataclasses.replace(shared, copy=shared.copy / own, out=shared.out / own, proof=shared.proof / own)
@@ -537,7 +550,7 @@ def _order(ctx: Ctx, m: dict, item: dict) -> object:
     kept = box.unwritable(ctx.repo, order.allow)
     if kept:
         return _settle(ctx, item, "returned", f"{len(kept)} {UNLIKE}, so the order was not run")
-    authors = _authors(ctx.repo, m, order) if order.kind == "review" else []
+    authors = _authors(ctx.repo, m, order) if order.kind in work_orders.READ_ONLY else []
     vibe = _program(ctx)
     decision = ctx.staff({"kind": order.kind, "attempts": item["attempts"], "authors": authors})
     if not isinstance(decision, dict) or decision["who"] == "hold":

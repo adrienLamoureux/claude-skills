@@ -92,6 +92,11 @@ ORDERS = [
      policy(backup=True, claude={"weekly": 0.60, "five_hour": 0.20}), "build", 0, [], "claude", None),
     ("O8", {"vibe": refused(), **ROOM, "claude": reading(0.55)},
      policy(backup=True, claude={"weekly": 0.60, "five_hour": 0.20}), "build", 0, [], "return", None),
+    ("O3", {}, policy(), "design", 0, ["vibe"], "return", None),
+    ("O4", {"agy": reading(0.01)}, policy(), "design", 1, [], "vibe", None),
+    # a design check never goes to Claude Code, and never waits
+    ("O9", {"vibe": refused(), **ROOM}, policy(backup=True), "design", 0, [], "return", None),
+    ("O9", {"vibe": refused(None), "agy": reading(0.1)}, policy(), "design", 1, [], "return", None),
 ]
 
 
@@ -112,7 +117,7 @@ class RuleTest(unittest.TestCase):
 
     def test_every_row_has_two_cases(self):
         seen = collections.Counter(case[0] for case in STEPS + ORDERS)
-        rows = [f"A{n}" for n in range(1, 6)] + [f"O{n}" for n in range(1, 9)]
+        rows = [f"A{n}" for n in range(1, 6)] + [f"O{n}" for n in range(1, 10)]
         self.assertEqual([r for r in rows if seen[r] < 2], [])
 
     def test_steps(self):
@@ -131,6 +136,20 @@ class RuleTest(unittest.TestCase):
                 cap = {"agy": reading(), "claude": reading(), "vibe": None, **differs}
                 order = {"kind": kind, "attempts": attempts, "authors": authors}
                 self.check(st.staff_order(cap, rules, 0, order), who, until)
+
+    def test_a_design_check_without_vibe_comes_back_and_says_why(self):
+        got = st.staff_order({"agy": None, "claude": None, "vibe": refused()}, policy(backup=True), 0,
+                             {"kind": "design", "attempts": 0, "authors": []})
+        self.assertEqual(got["reason"], "Vibe is not available and a design check is never handed to Claude Code, "
+                                        "so Engineering does it.")
+
+    def test_only_a_design_order_on_flash_takes_the_design_effort(self):
+        for model, kind, effort in (("mistral-5-flash", "design", "max"), ("mistral-5-flash", "review", "high"),
+                                    ("mistral-5-flash", "build", "high"), ("mistral-5-nano", "design", "high"),
+                                    ("mistral-5-flash-2", "design", "high")):
+            with self.subTest(model=model, kind=kind):
+                cfg = {"model": model, "thinking": "high", "design_thinking": "max"}
+                self.assertEqual(st.order_thinking(cfg, kind), effort)
 
     def test_reason_gives_percentages(self):
         got = st.staff_engineer({"agy": reading(week=0.20)}, policy(), 0, new_milestone=True, expected=0.11)
@@ -172,8 +191,8 @@ class FileTest(unittest.TestCase):
         got = st.load_policy(self.repo)
         self.assertEqual(got, policy(on=False, backup=True))
         self.assertEqual((got["milestone_points"], got["claude_backup"], got["contractor"]), (None, True, {
-            "model": "mistral-5-flash", "thinking": "high", "max_turns": 80, "max_tokens": 8000000,
-            "time_limit_s": 1200}))
+            "model": "mistral-5-flash", "thinking": "high", "design_thinking": "max", "max_turns": 80,
+            "max_tokens": 8000000, "time_limit_s": 1200}))
         link = self.home / "link"
         link.symlink_to(self.repo)
         self.file.write_text(json.dumps({"reserves": {"agy": {"weekly": 0.5}}, "products": {
@@ -182,10 +201,18 @@ class FileTest(unittest.TestCase):
         self.assertEqual(got["reserves"]["agy"], {"weekly": 0.5, "five_hour": 0.15})
         self.assertEqual((got["contractor_on"], got["problem"]), (True, ""))
 
+    def test_effort_follows_the_model_unless_the_file_names_one(self):
+        for given, effort in (({}, "high"), ({"model": "mistral-5-flash"}, "high"), ({"model": "mistral-5-nano"}, "low"),
+                              ({"model": "mistral-5-nano", "thinking": "high"}, "high")):
+            with self.subTest(given=given):
+                self.file.write_text(json.dumps({"contractor": given}))
+                got = st.load_policy(self.repo)
+                self.assertEqual((got["contractor"]["thinking"], got["problem"]), (effort, ""))
+
     def test_a_file_that_is_not_valid_turns_the_contractor_off(self):
         on = {"products": {str(self.repo): {"contractor": True}}}
         bad = ["{", "[]", {"version": 2}, {"reserves": {"agy": {"weekly": 1.5}}}, {"milestone_points": True},
-               {"claude_backup": "yes"}, {"contractor": {"max_turns": 0}}, {"reserves": []},
+               {"claude_backup": "yes"}, {"contractor": {"max_turns": 0}}, {"contractor": {"design_thinking": " "}}, {"reserves": []},
                {"products": {"bridge": {}}}]
         for given in bad:
             with self.subTest(given=given):

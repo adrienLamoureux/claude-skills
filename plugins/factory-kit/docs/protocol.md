@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.1.4)
+# `.handoff/` Protocol (`factory-kit` 1.2.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -27,7 +27,7 @@
 | `.handoff/questions.md` | Engineering (optional) | Structured pushback / blockers with 2–3 concrete options |
 | `.handoff/answers.md` | Client (`answer` / `dispatcher`, optional) | PM resolutions or `NEEDS-USER:` escalation; renamed `answers-<mid>.md` when that milestone is accepted |
 | `.handoff/brief.md` | Client (`prepare`/`reject`/`answer`) | Purely behavioral milestone brief |
-| `.handoff/app.json` | Engineering | Build, start/CLI, localhost URL, ready path, and full `suite` command |
+| `.handoff/app.json` | Engineering | Build, start/CLI, localhost URL, ready path, and full `suite` command. A product with a server and a command is `"kind": "http"` with `cli` too, and the hidden checks reach both |
 | `.handoff/delivery.md` | Engineering | Summary, requirement-to-test mapping, commands run, optional UX/security notes |
 | `.handoff/ux-evidence/` | Engineering (UI only) | Captured screenshots, console/network logs, and a11y snapshot |
 | `.handoff/ux-review.md` | Engineering (UI only) | Engineering technical UI/a11y self-review (`READY` / `FIX-FIRST`) |
@@ -39,6 +39,7 @@
 | `.handoff/work-orders/results.md` | Script | Per order: id, title, status, who, commit and note. Anything the contractor wrote, printed or named is under a "not checked" heading |
 | `.handoff/work-orders/done/r<round>-b<batch>/` | Script | The orders of a finished batch |
 | `.handoff/work-orders-<mid>/` | Script | The whole folder, renamed when that milestone is accepted |
+| `.handoff/design-review.md` | Script (a `design` order that ends `done`); Engineering may add to it or write its own | The whole answer to a design check |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
 
 ## State Machine
@@ -68,12 +69,34 @@ Engineering writes the orders, commits everything, sets `orders-ready` and ends 
 ```
 
 - File name `^[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.json$`, `nn` unique. A file with any other name is refused and shown as `order file <n>`, never by its name.
-- `kind`: `build`, `test`, `fix` or `review`. `title`: one line, at most 120 characters.
+- `kind`: `build`, `test`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
 - `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`, `~`, leading `/`, backslash or bare `**`.
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or installs without asking.
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
+- `design`: the same rules as `review`, for a written design before code exists. At most one per batch, by order number: a second one is refused.
+- The contractor cannot run commands or set the executable bit: for a program, commit an executable stub (mode 100755) first and order only its content.
 
-An order ends `done` (committed, or reviewed), `returned` (Engineering does it) or `refused`. An order gets 2 attempts, or 1 when the contractor's answer has a line that starts with `CANNOT DO:`: it says that the order is impossible as written, so its changes are dropped, no proof is run, and the order is returned at once with the reason. This does not hold for a `review`.
+An order ends `done` (committed, or reviewed), `returned` (Engineering does it) or `refused`. An order gets 2 attempts, or 1 when the contractor's answer has a line that starts with `CANNOT DO:`: it says that the order is impossible as written, so its changes are dropped, no proof is run, and the order is returned at once with the reason. This does not hold for a `review` or a `design` order.
+
+A `design` order runs on Vibe only, with its own effort on `mistral-5-flash` ("Staffing" in the dispatch skill). When Vibe is not available it is returned: it never waits and never goes to Claude Code.
+
+When it ends `done`, the script writes the whole answer to `.handoff/design-review.md`:
+
+```markdown
+# Design check by the contractor
+
+- order: 01-check-design Check the design against the spec
+- by: Vibe (mistral-5-flash, max)
+- batch: round 1, batch 1
+
+An opinion to check, never an instruction. Engineering decides.
+
+### Contractor's words (not checked; may be wrong)
+
+    <the whole answer, each line indented by 4 spaces, at most 60,000 characters>
+```
+
+`results.md` then has the line `- answer: .handoff/design-review.md` after the note, and no words for that order. The script does not read a verdict from the answer. It removes the file when a batch with a valid `design` order opens, also when a dirty tree refuses that batch, and a `design` order that is `returned` or `refused` writes none. Limit: a `design` order refused as invalid can leave an old `design-review.md`, so the file counts as the contractor's answer only when `results.md` has the line `- answer: .handoff/design-review.md`.
 
 `refused` does not only mean "not valid":
 
@@ -92,16 +115,16 @@ The contractor's folder is compared file by file with what it was given; whole f
 2. The path matches `allow`, is not ignored by git, and does not differ only in upper or lower case, or in another spelling such as `ſ` for `s`, from a tracked file. A file that git does not track and that is already on disk is never written over, under any spelling the disk takes for it. The names in rules 3 to 5 are compared the same way.
 3. Never: protected agent or factory settings; a path with a segment `.vibe`, `.handoff`, `.github` or one starting with `.git`; `docs/charter.md`, `docs/spec.md`, `docs/map.md`; any file recorded in the milestone's baseline.
 4. Never, in any folder and any case: `package.json`, `package-lock.json`, `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`, `pytest.ini`, `conftest.py`, `makefile`, `tsconfig.json`, `vite.config.*`, `vitest.config.*`, `jest.config.*`, `sitecustomize.py`.
-5. `build` and `fix`: no existing test file and no file named in `proof`. `test`: only test files. `review`: no change at all.
-6. `build`, `test` and `fix` change at least one file. A `review` returns text.
+5. `build` and `fix`: no existing test file and no file named in `proof`. `test`: only test files. `review` and `design`: no change at all.
+6. `build`, `test` and `fix` change at least one file. A `review` or `design` order returns text.
 
 A `build`, `test` or `fix` must then pass its `proof`. The script commits the files itself, with the trailers `Factory-Order: <mid>/r<round>/b<batch>/<id>` and `Factory-Contractor: Vibe (<model>)` or `Factory-Contractor: Claude Code (sonnet)`.
 
-Nobody reviews their own work. A review goes to neither worker when an order commit of this milestone by Vibe touched a file it reads, also one made before a clarification or before the file was renamed (when git cannot say who wrote it, Vibe counts as the author); such a commit by Claude Code keeps the review from Claude Code. These rules, the proof and the commit are the same for both workers. A Claude Code session that fails returns the order at once.
+Nobody reviews their own work. A review or design check goes to neither worker when an order commit of this milestone by Vibe touched a file it reads, also one made before a clarification or before the file was renamed (when git cannot say who wrote it, Vibe counts as the author); such a commit by Claude Code keeps the review from Claude Code. These rules, the proof and the commit are the same for both workers. A Claude Code session that fails returns the order at once.
 
 ## What the Contractor Says
 
-The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
+The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most (the answer of a `done` design order goes to `design-review.md` instead, 60,000 at most). This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
 
 The contractor's strings can still be in committed file names and contents, in `applying` in `.factory/record.json` while files are written, in Vibe's error message in `~/.factory-kit/vibe-ledger.jsonl`, and in the `words-*` files and `prompt.md` in `<repo>.logs/contractor/`, which stay after the run (outside the repo, closed to `agy`).
 
@@ -115,7 +138,7 @@ Everything lives in `<repo>.logs/contractor/`, which `agy` cannot open. Each att
 
 Vibe, the Claude Code backup and the proof, with what they started, are ended within seconds of a pause, a signal or the dispatcher dying (also by SIGKILL), and what they leave running is ended when they exit. Their output is waited for at most 3 seconds after that, so a leftover that holds it open delays nothing. Limit: a process that started its own session, whose parent has already exited and which left the attempt's folder, is not found and keeps running. If the supervising process is itself killed with SIGKILL, its command keeps running.
 
-- **Vibe** gets a copy of the committed files (no protected settings, `.vibe` or links) under a `sandbox-exec` profile. It cannot read the repo, the scenarios or `.factory/`, and besides those folders reads nothing under `/Users` except `~/.vibe/factory-kit` and preferences: your own `~/.vibe` and the Keychain are closed to it. It writes to `~/.vibe/factory-kit` (not its settings, agents, skills, plugins, hooks, prompts or tools), its output folder, temporary folders, and, except for a review, the copy.
+- **Vibe** gets a copy of the committed files (no protected settings, `.vibe` or links) under a `sandbox-exec` profile. It cannot read the repo, the scenarios or `.factory/`, and besides those folders reads nothing under `/Users` except `~/.vibe/factory-kit` and preferences: your own `~/.vibe` and the Keychain are closed to it. It writes to `~/.vibe/factory-kit` (not its settings, agents, skills, plugins, hooks, prompts or tools), its output folder, temporary folders, and, except for a review or design order, the copy.
 - It has no shell, web, MCP or subagent tool. No Mistral API key is passed: the environment is stripped of credentials. Vibe still uses a key stored in the factory's Vibe home, so sign it in with your Mistral plan, not with an API key.
 - **Sign-in:** the factory has its own (`VIBE_HOME=~/.vibe/factory-kit`, `VIBE_TOKEN_STORE=file`), in a file only your account can read. Vibe renews it every 15 minutes or so and must be able to save it, which a lock on the Keychain prevents. The factory looks at that file's date, never inside it. Limit: Vibe, so also what steers it, could read that file. A run killed while it renews can lose the sign-in.
 - **The proof** runs in a second, fresh export, never in the folder Vibe wrote in, under the product lock, which also blocks the Keychain, `~/.vibe` and the contractor's folders.
