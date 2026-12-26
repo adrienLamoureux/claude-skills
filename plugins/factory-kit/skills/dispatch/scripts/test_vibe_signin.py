@@ -66,6 +66,7 @@ class VibeSignin(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_a_new_sign_in_is_saved_with_the_users_own_closed(self) -> None:
         self.assertTrue(vibe_signin.sign_in(self.acp("ok"), 20))
         first, second, seen, env = json.loads((self.home / "asked.json").read_text())
@@ -75,6 +76,7 @@ class VibeSignin(unittest.TestCase):
         self.assertEqual(capacity.vibe_home().stat().st_mode & 0o777, 0o700)
         self.assertEqual([p.name for p in capacity.vibe_home().iterdir()], ["oidc_tokens.json"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_an_old_sign_in_is_replaced_only_by_a_new_one(self) -> None:
         home = capacity.vibe_home()
         home.mkdir(parents=True)
@@ -90,6 +92,7 @@ class VibeSignin(unittest.TestCase):
         self.assertGreater(capacity.vibe_signed_in_at(), before)
         self.assertEqual(sorted(p.name for p in home.iterdir()), [f"{vibe_signin.NEW}running", "oidc_tokens.json"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_no_saved_file_is_no_sign_in(self) -> None:
         for mode in ("refused", "nothing", "hang"):  # "nothing": Vibe believes that it is signed in already
             started, out = time.monotonic(), io.StringIO()
@@ -125,6 +128,7 @@ class VibeSignin(unittest.TestCase):
             self.assertFalse(go(now + 300050, now + 300100))
             self.assertTrue(go(None, now + 400000))
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_the_background_run_holds_the_lock_until_it_ends(self) -> None:
         self.assertFalse(vibe_signin.running())
         now = time.time()

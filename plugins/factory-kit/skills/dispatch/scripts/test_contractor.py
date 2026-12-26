@@ -500,6 +500,7 @@ class Capacities(_Case):
         self.assertEqual(p.run("--max-steps", "1"), 0)
         self.assertEqual((p.items()[0]["status"], len(p.calls("vibe"))), ("done", 1))
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_a_sign_in_lost_in_the_middle_comes_back_by_itself(self) -> None:
         p = self.product()
         p.ordered({"01-a": _order(), "02-b": _order(allow=("lib/more.py",))})
