@@ -41,6 +41,7 @@
 | `.handoff/work-orders-<mid>/` | Script | The whole folder, renamed when that milestone is accepted |
 | `.handoff/design-review.md` | Script (a `design` order that ends `done`); Engineering may add to it or write its own | The whole answer to a design check |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
+| `<repo>.logs/checks/` | Script (check reader, only with its consent) | Outside the repo: the reading's folder, a copy of the checks, progress, doubts and answer ("Check Reading") |
 
 ## State Machine
 
@@ -56,6 +57,25 @@ Two more states serve work orders:
 Engineering writes orders only when `.handoff/contractor.md` exists. The states still run when the contractor is off: the script then returns every order, and another `agy` call follows.
 
 `orders-ready` counts only with at least one `*.json` order and a batch left (3 per round); otherwise the milestone becomes `delivered`. A batch is closed as soon as the milestone leaves `orders-ready`, however it left (also by hand). It counts as used.
+
+## Check Reading
+
+With the check reader on for a product (`staffing.py check-reader on <repo>`; off by default, separate from the contractor), Vibe reads the hidden checks inside the `scenarios` state, after they load and before the handoff. `docs/spec.md` and the checks then go to Mistral. No state or milestone record field is added.
+
+1. **Reading:** one Vibe session (`mistral-5-flash`, `high`, `read_file` only) gets copies of the spec and the checks in a sealed lock ("Contractor Lock"). An answer whose last line is `NO DOUBTS` ends the step.
+2. **Correction:** otherwise one `claude -p` session (`sonnet`, `medium`) gets the answer as unverified claims, marked as in "What the Contractor Says", and corrects each check the spec proves wrong or dismisses the doubt. It is kept only when the session succeeds, `scenarios.json` loads and the set of scenario ids is unchanged; otherwise every check file is restored byte for byte.
+
+It never holds the run. Vibe missing, signed out, held back, refused or timed out, its lock unproven, or a failed correction: the checks as written are handed over. A signal ends the running session; a pause ends the reading and lets a correction finish. After a crash or stop, the next run does not write the checks again (unless the spec changed or the saved files no longer match); it repeats only the cut session, and no session starts a third time. Only checks that cannot be restored stop the step.
+
+| File in `<repo>.logs/checks/` | What it holds |
+|---|---|
+| `reading/` | The Vibe session's folder; wiped at the start and end of the step and before every work order |
+| `<mid>/before/` | Byte copies of the checks that loaded; removed at the end of the step |
+| `<mid>/progress.json` | Spec and check hashes, phase (`read`, `fix`, `done`), starts, what is still to be told |
+| `<mid>/doubts.md` | Vibe's answer, when it had doubts (kept for you) |
+| `<mid>/answer.md` | Claude Code's answer (kept for you) |
+
+`runs.jsonl` gets a line `<mid>:check-reading:<round>` (role `check-reader`, backend `vibe`) and, after doubts, `<mid>:check-fix:<round>` (role `client-qa`, backend `claude`). Notices have kind `check-reader`, in fixed words only: nothing Vibe or a check says.
 
 ## Work Orders
 
@@ -140,6 +160,8 @@ Vibe, the Claude Code backup and the proof, with what they started, are ended wi
 
 - **Vibe** gets a copy of the committed files (no protected settings, `.vibe` or links) under a `sandbox-exec` profile. It cannot read the repo, the scenarios or `.factory/`, and besides those folders reads nothing under `/Users` except `~/.vibe/factory-kit` and preferences: your own `~/.vibe` and the Keychain are closed to it. It writes to `~/.vibe/factory-kit` (not its settings, agents, skills, plugins, hooks, prompts or tools), its output folder, temporary folders, and, except for a review or design order, the copy.
 - It has no shell, web, MCP or subagent tool. No Mistral API key is passed: the environment is stripped of credentials. Vibe still uses a key stored in the factory's Vibe home, so sign it in with your Mistral plan, not with an API key.
+- Work orders can neither read nor write `<repo>.logs/checks/`.
+- **The check reading is sealed** further: it cannot write under `/private/var/folders`, Vibe's `logs/` or `vibehistory` in its home, so the check text is not left where a later order can read it. Its temporary files and session record go to its own output folder. An unproven lock skips the reading.
 - **Sign-in:** the factory has its own (`VIBE_HOME=~/.vibe/factory-kit`, `VIBE_TOKEN_STORE=file`), in a file only your account can read. Vibe renews it every 15 minutes or so and must be able to save it, which a lock on the Keychain prevents. The factory looks at that file's date, never inside it. Limit: Vibe, so also what steers it, could read that file. A run killed while it renews can lose the sign-in.
 - **The proof** runs in a second, fresh export, never in the folder Vibe wrote in, under the product lock, which also blocks the Keychain, `~/.vibe` and the contractor's folders.
 - Vibe is started only once its own lock is proven and, for a build, test or fix, the proof's lock too. The Claude Code backup needs the proof's lock only, so a Claude Code review starts with no lock check.
@@ -162,5 +184,5 @@ In headless mode on macOS, `dispatcher.py` runs `agy` inside a fail-closed Seatb
 - **Git settings are read-only:** `.git/config*`, `.git/hooks`, `commondir`, submodule folders and any nested `.git`. Git starts programs named there, and the Client runs git outside the lock. So `git config`, `git worktree add`, `git submodule add` and branch tracking fail for Engineering. The Client's own git calls also switch off `core.fsmonitor`, hooks, commit signing and submodules.
 - **Antigravity settings are read-only:** in `~/.gemini`, `agy` writes only `antigravity-cli/{brain,cache,conversations,crashes,implicit,log,media_cas,presence,scratch}` and its summary, log and id files. MCP servers, plugins, skills, settings and helper programs stay as you left them, because your own unlocked `agy` loads them later. Install or update plugins such as craft-kit yourself, outside a run. The desktop app's folder (`~/.gemini/antigravity`) is not readable.
 - **The product's build, tests and app run locked too:** `/verify` and the dispatcher start `build`, `suite`, `start` and `cli` from `.handoff/app.json` in a stricter lock (no `~/.gemini`, no Keychains) without your credentials. Hidden checks get `FACTORY_APP_CLI` as a script that applies that lock; they must not start the app's files directly. If the lock cannot be prepared on macOS, nothing runs. On other systems, or with `--no-agy-sandbox` (`factory_tool.py verify --no-sandbox`), they run without a lock. With `--worker-wrapper`, that wrapper is the lock, and it must keep the git settings above read-only itself.
-- **Client sessions:** each `claude -p` step can only read and write files (no shell), and writes only its own: `docs/spec.md`, the milestone's scenarios folder, or `.handoff/answers.md` plus the spec. It loads no project settings or hooks. The Claude Code backup of a work order is held more tightly (see "Contractor Lock").
+- **Client sessions:** each `claude -p` step can only read and write files (no shell), and writes only its own: `docs/spec.md`, the milestone's scenarios folder, or `.handoff/answers.md` plus the spec. It loads no project settings or hooks. The check correction is one of them: it reads only the charter, the spec and the milestone's scenarios folder, and writes only that folder. The Claude Code backup of a work order is held more tightly (see "Contractor Lock").
 - **Canary gate:** before the first headless run against a repo/profile/version fingerprint, run `agy_guard.py canary <repo>`. `dispatcher.py` refuses to start `agy` if the free probe fails or the canary record is missing (unless `--skip-canary` or `--no-agy-sandbox` is passed).

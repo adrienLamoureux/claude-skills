@@ -204,6 +204,9 @@ class EndToEnd(_Case):
         self.assertTrue(first.startswith("Deliver milestone m1"))
         self.assertIn("work-orders/results.md", second)
         self.assertIn("Check every change and finding yourself", second)
+        self.assertIn("if the batch held only a design check, weigh the answer and go on with the milestone, more work "
+                      "orders included, and do not deliver yet; deliver only when every requirement of the milestone is "
+                      "built. Then write .handoff/app.json", second)
         for prompt in (first, second):
             for word in ("Vibe", "Mistral", "Carbon", "AGY", "Claude", "Gemini", "auditor"):
                 self.assertNotIn(word, prompt.replace(str(p.root), ""))
@@ -1259,6 +1262,33 @@ class UnderTheRealLocks(_Case):
         self.assert_clean(p)
 
 
+class HiddenChecks(_Case):
+    """No order starts while the folder of a reading, which holds hidden checks, is there."""
+
+    def _left(self) -> Tuple[_Product, Path]:
+        p = self.product()
+        p.ordered({"01-a": _order()})
+        p.scenario({"vibe": _build()})
+        box = contractor.box.reading_box(p.repo)
+        (box.copy / "checks").mkdir(parents=True)
+        (box.copy / "checks/s.py").write_text("assert boats == 5\n", encoding="utf-8")
+        return p, box.root
+
+    def test_what_a_reading_left_is_gone_when_vibe_starts_an_order(self) -> None:
+        p, left = self._left()
+        there = []
+        with mock.patch.object(contractor.box, "vibe_guard", lambda *a, **k: there.append(left.exists()) or []):
+            self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual((there, len(p.calls("vibe")), p.items()[0]["status"]), ([False], 1, "done"))
+
+    def test_a_folder_that_cannot_be_removed_fails_the_step_and_starts_nobody(self) -> None:
+        p, _ = self._left()
+        with mock.patch.object(contractor.box, "wipe_reading", side_effect=handoff.HandoffError("cannot remove it")):
+            self.assertEqual(p.run("--max-steps", "1"), 1)
+        self.assertEqual((p.items()[0]["status"], p.items()[0]["attempts"], p.calls("vibe")), ("waiting", 0, []))
+        self.assertIn("cannot remove it", p.state()["message"])
+
+
 def _room(claude_used: int = 40) -> dict:
     """AGY Gemini with 30% of its week left, Claude Code with 100 - `claude_used`."""
     return {"usage": {"windows": [{"name": "five_hour", "remaining_fraction": 0.9},
@@ -1303,7 +1333,8 @@ class Backup(_Case):
             self.assertEqual(_option(argv, "--tools"), dispatcher.CLIENT_TOOLS)
             self.assertLessEqual({"--safe-mode", "--strict-mcp-config", "--no-session-persistence"}, set(argv))
             denied = argv[argv.index("--disallowedTools") + 1:]
-            for hidden in (p.repo, p.sroot, Path(os.path.realpath(os.environ["FACTORY_KIT_HOME"]))):
+            for hidden in (p.repo, p.sroot, Path(os.path.realpath(os.environ["FACTORY_KIT_HOME"])),
+                           contractor.box.checks_root(p.repo)):
                 self.assertIn(f"Read(/{hidden}/**)", denied)
                 self.assertIn(f"Edit(/{hidden}/**)", denied)
         allowed = build["argv"][build["argv"].index("--allowedTools") + 1:build["argv"].index("--safe-mode")]

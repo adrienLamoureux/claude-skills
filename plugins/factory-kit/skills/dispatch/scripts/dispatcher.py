@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE))
 
 import agy_guard  # noqa: E402
 import capacity  # noqa: E402
+import check_reader  # noqa: E402
 import contractor  # noqa: E402
 import hold  # noqa: E402
 import staffing  # noqa: E402
@@ -86,7 +87,8 @@ BLOCKED = (
     f" If blocked by ambiguous or contradictory requirements, write concrete options to "
     f"{HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification instead of guessing."
 )
-OFFERED = f" A contractor is offered for small, well-described pieces: see {HANDOFF_DIR}/{work_orders.CONTRACTOR_FILE}."
+OFFERED = (" A contractor is offered: it builds first, so order every piece you can describe with a proof, and it can "
+           f"check your design before you build: see {HANDOFF_DIR}/{work_orders.CONTRACTOR_FILE}.")
 # No AGY Gemini or Claude Code window is longer than a week: a reset further ahead than this is garbage.
 MAX_RESET_AHEAD_S = 366 * 86400
 # A pause or a signal gives a reading READ_GRACE_S to finish, then READ_KILL_S before it is killed: under 5 s in all.
@@ -505,7 +507,7 @@ def _contractor_ctx(
         claude_bin=lambda: _find_bin(a.claude, "FACTORY_CLAUDE", "claude"),
         claude=lambda claude_bin, prompt, cwd, timeout_s, write, prefix: _run_claude(
             claude_bin, prompt, contractor.BACKUP_MODEL, contractor.BACKUP_EFFORT, cwd, timeout_s, write=write,
-            prefix=prefix, sealed=(repo, sroot, factory_home())),
+            prefix=prefix, sealed=(repo, sroot, factory_home(), contractor.box.checks_root(repo))),
         staff=lambda order: _staff_order(a, fdir, slug, policy, guard, order),
         running=lambda message, step: _write_state(fdir, slug, "running", message, step=step),
         tell=lambda run, notice: _tell(fdir, slug, run, notice),
@@ -765,13 +767,16 @@ def _engineering_prompt(
 def _orders_done_prompt(repo: Path, m: Dict[str, object], *, has_answers: bool, offered: bool) -> str:
     ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if has_answers else ""
     verdict = f" {HANDOFF_DIR}/{VERDICT_FILE}," if int(m["round"]) > 1 else ""
+    more = ", more work orders included" if offered else ""
     return (
         f"Go on with milestone {m['id']} (round {m['round']}) in {repo}: your work orders are back. "
         f"Read {HANDOFF_DIR}/{work_orders.ORDERS_DIR}/{work_orders.RESULTS_FILE}, {HANDOFF_DIR}/{BRIEF_FILE},{verdict} "
         f"{CHARTER_PATH}, and {SPEC_PATH}.{ans} "
         f"Work on branch factory/{m['id']}. You own all engineering decisions. "
-        "Check every change and finding yourself before you rely on it, do what came back undone, then deliver. "
-        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
+        "Check every change and finding yourself before you rely on it, do what came back undone; if the batch held "
+        f"only a design check, weigh the answer and go on with the milestone{more}, and do not "
+        "deliver yet; deliver only when every requirement of the milestone is built. "
+        f"Then write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
         f"{BLOCKED}{OFFERED if offered else ''}{COMMAND_LIMITS}"
     )
 
@@ -928,18 +933,27 @@ def _step_once(
         started = time.time()
         mdir = sroot / mid
         mdir.mkdir(parents=True, exist_ok=True)
-        _write_state(
-            fdir, slug, "running", f"writing scenarios for {mid}",
-            step={"key": key, "kind": "scenarios", "ticket": mid, "role": "client-qa", "model": "sonnet",
-                  "effort": "medium", "attempt": rnd, "started": started},
-        )
+        resumed = check_reader.resume(repo, mid, mdir)  # written by an earlier run of this step
+        if not resumed:
+            _write_state(
+                fdir, slug, "running", f"writing scenarios for {mid}",
+                step={"key": key, "kind": "scenarios", "ticket": mid, "role": "client-qa", "model": "sonnet",
+                      "effort": "medium", "attempt": rnd, "started": started},
+            )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
         prompt = _scenarios_prompt(repo, mdir, m)
-        for last_try in (False, True):
-            ok, out, figures = _run_claude(
-                claude_bin, prompt, "sonnet", "medium", mdir, a.step_timeout_s,
+
+        def qa(text: str) -> Tuple[bool, str, dict]:
+            # Supervised: what outlives a killed dispatcher could still change the checks after the next run handed
+            # them over. The flag is never created: a pause lets this session finish.
+            return _run_claude(
+                claude_bin, text, "sonnet", "medium", mdir, a.step_timeout_s,
                 write=[f"{mdir.resolve()}/**"], read=[repo / CHARTER_PATH, repo / SPEC_PATH],
+                prefix=hold.supervised(contractor.box.checks_root(repo) / hold.STOP_FLAG),
             )
+
+        for last_try in (() if resumed else (False, True)):
+            ok, out, figures = qa(prompt)
             guard()
             invalid = None
             if ok:
@@ -964,6 +978,10 @@ def _step_once(
             prompt = (f"{_scenarios_prompt(repo, mdir, m)} Your files already in that folder were refused: "
                       f"{str(invalid)[:400]}. Fix them.")
             started = time.time()
+        ctx = _contractor_ctx(a, repo, fdir, store, sroot, guard)  # only now: the consent as it is after the writing
+        if check_reader.check(ctx, m, mdir, qa) == "interrupted":
+            return "interrupted"
+        guard()
         changed = [p for p in git_changed(repo) if p.startswith("docs/")]
         if changed:
             git(repo, "add", *changed)
@@ -1283,8 +1301,8 @@ def cmd_pause(a: argparse.Namespace) -> int:
         return 0
     request_pause(fdir)
     step = state.get("step")
-    if status == "running" and isinstance(step, dict) and step.get("kind") == "order":
-        print("pause asked: the contractor's attempt is stopped and the run stops within seconds")
+    if status == "running" and isinstance(step, dict) and step.get("kind") in ("order", "check-reading"):
+        print("pause asked: the running session is stopped and the run stops within seconds")
     elif status == "running" and isinstance(step, dict) and step.get("key"):
         print(f"pause asked: {step['key']} finishes first, then the run stops")
     elif status == "sleeping":

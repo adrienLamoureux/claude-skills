@@ -28,6 +28,7 @@ flowchart TB
 - **Keep pay-as-you-go off on your Mistral account** (console.mistral.ai). `factory-kit` cannot do it for you.
 - **Sign Vibe in once for the factory, with your Mistral plan and not with an API key:** `mkdir -p ~/.vibe/factory-kit && VIBE_HOME=~/.vibe/factory-kit VIBE_TOKEN_STORE=file vibe --setup`. It is separate from your own Vibe sign-in. `factory-kit` cannot see how a run is billed.
 - **A product's code goes to Mistral only after you switch the contractor on for that product:** `python3 -I <plugin-root>/skills/dispatch/scripts/staffing.py contractor on <repo>`.
+- **The check reader is a separate consent, off by default:** `staffing.py check-reader on <repo>` sends `docs/spec.md` and the hidden checks to Mistral, so that `Vibe` can look for mistakes in them.
 - Changing reserves and clearing a Vibe stop: "Staffing" in [skills/dispatch/SKILL.md](skills/dispatch/SKILL.md).
 
 See [docs/protocol.md](docs/protocol.md), [docs/how-it-works.md](docs/how-it-works.md), and [docs/portage.md](docs/portage.md).

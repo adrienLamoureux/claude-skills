@@ -3,7 +3,8 @@
 
 Vibe works in a copy of what is committed (HEAD) under <repo>.logs/contractor/, never in the product. Whole files are
 read back from that copy, proven in a second export, then written and committed by this script. Both locks are macOS
-Seatbelt profiles that are probed before use: no proven lock, no run.
+Seatbelt profiles that are probed before use: no proven lock, no run. A reading of the hidden checks has its folder under
+<repo>.logs/checks/, which no work order can open, and a tighter lock of its own (`sealed`).
 
 Standard library only, Python 3.9+.
 """
@@ -64,10 +65,26 @@ def _real(path: object) -> Path:
     return Path(os.path.realpath(str(path)))
 
 
-def box_for(repo: Path) -> Box:
+def _logs(repo: Path) -> Path:
     r = _real(repo)
-    root = r.parent / f"{r.name}.logs" / "contractor"
+    return r.parent / f"{r.name}.logs"
+
+
+def _box(root: Path) -> Box:
     return Box(root, root / "copy", root / "out", root / "proof", root / "prompt.md")
+
+
+def box_for(repo: Path) -> Box:
+    return _box(_logs(repo) / "contractor")
+
+
+def checks_root(repo: Path) -> Path:
+    """Where a reading of the hidden checks keeps all it has of them."""
+    return _logs(repo) / "checks"
+
+
+def reading_box(repo: Path) -> Box:
+    return _box(checks_root(repo) / "reading")
 
 
 def _git(repo: Path, *args: str, data: Optional[bytes] = None, env: Optional[Dict[str, str]] = None, ok: Tuple[int, ...] = (0,)) -> bytes:
@@ -106,6 +123,17 @@ def clean(box: Box) -> None:
             _remove(path)
         except OSError:
             pass  # fresh_copy removes it again before the next attempt, and fails loudly there
+
+
+def wipe_reading(repo: Path) -> None:
+    """Remove the whole folder of a reading, which holds hidden checks; HandoffError when it is still there."""
+    root = reading_box(repo).root
+    try:
+        _remove(root)
+    except OSError as exc:
+        raise HandoffError(f"cannot remove {root}: {exc}") from exc
+    if os.path.lexists(root):
+        raise HandoffError(f"cannot remove {root}")
 
 
 def _bad_name(name: str) -> bool:
@@ -277,11 +305,15 @@ def _rules(kind: str, paths: Iterable[object]) -> str:
     return " ".join(f"({kind} {agy_guard._q(p)})" for p in paths)
 
 
-def _vibe_profile(box: Box, repo: Path, scenarios: Path, write: bool) -> str:
+def _vibe_profile(box: Box, repo: Path, scenarios: Path, write: bool, sealed: bool) -> str:
     home = _real(Path.home())
     vibe = _real(capacity.vibe_home())  # its sign-in is a file there: Vibe must be able to save a renewed one
     users = _rules("subpath", [_real(Path.home() / ".vibe"), home / "Library" / "Keychains"])
-    writable = [vibe, box.out, *([box.copy] if write else []), "/private/var/folders", "/dev"]
+    writable = [vibe, box.out, *([box.copy] if write else []), *([] if sealed else ["/private/var/folders"]), "/dev"]
+    # Hidden from a work order: the hidden checks as a reading keeps them. A reading works inside that folder, and may
+    # instead leave nothing where a later order reads: not in the logs or the history of Vibe's home.
+    closed = [repo, scenarios, repo / ".factory", *([] if sealed else [checks_root(repo)])]
+    kept = f"{_rules('subpath', [vibe / 'logs'])} {_rules('literal', [vibe / 'vibehistory'])}"
     settings = _rules("literal", (vibe / n for n in VIBE_SETTING_FILES)) + " " + _rules("subpath", (vibe / n for n in VIBE_SETTING_DIRS))
     hidden = " ".join(f'(subpath "{p}")' for p in HIDDEN_ROOTS)
     return "\n".join([
@@ -297,7 +329,8 @@ def _vibe_profile(box: Box, repo: Path, scenarios: Path, write: bool) -> str:
         "(deny lsopen)",
         "(deny job-creation)",
         f"(allow file-read* file-read-data {_rules('subpath', [home / 'Library' / 'Preferences'])})",
-        f"(deny file-read* file-write* {_rules('subpath', [repo, scenarios, repo / '.factory'])})",
+        f"(deny file-read* file-write* {_rules('subpath', closed)})",
+        *([f"(deny file-write* {kept})"] if sealed else []),  # later rules win
     ]) + "\n"
 
 
@@ -329,6 +362,8 @@ for path in spec["hidden"]:
 
 for path in spec["settings"]:
     check("writing settings", write, path, False)
+for path in spec["unkept"]:
+    check("writing where a reading may leave nothing", write, path, False)
 check("writing Vibe's home", write, os.path.join(spec["vibe"], name), True)
 check("reading the copy", os.listdir, spec["copy"], True)
 check("writing the copy", write, os.path.join(spec["copy"], name), spec["write"])
@@ -337,18 +372,23 @@ print(json.dumps({"nonce": spec["nonce"], "errors": errors}))
 """
 
 
-def _probe(guard: List[str], box: Box, repo: Path, scenarios: Path, write: bool) -> None:
+def _probe(guard: List[str], box: Box, repo: Path, scenarios: Path, write: bool, sealed: bool) -> None:
     """Zero-token check that the lock holds; raises HandoffError when it does not."""
-    home = _real(Path.home())
+    home, vibe = _real(Path.home()), _real(capacity.vibe_home())
     nonce = secrets.token_hex(8)
+    hidden = [scenarios, *([] if sealed else [checks_root(repo)])]
+    new = f".factory-probe-{nonce}"
+    unkept = [vibe / "logs" / new, vibe / "vibehistory", _real(tempfile.gettempdir()) / new] if sealed else []
     spec = {
         "nonce": nonce, "write": write, "copy": str(box.copy), "out": str(box.out),
-        "hidden": [str(repo), str(scenarios), str(home / ".ssh"), str(home / ".vibe"), str(home / "Library" / "Keychains")],
-        "vibe": str(_real(capacity.vibe_home())),
-        "settings": [str(d / "config.toml") for d in (home / ".vibe", _real(capacity.vibe_home()))],
+        "hidden": [str(p) for p in (repo, *hidden, home / ".ssh", home / ".vibe", home / "Library" / "Keychains")],
+        "vibe": str(vibe),
+        "settings": [str(d / "config.toml") for d in (home / ".vibe", vibe)],
+        "unkept": [str(p) for p in unkept],
     }
-    made = not scenarios.exists()
-    scenarios.mkdir(parents=True, exist_ok=True)
+    made = [p for p in hidden if not p.exists()]  # listing a missing folder would prove nothing
+    for folder in made:
+        folder.mkdir(parents=True, exist_ok=True)
     try:
         done = subprocess.run(
             [*guard, sys.executable, "-I", "-c", _PROBE, json.dumps(spec)],
@@ -356,8 +396,8 @@ def _probe(guard: List[str], box: Box, repo: Path, scenarios: Path, write: bool)
             capture_output=True, text=True, timeout=PROBE_TIMEOUT_S, check=False,
         )
     finally:
-        if made:
-            scenarios.rmdir()
+        for folder in made:
+            folder.rmdir()
     lines = done.stdout.strip().splitlines()
     answer = json.loads(lines[-1]) if done.returncode == 0 and lines else None
     if not isinstance(answer, dict) or answer.get("nonce") != nonce:
@@ -366,28 +406,31 @@ def _probe(guard: List[str], box: Box, repo: Path, scenarios: Path, write: bool)
         raise HandoffError(f"the contractor's lock does not hold: {answer.get('errors')}")
 
 
-def vibe_guard(box: Box, repo: Path, scenarios: Path, *, write: bool) -> List[str]:
-    """Command prefix that runs Vibe locked; `write` lets it change the copy."""
+def vibe_guard(box: Box, repo: Path, scenarios: Path, *, write: bool, sealed: bool = False) -> List[str]:
+    """Command prefix that runs Vibe locked; `write` lets it change the copy. `sealed` is the lock of a reading of the
+    hidden checks, which can leave their text neither in Vibe's logs or history nor in the temp folder."""
     repo, scenarios = _real(repo), _real(scenarios)
     try:
         box.copy.mkdir(parents=True, exist_ok=True)
         box.out.mkdir(parents=True, exist_ok=True)
         capacity.vibe_home().mkdir(mode=0o700, parents=True, exist_ok=True)
-        profile = agy_guard._write_own_text(box.root / "vibe.sb", _vibe_profile(box, repo, scenarios, write))
+        if sealed:  # the probe could not tell a missing folder from a locked one
+            (capacity.vibe_home() / "logs").mkdir(mode=0o700, exist_ok=True)
+        profile = agy_guard._write_own_text(box.root / "vibe.sb", _vibe_profile(box, repo, scenarios, write, sealed))
         guard = [agy_guard.sandbox_exec_path(), "-f", str(profile)]
-        _probe(guard, box, repo, scenarios, write)
+        _probe(guard, box, repo, scenarios, write, sealed)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         raise HandoffError(f"cannot lock the contractor: {exc}") from exc
     return guard
 
 
 def proof_lock(box: Box, repo: Path, scenarios: Path) -> List[str]:
-    """The product lock around proof/, which also hides the product, Vibe's settings and Vibe's folders."""
+    """The product lock around proof/, which also hides the product, Vibe's settings and folders, and a reading's."""
     repo = _real(repo)
     try:
         box.proof.mkdir(parents=True, exist_ok=True)
         iso = agy_guard.plan(box.proof, state_dir=repo / ".factory", scenarios_dir=scenarios)
-        hidden = _rules("subpath", [repo, _real(Path.home()) / ".vibe", box.copy, box.out])
+        hidden = _rules("subpath", [repo, _real(Path.home()) / ".vibe", box.copy, box.out, checks_root(repo)])
         text = agy_guard.profile_text(iso, product=True) + f"(deny file-read* file-write* {hidden})\n"
         profile = agy_guard._write_own_text(box.root / "proof.sb", text)
         ok, why = agy_guard.free_probe(iso, profile, product=True)

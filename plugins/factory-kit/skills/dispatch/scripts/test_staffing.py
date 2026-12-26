@@ -32,7 +32,7 @@ def reading(week=0.9, five=0.9, wr=W, fr=F):
 def policy(on=True, backup=False, agy=None, claude=None):
     out = st._merge(st.SHAPE, {}, "test")
     out["reserves"].update({k: v for k, v in (("agy", agy), ("claude", claude)) if v})
-    return dict(out, contractor_on=on, claude_backup=backup, problem="")
+    return dict(out, contractor_on=on, check_reader_on=False, claude_backup=backup, problem="")
 
 
 def refused(until=V):
@@ -209,19 +209,23 @@ class FileTest(unittest.TestCase):
                 got = st.load_policy(self.repo)
                 self.assertEqual((got["contractor"]["thinking"], got["problem"]), (effort, ""))
 
-    def test_a_file_that_is_not_valid_turns_the_contractor_off(self):
-        on = {"products": {str(self.repo): {"contractor": True}}}
+    def test_a_file_that_is_not_valid_turns_the_contractor_and_the_check_reader_off(self):
+        on = {"products": {str(self.repo): {"contractor": True, "check_reader": True}}}
         bad = ["{", "[]", {"version": 2}, {"reserves": {"agy": {"weekly": 1.5}}}, {"milestone_points": True},
                {"claude_backup": "yes"}, {"contractor": {"max_turns": 0}}, {"contractor": {"design_thinking": " "}}, {"reserves": []},
-               {"products": {"bridge": {}}}]
+               {"products": {"bridge": {}}}, {"products": {str(self.repo): {"contractor": True, "check_reader": 1}}},
+               {"products": {str(self.repo): {"contractor": "yes", "check_reader": True}}}]
         for given in bad:
             with self.subTest(given=given):
                 text = given if isinstance(given, str) else json.dumps({**on, **given})
                 self.file.write_text(text)
                 got = st.load_policy(self.repo)
-                self.assertIn("is not valid", got.pop("problem"))
+                problem = got.pop("problem")
+                self.assertIn("is not valid", problem)
+                self.assertIn("and the contractor and the check reader are off.", problem)
                 self.assertEqual({**got, "problem": ""}, policy(on=False, backup=True))
-                self.assertEqual(self.run_main("contractor", "on", str(self.repo))[0], 1)
+                for command in ("contractor", "check-reader"):
+                    self.assertEqual(self.run_main(command, "on", str(self.repo))[0], 1)
                 self.assertEqual(self.file.read_text(), text)
 
     def test_switch_keeps_the_users_keys_and_writes_no_defaults(self):
@@ -239,6 +243,31 @@ class FileTest(unittest.TestCase):
         self.assertEqual(self.run_main("contractor", "off", str(self.repo))[0], 0)
         self.assertFalse(st.load_policy(self.repo)["contractor_on"])
         self.assertEqual(self.run_main("contractor", "on", str(self.repo / "typo"))[0], 1)
+
+    def test_each_switch_leaves_the_other_as_it_was(self):
+        real = os.path.realpath(self.repo)
+
+        def now():
+            got = st.load_policy(self.repo)
+            return got["contractor_on"], got["check_reader_on"]
+
+        code, said = self.run_main("check-reader", "on", str(self.repo))
+        self.assertEqual(code, 0)
+        self.assertEqual(said.splitlines()[:2], [
+            f"Check reader on for {real}.",
+            "Vibe will be given docs/spec.md and the hidden checks of each milestone, so they go to Mistral."])
+        self.assertEqual(json.loads(self.file.read_text())["products"], {real: {"check_reader": True}})
+        self.assertEqual(now(), (False, True))
+        other = self.run_main("contractor", "on", str(self.repo))[1]
+        self.assertEqual(said.splitlines()[2:], other.splitlines()[2:])  # pay-as-you-go and the sign-in, the same
+        self.assertEqual(now(), (True, True))
+        for command, left in (("contractor", (False, True)), ("check-reader", (False, False))):
+            code, said = self.run_main(command, "off", str(self.repo))
+            self.assertEqual((code, len(said.splitlines()), now()), (0, 1, left))
+        st.set_contractor(self.repo, True)
+        st.set_switch(self.repo, "check_reader", False)
+        self.assertEqual(now(), (True, False))
+        self.assertEqual(self.run_main("check-reader", "on", str(self.repo / "typo"))[0], 1)
 
 
 if __name__ == "__main__":

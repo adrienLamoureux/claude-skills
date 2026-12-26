@@ -284,11 +284,14 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       rejected. Found on the Harbour trial on 2026-12-26: 6 of 12 checks failed for this reason, one of them
       also for a mistake of its own.
       A Nano model for the contractor now runs on `low` when the staffing file names no effort; Flash stays on `high`.
-- [ ] 1.2.0 (built, tested with fakes only, not installed): a `design` work order. Vibe checks a written design,
+- [ ] 1.2.0 (the `design` work order is merged; built, tested with fakes only, not installed): a `design` work order. Vibe checks a written design,
       on `max` on Flash, and the whole answer goes to `.handoff/design-review.md`; never to Claude Code. The
       trial's set-up C (a script that starts a separate AGY session for each step) is not part of it.
-- [ ] The hidden checks themselves are never checked: on Harbour one miscounted its own test data (6 boats for
-      5), which would have cost a correct delivery another round.
+      Also in 1.2.0 (built, tested with fakes only, not installed): a check reader, off by default, with a
+      consent of its own (`staffing.py check-reader on <repo>`), which sends the spec and hidden checks to
+      Mistral. Vibe reads a milestone's checks once, and Claude Code corrects or dismisses each doubt.
+- [ ] Live check of the check reader: one real reading, watched, then look for the checks' text in the Vibe
+      home and the temporary folder. The consent stays off everywhere until then.
 - [ ] One real backup session: that `--safe-mode` and the permission rules hold as described.
 - [ ] craft-kit 0.4.0 in `antigravity-skills`, so AGY Gemini writes work orders.
 - [ ] craft-kit 0.5.0 (built, tested with fakes only, not installed): the approved staffing rules.
