@@ -181,6 +181,9 @@ def cmd_answer(a: argparse.Namespace) -> int:
     baseline = snapshot_baseline(repo)
     updated = store.record_answers(text, requirements=reqs, baseline=baseline, next_state=next_state)
     print(f"answered {mid}: moved to {updated['state']} (round {updated['round']} preserved)")
+    if updated["state"] == "ready-for-engineering":
+        print(f"brief: {handoff_dir(repo) / BRIEF_FILE} (written again; a note that must stay in it goes in "
+              f".factory/note-{mid}.md)")
     return 0
 
 

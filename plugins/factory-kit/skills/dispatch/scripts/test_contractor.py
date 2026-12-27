@@ -386,6 +386,54 @@ class DesignCheck(_Case):
                 self.assertEqual(p.text(self.ANSWER), self.STALE if kept else "")
 
 
+class LongReviews(_Case):
+    def test_two_long_reviews_of_one_batch_have_a_file_each(self) -> None:
+        p = self.product()
+        p.ordered({"01-look": _order("review", read=("lib/util.py",)),
+                   "02-look": _order("review", read=("lib/__init__.py",))})
+        p.scenario({"vibe_calls": [{"text": "a" * 7000 + "\nThe last of the first."},
+                                   {"text": "b" * 7000 + "\nThe last of the second."}]})
+        self.assertEqual(p.run("--max-steps", "1"), 0)
+        self.assertEqual([i["status"] for i in p.items()], ["done", "done"])
+        results = p.text(".handoff/work-orders/results.md")
+        self.assertNotIn(work_orders.WORDS_HEADING, results)
+        for oid, last in (("01-look", "the first"), ("02-look", "the second")):
+            rel = f".handoff/work-orders/done/r1-b1/{oid}.md"
+            self.assertIn(f"- answer: {rel}\n", results)
+            self.assertTrue(p.text(rel).endswith(f"    The last of {last}.\n"), oid)
+
+
+class TimeLimits(_Case):
+    """A `test` order gets longer, unless the staffing file names a time, which then holds for every kind."""
+
+    def test_vibe_is_given_the_time_of_the_kind_or_of_the_file(self) -> None:
+        real = dispatcher._run_session
+        for named, limits in ((None, [1200, 1800]), (900, [900, 900])):
+            with self.subTest(named=named):
+                p, outer = self.product(), []
+                rules = Path(os.environ["FACTORY_KIT_HOME"]) / "staffing.json"
+                given = json.loads(rules.read_text(encoding="utf-8"))
+                rules.write_text(json.dumps({**given, "contractor": {"time_limit_s": named}}), encoding="utf-8")
+                p.ordered({"01-a": _order(), "02-t": _order("test", allow=("tests/test_new.py",))})
+                p.scenario({"vibe_calls": [_build(), _build("X = 1\n", "tests/test_new.py")]})
+                with mock.patch.object(dispatcher, "_run_session",
+                                       lambda *a: outer.append(a[3]) or real(*a)):
+                    self.assertEqual(p.run("--max-steps", "1"), 0)
+                self.assertEqual([i["status"] for i in p.items()], ["done", "done"])
+                self.assertEqual([_option(c["argv"], "--time-limit") for c in p.calls("vibe")], list(map(str, limits)))
+                self.assertEqual(outer, [s + contractor.SESSION_MARGIN_S for s in limits])
+
+    def test_the_backup_is_given_the_time_of_the_kind(self) -> None:
+        asked = []
+        ctx = mock.Mock(policy={"contractor": {"time_limit_s": None}},
+                        claude=lambda *a: asked.append((a[3], a[4])) or (True, "", {}))
+        here = mock.Mock(copy=Path("/copy"))
+        for kind in ("test", "review"):
+            contractor._backup_session(ctx, here, "prompt", kind, "claude", [])
+        margin = contractor.SESSION_MARGIN_S
+        self.assertEqual(asked, [(1800 + margin, ["/copy/**"]), (1200 + margin, [])])
+
+
 class Impossible(_Case):
     """An order the contractor calls impossible goes back at once, and what it said of a failure is kept."""
     SAID = "I looked first.\n**CANNOT DO:** tests/golden.json is missing"

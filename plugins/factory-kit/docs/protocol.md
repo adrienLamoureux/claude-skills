@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.2.0)
+# `.handoff/` Protocol (`factory-kit` 1.2.1)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -26,7 +26,8 @@
 | `.handoff/research.md` | Engineering (optional) | Verified API/dataset/pattern findings, mock strategy, open product choices |
 | `.handoff/questions.md` | Engineering (optional) | Structured pushback / blockers with 2–3 concrete options |
 | `.handoff/answers.md` | Client (`answer` / `dispatcher`, optional) | PM resolutions or `NEEDS-USER:` escalation; renamed `answers-<mid>.md` when that milestone is accepted |
-| `.handoff/brief.md` | Client (`prepare`/`reject`/`answer`) | Purely behavioral milestone brief |
+| `.handoff/brief.md` | Client (`prepare`/`reject`/`answer`) | Purely behavioral milestone brief. Written anew each time, so text typed into it is lost: the Client's note goes in `.factory/note-<mid>.md` |
+| `.factory/note-<mid>.md` | Client, private (by hand, optional) | A note for the brief of one milestone, such as `note-m4.md`: behaviour only, never hidden checks, roles or models. Copied into every new brief of that milestone as its last section, "Note from the Client". It takes effect at the next `prepare`, `answer` or `reject`, not at once. It is refused while git tracks a file under `.factory/`. Never write one for a product that still runs 1.2.0: there it counts as tampering |
 | `.handoff/app.json` | Engineering | Build, start/CLI, localhost URL, ready path, and full `suite` command. A product with a server and a command is `"kind": "http"` with `cli` too, and the hidden checks reach both |
 | `.handoff/delivery.md` | Engineering | Summary, requirement-to-test mapping, commands run, optional UX/security notes |
 | `.handoff/ux-evidence/` | Engineering (UI only) | Captured screenshots, console/network logs, and a11y snapshot |
@@ -36,8 +37,8 @@
 | `.handoff/quality.csv` | Script (`accept`) | Per-milestone numeric quality trend |
 | `.handoff/contractor.md` | Script (`dispatcher`) | Exists only while a contractor is offered: its existence **is** the offer. What it may get, the order format, the rules, batches left in this round |
 | `.handoff/work-orders/<nn>-<slug>.json` | Engineering (optional) | One work order each, at most 8 files of 64 KB |
-| `.handoff/work-orders/results.md` | Script | Per order: id, title, status, who, commit and note. Anything the contractor wrote, printed or named is under a "not checked" heading |
-| `.handoff/work-orders/done/r<round>-b<batch>/` | Script | The orders of a finished batch |
+| `.handoff/work-orders/results.md` | Script | Per order: id, title, status, who, commit and note. Anything the contractor wrote, printed or named is under a "not checked" heading; a long review is in a file of its own, named on an `- answer:` line |
+| `.handoff/work-orders/done/r<round>-b<batch>/` | Script | The orders of a finished batch, and `<id>.md` for each long review ("What the Contractor Says") |
 | `.handoff/work-orders-<mid>/` | Script | The whole folder, renamed when that milestone is accepted |
 | `.handoff/design-review.md` | Script (a `design` order that ends `done`); Engineering may add to it or write its own | The whole answer to a design check |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
@@ -144,7 +145,9 @@ Nobody reviews their own work. A review or design check goes to neither worker w
 
 ## What the Contractor Says
 
-The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most (the answer of a `done` design order goes to `design-review.md` instead, 60,000 at most). This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
+The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
+
+Two answers of a `done` order go whole to a file of their own instead, 60,000 characters at most: a design check's ("Work Orders"), and a review's when it is over 6,000 characters. That review is in `.handoff/work-orders/done/r<round>-b<batch>/<id>.md`, under the title `# Review by the contractor` and otherwise laid out like `design-review.md`. `results.md` then has the line `- answer: <that path>` after the note, and no words for that order. A restarted round uses the same folders again, so such a file counts as the contractor's answer only when `results.md` has its line.
 
 The contractor's strings can still be in committed file names and contents, in `applying` in `.factory/record.json` while files are written, in Vibe's error message in `~/.factory-kit/vibe-ledger.jsonl`, and in the `words-*` files and `prompt.md` in `<repo>.logs/contractor/`, which stay after the run (outside the repo, closed to `agy`).
 

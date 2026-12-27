@@ -34,6 +34,7 @@ NAMES = {"agy": "AGY Gemini", "claude": "Claude Code"}
 WINDOWS = {"weekly": "week", "five_hour": "5-hour limit"}
 THINKING, NANO_THINKING = "high", "low"  # the user's choice; Mistral refuses "medium" for both models
 FLASH, DESIGN_THINKING = "mistral-5-flash", "max"  # the one model a design order is given its own effort on
+TIME_LIMIT_S, TEST_TIME_LIMIT_S = 1200, 1800  # seconds, when the staffing file names none
 # The user's consents for a product, each on its own, and what each one sends to Mistral.
 SENT = {"contractor": "this product's tracked files",
         "check_reader": "docs/spec.md and the hidden checks of each milestone"}
@@ -66,7 +67,8 @@ SHAPE = {  # a leaf is (default, what it may hold)
     "vibe_auto_sign_in": (True, lambda v: isinstance(v, bool)),
     "claude_backup": (True, lambda v: isinstance(v, bool)),
     "contractor": {"model": (FLASH, _text), "thinking": (THINKING, _text), "design_thinking": (DESIGN_THINKING, _text),
-                   "max_turns": (80, _count), "max_tokens": (8000000, _count), "time_limit_s": (1200, _count)},
+                   "max_turns": (80, _count), "max_tokens": (8000000, _count),
+                   "time_limit_s": (None, lambda v: v is None or _count(v))},
     "products": ({}, _products),
 }
 
@@ -138,6 +140,11 @@ def order_thinking(contractor: dict, kind: str) -> str:
     if kind == "design" and contractor["model"] == FLASH:
         return contractor["design_thinking"]
     return contractor["thinking"]
+
+
+def order_time_limit(contractor: dict, kind: str) -> int:
+    """Seconds for an order of this kind, whoever does it: the file's own `time_limit_s` holds for every kind."""
+    return contractor["time_limit_s"] or (TEST_TIME_LIMIT_S if kind == "test" else TIME_LIMIT_S)
 
 
 def _decision(who: str, reason: str, until: Optional[float] = None) -> dict:

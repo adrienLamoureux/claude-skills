@@ -192,7 +192,7 @@ class FileTest(unittest.TestCase):
         self.assertEqual(got, policy(on=False, backup=True))
         self.assertEqual((got["milestone_points"], got["claude_backup"], got["contractor"]), (None, True, {
             "model": "mistral-5-flash", "thinking": "high", "design_thinking": "max", "max_turns": 80,
-            "max_tokens": 8000000, "time_limit_s": 1200}))
+            "max_tokens": 8000000, "time_limit_s": None}))
         link = self.home / "link"
         link.symlink_to(self.repo)
         self.file.write_text(json.dumps({"reserves": {"agy": {"weekly": 0.5}}, "products": {
@@ -208,6 +208,17 @@ class FileTest(unittest.TestCase):
                 self.file.write_text(json.dumps({"contractor": given}))
                 got = st.load_policy(self.repo)
                 self.assertEqual((got["contractor"]["thinking"], got["problem"]), (effort, ""))
+
+    def test_a_time_limit_is_null_or_a_whole_number_of_seconds(self):
+        for given, valid in ((None, True), (900, True), (0, False), (True, False), ("1800", False)):
+            with self.subTest(given=given):
+                self.file.write_text(json.dumps({"contractor": {"time_limit_s": given}}))
+                got = st.load_policy(self.repo)
+                self.assertEqual((got["problem"] == "", got["contractor"]["time_limit_s"]),
+                                 (valid, given if valid else None))
+        kinds = ("build", "test", "fix", "review", "design")
+        for named, limits in ((None, [1200, 1800, 1200, 1200, 1200]), (900, [900] * 5)):
+            self.assertEqual([st.order_time_limit({"time_limit_s": named}, kind) for kind in kinds], limits)
 
     def test_a_file_that_is_not_valid_turns_the_contractor_and_the_check_reader_off(self):
         on = {"products": {str(self.repo): {"contractor": True, "check_reader": True}}}

@@ -150,7 +150,7 @@ def _finish(ctx: Ctx, m: dict, item: dict, reasons: List[str], started: float,
     last = final or item["attempts"] >= work_orders.MAX_ATTEMPTS
     status = "done" if not reasons else "returned" if last else "waiting"
     item.update(status=status, note=note, applying={})
-    kept = work_orders.MAX_DESIGN if item["kind"] == "design" else work_orders.MAX_WORDS
+    kept = work_orders.MAX_DESIGN if item["kind"] in work_orders.READ_ONLY else work_orders.MAX_WORDS
     handoff.atomic_write_text(_side_file(ctx, m, item["id"], "words"),
                               words[:kept].encode("utf-8", "replace").decode("utf-8"))
     model, effort, _ = _worker(ctx, item["by"], item["kind"])
@@ -307,7 +307,7 @@ def _command(ctx: Ctx, here: box.Box, vibe: str, kind: str) -> List[str]:
         vibe, "--prompt-file", str(here.prompt), "--workdir", str(here.copy), "--model", cfg["model"],
         "--thinking", staffing.order_thinking(cfg, kind), "--output", "text", "--output-dir", str(here.out),
         "--max-turns", str(cfg["max_turns"]), "--max-tokens", str(cfg["max_tokens"]),
-        "--time-limit", str(cfg["time_limit_s"]), "--approval-policy", "accept-edits",
+        "--time-limit", str(staffing.order_time_limit(cfg, kind)), "--approval-policy", "accept-edits",
     ]
     for tool in ("read_file",) if kind in work_orders.READ_ONLY else ("read_file", "edit", "write_file"):
         argv += ["--enabled-tools", tool]
@@ -409,7 +409,8 @@ def _session(
     # No MISTRAL_* key from here. Vibe still uses one stored in the factory's Vibe home, so how a run is billed depends
     # on how it was signed in there: with the Mistral plan, not with an API key.
     env = {**handoff.strip_env(os.environ), **VIBE_ENV, "VIBE_HOME": str(capacity.vibe_home()), "VIBE_TOKEN_STORE": "file"}
-    proc = ctx.run(argv, here.copy, env, ctx.policy["contractor"]["time_limit_s"] + SESSION_MARGIN_S)
+    limit = staffing.order_time_limit(ctx.policy["contractor"], item["kind"]) + SESSION_MARGIN_S
+    proc = ctx.run(argv, here.copy, env, limit)
     export = _read_export(here.out)
     verdict = capacity.classify_vibe(export, proc.returncode)
     figures = capacity.vibe_figures(export)
@@ -428,11 +429,11 @@ def _session(
     return end, [verdict["reason"]] if result == "limit" else [], proc.stdout, figures
 
 
-def _backup_session(ctx: Ctx, here: box.Box, prompt: str, review: bool, claude: str,
+def _backup_session(ctx: Ctx, here: box.Box, prompt: str, kind: str, claude: str,
                     supervisor: List[str]) -> Tuple[bool, str, dict]:
     """One Claude Code session in the copy: (it ended well, what it said, its figures). Vibe is not touched."""
-    write = [] if review else [f"{here.copy}/**"]
-    limit = ctx.policy["contractor"]["time_limit_s"] + SESSION_MARGIN_S
+    write = [] if kind in work_orders.READ_ONLY else [f"{here.copy}/**"]
+    limit = staffing.order_time_limit(ctx.policy["contractor"], kind) + SESSION_MARGIN_S
     # A NUL cannot be passed as an argument, and git shows one that comes late in a file as text.
     return ctx.claude(claude, prompt.replace("\0", ""), here.copy, limit, write, supervisor)
 
@@ -475,7 +476,7 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
         return _give_back(ctx, item)
     supervisor = hold.supervised(here.root / hold.STOP_FLAG)
     if backup:
-        ok, answer, figures = _backup_session(ctx, here, prompt, review, program, supervisor)
+        ok, answer, figures = _backup_session(ctx, here, prompt, order.kind, program, supervisor)
         if ctx.stop():
             return _give_back(ctx, item)
         if not ok:  # its error text is its own words

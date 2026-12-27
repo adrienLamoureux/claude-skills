@@ -290,6 +290,11 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       Also in 1.2.0 (built, tested with fakes only, not installed): a check reader, off by default, with a
       consent of its own (`staffing.py check-reader on <repo>`), which sends the spec and hidden checks to
       Mistral. Vibe reads a milestone's checks once, and Claude Code corrects or dismisses each doubt.
+- [ ] 1.2.1 (built, tested with fakes only, not installed): a review over 6,000 characters is kept whole, up
+      to 60,000, in a file of its own; a `test` order gets 30 minutes instead of 20 unless the staffing file
+      names a time; the Client's note in `.factory/note-<mid>.md` is added to every new brief of that milestone.
+- [ ] craft-kit 0.5.1 (built, tested with fakes only, not installed): findings go back to the contractor, one
+      audit per batch; architecture on Neon unless the work is critical.
 - [ ] Live check of the check reader: one real reading, watched, then look for the checks' text in the Vibe
       home and the temporary folder. The consent stays off everywhere until then.
 - [ ] One real backup session: that `--safe-mode` and the permission rules hold as described.

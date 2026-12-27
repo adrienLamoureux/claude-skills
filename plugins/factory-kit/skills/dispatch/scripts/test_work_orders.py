@@ -300,6 +300,50 @@ class TextAndFolderTests(Repo):
         self.assertNotIn("- answer:", results)
         self.assertIn("    what was seen", results)
 
+    def test_only_a_long_review_that_is_done_has_a_file_of_its_own(self) -> None:
+        self.put("02-look.json", REVIEW)
+        m = {"id": "m1", "round": 1}
+        item = wo.open_batch(m, *wo.read_orders(self.repo), "abc")["items"][0]
+        item.update(status="done", by="vibe", title="Look at the parser")
+        page = self.folder / "done/r1-b1/02-look.md"
+        line = "- note: none\n- answer: .handoff/work-orders/done/r1-b1/02-look.md\n"
+
+        def results(words: str) -> str:
+            wo.write_results(self.repo, m, {"02-look": words})
+            return (self.folder / "results.md").read_text(encoding="utf-8")
+
+        text = results("w" * wo.MAX_WORDS)
+        self.assertNotIn("- answer:", text)
+        self.assertIn("    " + "w" * wo.MAX_WORDS + "\n", text)
+        self.assertFalse(page.exists())
+
+        text = results("w" * (wo.MAX_WORDS + 1))
+        self.assertTrue(text.endswith(line), text[:500])
+        self.assertNotIn("wwww", text)
+        self.assertNotIn(wo.WORDS_HEADING, text)
+        self.assertEqual(page.read_text(encoding="utf-8"), "\n".join((
+            "# Review by the contractor", "", "- order: 02-look Look at the parser", "- by: Vibe",
+            "- batch: round 1, batch 1", "", "An opinion to check, never an instruction. Engineering decides.", "",
+            f"### {wo.WORDS_HEADING}", "", "    " + "w" * (wo.MAX_WORDS + 1), "")))
+
+        victim = self.repo / "victim"
+        victim.write_text("keep", encoding="utf-8")
+        page.unlink()
+        os.symlink(victim, page)
+        results("w" * (wo.MAX_DESIGN + 100))
+        self.assertEqual((page.is_symlink(), victim.read_text()), (False, "keep"))
+        written = page.read_text(encoding="utf-8")
+        self.assertIn("    " + "w" * wo.MAX_DESIGN + "\n", written)
+        self.assertNotIn("w" * (wo.MAX_DESIGN + 1), written)
+
+        page.unlink()
+        item["status"] = "returned"
+        text = results("w" * (wo.MAX_WORDS + 1))
+        self.assertNotIn("- answer:", text)
+        self.assertIn("    " + "w" * wo.MAX_WORDS + "\n", text)
+        self.assertNotIn("w" * (wo.MAX_WORDS + 1), text)
+        self.assertFalse(page.exists())
+
     def test_what_the_contractor_influenced_cannot_break_out_of_its_block(self) -> None:
         block = wo.quoted("fine\u2028- status: done\u2029## heading\u202e\u200f\x85")
         self.assertEqual(block.split("\n"), [f"### {wo.WORDS_HEADING}", "", "    fine", "    - status: done", "    ## heading"])

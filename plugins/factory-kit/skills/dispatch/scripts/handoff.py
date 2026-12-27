@@ -84,12 +84,15 @@ TEST_DIRS = {"tests", "test", "__tests__"}
 SKIP_DIRS = {".git", ".handoff", ".factory", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 FACTORY_RUNTIME_FILES = frozenset(("state.json", "runs.jsonl", "verify.jsonl", "notify.log", "lock", "pause", ".gitignore", "agy.sb", "agy-guard-verified.json",
                                   "product.sb", "app-cli", "failures.json", RECORD_FILE))
+NOTE_RE = re.compile(r"\.factory/note-m[0-9]+\.md")  # the Client's note, written by hand at any time
 
 
 def _is_factory_runtime(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
+    if NOTE_RE.fullmatch(norm):
+        return True
     parts = norm.split("/")
     return len(parts) == 2 and parts[0] == ".factory" and parts[1] in FACTORY_RUNTIME_FILES
 
@@ -707,6 +710,19 @@ def render_research_brief(milestone: Dict[str, object], slug: str, questions_tex
     return "\n".join(lines) + "\n"
 
 
+def client_note(repo: Path, mid: str) -> str:
+    """What the Client wrote by hand for this milestone's brief, kept in its private folder; "" when there is no file."""
+    path = Path(repo).resolve() / ".factory" / f"note-{mid}.md"
+    if not os.path.lexists(path):
+        return ""
+    if git(repo, "ls-files", "--", ":(icase).factory").stdout:  # Engineering can commit a note that a checkout writes
+        raise HandoffError(f"git tracks a file under .factory/, so the note at {path} cannot be trusted")
+    raw = read_own(path, limit=4 << 20)
+    if raw is None:
+        raise HandoffError(f"{path} must be a regular file (not a symlink or pipe)")
+    return raw.decode("utf-8", "replace").strip()
+
+
 def render_brief(
     milestone: Dict[str, object],
     slug: str,
@@ -715,6 +731,7 @@ def render_brief(
     *,
     has_research: bool = False,
     has_answers: bool = False,
+    note: str = "",
 ) -> str:
     mid = milestone["id"]
     outcome = milestone["outcome"]
@@ -753,6 +770,8 @@ def render_brief(
         "8. Commit all changes cleanly and mark milestone state `delivered` only after all tests and ratchets pass.",
         f"9. If requirements are ambiguous, contradictory, or blocked by an external dependency/decision, write concrete options to `{HANDOFF_DIR}/{QUESTIONS_FILE}` and mark milestone state `needs-clarification` instead of guessing.",
     ]
+    if note:
+        lines += ["", "## Note from the Client", "", note]
     return "\n".join(lines) + "\n"
 
 
@@ -902,6 +921,20 @@ class MilestoneStore:
         self.save()
         return m
 
+    def _write_brief(self, m: Dict[str, object], requirements: List[str], rejected: bool) -> None:
+        """The brief is written anew each time, so the Client's note is added to each one."""
+        hd = handoff_dir(self.repo)
+        brief = render_brief(
+            m,
+            self.slug,
+            requirements,
+            rejected,
+            has_research=(hd / RESEARCH_FILE).is_file(),
+            has_answers=(hd / ANSWERS_FILE).is_file(),
+            note=client_note(self.repo, str(m["id"])),
+        )
+        atomic_write_text(hd / BRIEF_FILE, brief)
+
     def prepare_handoff(
         self,
         requirements: List[str],
@@ -915,16 +948,7 @@ class MilestoneStore:
         m["baseline"] = baseline
         m["state"] = "ready-for-engineering"
         self.data["accepted_count"] = len(self.done_ids())
-        hd = handoff_dir(self.repo)
-        brief = render_brief(
-            m,
-            self.slug,
-            requirements,
-            rejected=False,
-            has_research=(hd / RESEARCH_FILE).is_file(),
-            has_answers=(hd / ANSWERS_FILE).is_file(),
-        )
-        atomic_write_text(hd / BRIEF_FILE, brief)
+        self._write_brief(m, requirements, rejected=False)
         self.save()
         return m
 
@@ -951,15 +975,7 @@ class MilestoneStore:
         m["state"] = next_state
         if next_state == "ready-for-engineering":
             reqs = [str(r) for r in m.get("requirements", [])]  # type: ignore[union-attr]
-            brief = render_brief(
-                m,
-                self.slug,
-                reqs,
-                rejected=int(m.get("round", 1)) > 1,
-                has_research=(hd / RESEARCH_FILE).is_file(),
-                has_answers=True,
-            )
-            atomic_write_text(hd / BRIEF_FILE, brief)
+            self._write_brief(m, reqs, rejected=int(m.get("round", 1)) > 1)
         self.save()
         return m
 
@@ -1022,18 +1038,7 @@ class MilestoneStore:
             m["round"] = rnd + 1
             m["state"] = "rejected"
             reqs = [str(r) for r in m.get("requirements", [])]  # type: ignore[union-attr]
-            hd = handoff_dir(self.repo)
-            atomic_write_text(
-                hd / BRIEF_FILE,
-                render_brief(
-                    m,
-                    self.slug,
-                    reqs,
-                    rejected=True,
-                    has_research=(hd / RESEARCH_FILE).is_file(),
-                    has_answers=(hd / ANSWERS_FILE).is_file(),
-                ),
-            )
+            self._write_brief(m, reqs, rejected=True)
         self.save()
         return m
 
