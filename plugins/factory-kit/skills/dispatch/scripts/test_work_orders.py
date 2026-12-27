@@ -12,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import code_rules
 import handoff  # noqa: E402
 import work_orders as wo  # noqa: E402
 
@@ -205,6 +206,22 @@ class TextAndFolderTests(Repo):
         self.assertNotIn("f399.py", text)
         self.assertIn(wo.IMPOSSIBLE, text)
         self.assertNotIn("+" * 60_001, text)
+
+    def test_a_product_s_own_rules_replace_the_usual_ones(self) -> None:
+        self.put("01-parse.json", BUILD)
+        order = wo.read_orders(self.repo)[0][0]
+        text = wo.contractor_prompt(order, [], quality=("Functions have at most 20 lines.",))
+        self.assertIn(f"- {wo.RULES[-1]}\n- Functions have at most 20 lines.\n\n", text)
+        self.assertNotIn(wo.QUALITY[0], text)
+
+    def test_the_rules_add_at_most_40_words_to_an_order(self) -> None:
+        words_before = 27  # of the three lines of 1.2.1
+        layers = [{"name": name, "paths": [f"{name}/**"]} for name in ("routes", "services", "store", "extra")]
+        for given in ({}, {"layers": layers[:3]}, {"atomic": "web/src"}, {"layers": layers[:3], "atomic": "web/src"},
+                      {"layers": layers, "atomic": "web/src"}):
+            with self.subTest(given=sorted(given), layers=len(given.get("layers", ()))):
+                lines = code_rules.prompt_lines(code_rules.load_policy(json.dumps({"version": 1, **given})))
+                self.assertLessEqual(len(" ".join(lines).split()) - words_before, 40)
 
     def test_an_order_that_answers_with_text_is_not_told_how_to_give_it_back(self) -> None:
         for data in (REVIEW, DESIGN):

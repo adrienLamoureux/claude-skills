@@ -30,6 +30,7 @@ How to plan:
   edge cases. A slice that would need more than `high` is under-specified: split it or freeze
   more of it.
 - **Acceptance** is observable: a command output, a status code, a test name.
+- Say where each slice's code sits: layer, config module, middleware. Hosted parts: serverless or pay-as-you-go first, with cost per use and fixed monthly cost.
 - **Size per slice:** `max_lines`, the changed lines you expect including tests. A human
   reviews each slice; keep it under 400 lines, or split it.
 - Put every open question in Risks with the default you assumed. Do not stop to ask.

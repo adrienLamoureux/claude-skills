@@ -13,16 +13,18 @@ Subcommands:
   reject           <repo> (--verdict-file FILE | --reason TEXT)
   status           <repo> [--json]
   map              <repo>
+  allow            <repo> <key> --reason TEXT
+  set-quality      <repo> <file.json>
 
 Standard library only, Python 3.9+.
 """
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -56,10 +58,9 @@ from handoff import (  # noqa: E402
 )
 import agy_guard  # noqa: E402
 import work_orders  # noqa: E402
-from ratchets import append_quality_csv, check_ratchets, generate_map  # noqa: E402
+from quality_cmds import GIT_ID, add_parsers, dispatcher_holds, print_ratchets
+from ratchets import append_quality_csv, check_ratchets, generate_map, quality_base  # noqa: E402
 from verify_run import failure_lines, load_manifest, run_suite, run_verify, scenarios_root  # noqa: E402
-
-GIT_ID = ("-c", "user.name=factory-kit", "-c", "user.email=factory-kit@local")
 
 
 def _check_product_repo(repo: Path) -> Path:
@@ -79,19 +80,6 @@ def cmd_check_charter(a: argparse.Namespace) -> int:
     return 0
 
 
-def _dispatcher_holds(dest: Path) -> bool:
-    """True while a dispatcher has `dest`'s lock. A folder already moved or removed cannot be seen from here; the
-    dispatcher notices that itself."""
-    try:
-        with open(dest / ".factory" / "lock", "r", encoding="utf-8") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    except OSError:
-        return False
-    return False
-
-
 def cmd_init(a: argparse.Namespace) -> int:
     charter_src = Path(a.charter).expanduser().resolve()
     if not charter_src.is_file():
@@ -99,7 +87,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     charter_text = charter_src.read_text(encoding="utf-8")
     charter = parse_charter_text(charter_text)
     dest = Path(a.dest).expanduser().resolve()
-    if _dispatcher_holds(dest):
+    if dispatcher_holds(dest):
         raise HandoffError(f"a running dispatcher holds {dest}; pause it and wait for it to stop first")
     if dest.exists() and any(dest.iterdir()):
         raise HandoffError(f"destination is not empty: {dest}")
@@ -229,7 +217,6 @@ def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path, lock: Sequ
     mid = str(m["id"])
     rnd = int(m["round"])
     baseline = m.get("baseline") if isinstance(m.get("baseline"), dict) else {}
-    base_head = str(baseline.get("head") or "")
 
     tamper = check_tamper(repo, baseline)
     pkg_issues = validate_package_scripts(repo)
@@ -240,7 +227,7 @@ def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path, lock: Sequ
     except HandoffError as exc:
         app_error = str(exc)
 
-    ratchet = check_ratchets(repo, base_head)
+    ratchet = check_ratchets(repo, quality_base(m), m.get("quality_exceptions", ()))
     suite_ok, suite_lines = (True, [])
     if app is not None and app.suite:
         suite_ok, suite_lines = run_suite(repo, app.suite, lock=lock)
@@ -268,7 +255,7 @@ def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path, lock: Sequ
         "tamper": tamper,
         "package_issues": pkg_issues,
         "app_error": app_error,
-        "ratchets": {"ok": ratchet.ok, "violations": ratchet.violations, "metrics": ratchet.metrics},
+        "ratchets": asdict(ratchet),
         "suite": {"ok": suite_ok, "lines": suite_lines},
         "scenarios": {"ok": scenario_ok, "passed": scenario_passed, "failed_lines": scenario_failed},
     }
@@ -289,11 +276,7 @@ def _print_verify_text(summary: Dict[str, object]) -> None:
             print(f"  - {line}")
     if summary["app_error"]:
         print(f"app.json: {summary['app_error']}")
-    rat = summary["ratchets"]  # type: ignore[assignment]
-    if not rat["ok"]:  # type: ignore[index]
-        print("ratchets:")
-        for line in rat["violations"]:  # type: ignore[index]
-            print(f"  - {line}")
+    print_ratchets(summary["ratchets"])
     suite = summary["suite"]  # type: ignore[assignment]
     if not suite["ok"]:  # type: ignore[index]
         print("suite:")
@@ -427,7 +410,7 @@ def cmd_map(a: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="factory_tool.py", description="factory-kit Client contract CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
-
+    add_parsers(sub)
     cc = sub.add_parser("check-charter")
     cc.add_argument("charter")
     cc.set_defaults(fn=cmd_check_charter)

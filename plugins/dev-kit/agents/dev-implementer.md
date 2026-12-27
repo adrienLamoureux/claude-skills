@@ -25,6 +25,7 @@ Rules:
 - Run your slice's gates. If a gate is a whole-repo command that another in-progress slice
   could break, run the narrowest form that covers your paths (a single test file, a path
   filter) and say so.
+- Run the code-rules command you are given; fix each `blocking` line in your files. Start with plain functions; add a class or pattern only for a present need.
 - Never commit, push, stash, reset, checkout or switch branches. Never delete files you do not
   own. The orchestrator owns version control.
 - Two honest attempts at a failing gate, then stop and report what fails and why. If you have

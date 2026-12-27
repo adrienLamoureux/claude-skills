@@ -13,6 +13,7 @@ the memory; every agent starts cold and reads only what its brief names.
   rounds/<n>/<lane>.md  Action report per lane (runner)
   rounds/<n>/check.md   Observation: lane statuses, criteria measured, regressions (checker)
   rounds/<n>/review.md  judgement and verdict (judge)
+  base.txt              the commit at the brief's approval, for `campaign_tool.py quality` (tool)
   outcome.md            final report (judge, on a stop verdict)
   recap.md              brief résumé shown when the campaign ends (orchestrator, not an agent)
   resume.md             Where / Did / Needs at every stop, for a later session (orchestrator)

@@ -132,6 +132,32 @@ Read from the repo, never hard-coded: `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md
 workflows, package scripts, `Makefile`. A repo that states its gates in `AGENTS.md` or
 `CLAUDE.md` gets the most reliable plans.
 
+## Code rules
+
+`plan_tool.py quality <plan.md> <run-dir>` judges what changed since the run's base commit and
+names the slice of each finding; it exits 1 when something blocks. `implement` hands the command
+to every implementer and to the checker, `review` to the checker. Findings in files already dirty
+before the first wave are left out, as is the `.quality.json` rule when a slice of the approved
+plan owns that file. It reads Python, JavaScript and TypeScript, with no parser for the last two.
+
+| Measure | Blocks above |
+|---|---|
+| lines in a file | 500 |
+| lines in a function | 50; React component or hook 100; test function 80 |
+| complexity | 10 in Python, 15 in TypeScript and JavaScript |
+| parameters | 7 |
+| copied lines | 6 (blocks in product code, warns in tests) |
+
+Also blocked: import cycles, use of another module's private names, silencers, secrets, a broken
+declared layer, a change to `.quality.json`, a file that cannot be read. Magic numbers, outside
+URLs, environment reads outside the config module and a constant defined twice only warn. Only new
+or worsened code counts: old code over a limit may stay, not grow. A repo may add a tracked
+`.quality.json` (other limits, config modules, layers, an Atomic Design folder, copies kept
+identical on purpose).
+
+The checker is factory-kit's, copied byte for byte (`scripts/validate.sh` compares the copies).
+`python3 <plan-skill-dir>/scripts/code_rules.py limits` prints the limits.
+
 ## Safety
 
 - Parallel implementers share one working tree; `plan_tool.py check` refuses plans whose

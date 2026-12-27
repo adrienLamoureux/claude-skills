@@ -49,18 +49,22 @@ Launch with the Agent tool. Do not pass `model`. Pass `effort` as stated.
      root either way.
    - `OWN` below means `TOOL ownership <DIR>/plan.md --baseline <DIR>/baseline-dirty.txt
      --ignore <DIR>/`, and `SIZE` means `TOOL size <DIR>/plan.md <DIR>`.
+   - `QUALITY` means `TOOL quality <DIR>/plan.md <DIR>`: the code rules on what changed since
+     the base commit. Give agents the whole command as the code-rules command.
 3. **Waves.** For each wave from `check`, in order, in batches of at most `MAX_PARALLEL`
    (default 3):
    - Launch one `dev-kit:dev-implementer` per slice, all in the same message so they run in
-     parallel. Brief: plan path, slice id, report path `<DIR>/slices/<id>.md`.
+     parallel. Brief: plan path, slice id, report path `<DIR>/slices/<id>.md`, and the
+     `QUALITY` command.
    - When all have replied, launch one `dev-kit:dev-checker` with scope = the slices of the
-     wave, their gates, the `OWN` and `SIZE` commands, and report path `<DIR>/checks/wave-<n>.md`.
+     wave, their gates, the `OWN`, `SIZE` and `QUALITY` commands, and report path
+     `<DIR>/checks/wave-<n>.md`.
    - **Fail →** relaunch the implementer of each failing slice with the checker's failure
      lines for that slice (fix mode), then re-check. At most two fix rounds per wave; then
      stop and report with a decision card. A blocker that needs another slice's paths or a
      contract change → stop with a decision card: the plan must change (`/dev-kit:plan`).
 4. **Integrate.** After the last wave, launch `dev-kit:dev-checker` with scope `integration`,
-   the manifest's `integration_gates`, the `OWN` and `SIZE` commands, and
+   the manifest's `integration_gates`, the `OWN`, `SIZE` and `QUALITY` commands, and
    `<DIR>/checks/integration.md`.
    Failures get the same fix loop, attributed by the checker.
 5. **Report** in at most 12 lines: regressions and failing gates first, then slices done,
@@ -70,7 +74,8 @@ Launch with the Agent tool. Do not pass `model`. Pass `effort` as stated.
 
 When the argument says `fix`, or `<DIR>/review.md` has verdict `changes-required` newer than
 the last implement run: group its Must-fix findings by the slice id each is tagged with, launch
-one implementer per affected slice with the findings as its brief (effort `high`), then step 4.
+one implementer per affected slice with the findings as its brief (effort `high`) and the
+`QUALITY` command, then step 4.
 A `blocked` verdict goes back to `/dev-kit:plan`, not here. After two review → fix cycles on
 the same plan, stop and hand the decision to the user with a decision card.
 

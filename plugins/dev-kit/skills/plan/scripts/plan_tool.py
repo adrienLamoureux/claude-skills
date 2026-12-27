@@ -25,6 +25,10 @@
       max_lines x F (default 1.5) is listed in "over": a warning for the checker's report, not
       a failure, so the exit code is 0 unless the tool itself fails.
 
+  plan_tool.py quality <plan.md> <run-dir>
+      New and worsened code since <run-dir>/base.txt that breaks the code rules (code_rules.py),
+      each finding with its slice. Exit 1 when something blocks.
+
   plan_tool.py baseline <plan.md> <run-dir>
       First run only: write <run-dir>/base.txt (HEAD) and <run-dir>/baseline-dirty.txt (files
       already changed before any slice ran). Later runs leave both untouched. Reports dirty
@@ -489,8 +493,20 @@ def branch(path: Path, name: str | None) -> int:
 
 # ---------------------------------------------------------------- main
 
+def quality(plan: Path, run_dir: Path) -> int:
+    manifest, err = read_manifest(plan.read_text(encoding="utf-8"))
+    if err:
+        return emit({"ok": False, "errors": [err]})
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+    from plan_quality import judge
+    owners = [(s["id"], [glob_regex(p) for p in s.get("owns", [])]) for s in manifest["slices"]]
+    return emit(judge(repo_root(), run_dir, repo_prefix(run_dir), owners))
+
+
 def main(argv: list[str]) -> int:
     try:
+        if len(argv) == 3 and argv[0] == "quality":
+            return quality(Path(argv[1]), Path(argv[2]))
         return run(argv)
     except GitError as exc:
         return emit({"ok": False, "errors": [str(exc)]})

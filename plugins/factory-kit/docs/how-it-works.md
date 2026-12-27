@@ -1,6 +1,6 @@
-# How `factory-kit` 1.2.1 works
+# How `factory-kit` 1.3.0 works
 
-`factory-kit` 1.2.1 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.3.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.2.1 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.3.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -82,10 +82,16 @@ flowchart LR
    - `scenarios`: `Claude Code` (Sonnet, medium) writes at most 12 hidden acceptance scripts into `<repo>.scenarios/<mid>/`; a refused manifest is retried once.
      With the check reader on (off by default), `Vibe` then reads those checks once against the spec, and after doubts `Claude Code` (Sonnet) corrects or dismisses each. It is skipped when the reader is off or Vibe cannot be asked, and it never holds the run: on a failure the checks as written are handed over. The one exception: checks that cannot be restored stop the step. A correction that changes the set of scenarios is undone. Details: "Check Reading" in [protocol.md](protocol.md).
    - `ready-for-engineering` / `rejected`: invokes the external Engineering Orchestrator (`agy`) as a single opaque call (in `headless` mode) or pauses with the brief path (in `interactive` mode).
-   - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets, full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
+   - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets ("Code Rules" in [protocol.md](protocol.md): only new or worsened code fails; `allow` excuses one finding), full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
 3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
 4. **The run also stops** if its repo folder or private record is replaced while it runs, and writes nothing more.
 5. **Human wakes up only for** `needs-user`, `step-failed` or `done`. A hold needs nobody: it is notified as `hold`, and `resumed` when it ends.
+
+## Code Rules
+
+A script judges the code, no model. `verify` compares the delivery with the milestone's `quality_base`, the commit of its first handoff, which an answered question does not move. Each work order is compared with `HEAD` before its commit, and Vibe is told the product's limits in the order.
+
+The limits come from the checker, changed for one product by its optional `.quality.json` (`set-quality`, between milestones). A finding the Client holds for wrong or not worth it is excused with `allow`. Both are kept in `.factory/record.json`, and each accepted milestone adds a row to `.handoff/quality.csv`. Fields, format and columns: "Code Rules" in [protocol.md](protocol.md).
 
 ## Who Works (fixed rules, no model)
 

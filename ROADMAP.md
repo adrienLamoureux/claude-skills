@@ -313,6 +313,28 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       read-only, export fields and cost.
 - [ ] Measure AGY Gemini's week per milestone with orders against 10.6% without.
 
+## Quality guardrails
+
+factory-kit 1.3.0, craft-kit 0.6.0 (in `antigravity-skills`), dev-kit 1.6.0, campaign-kit 0.6.0.
+
+- [x] Built and tested, not installed: one checker (`code_rules.py` and its five modules), copied
+      byte for byte into the four kits, with one table of limits. It blocks files over 500 lines,
+      functions over 50 (React components and hooks 100, test functions 80), complexity over 10 in
+      Python and 15 in JavaScript and TypeScript, more than 7 parameters, 6 copied lines in product
+      code (a warning in tests), import cycles, private names of another module, silencers,
+      secrets, layers, `.quality.json` changes and unreadable files. Magic numbers, outside URLs,
+      environment reads and twice-defined constants only warn. Only new or worsened code counts.
+- [x] Wired: factory-kit's verify, Vibe's orders and the Client's exceptions; craft-kit's check;
+      `plan_tool.py quality` and `campaign_tool.py quality`; one line or two in each role's prompt.
+- [x] Trial on Bridge before anything was wired: 135 blocking findings in its present code, and all
+      four accepted milestones would have been stopped. Seven rules had no finding on real code, so
+      they are untested there: file length, silencer, secret, layer, policy, unreadable and outside
+      URL. Product copied blocks gave one false alarm in two findings: watch the next milestone.
+- [ ] Do not install before Bridge m5 is accepted. factory-kit and craft-kit are then installed
+      together, by the user.
+- [ ] A warning may start to block after one accepted milestone with at most 1 false alarm in 10:
+      one word in the table (`RULES` in `code_policy.py`, then every copy).
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

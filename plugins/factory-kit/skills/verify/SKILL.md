@@ -20,7 +20,11 @@ Evaluate the Engineering Orchestrator's delivery objectively without assuming ho
 4. If `verify` exited `0`, the tree is clean, and `delivery.md` (plus functional UX on UI milestones) satisfies `docs/spec.md`:
    `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py accept <repo> --note "<brief summary>"`
    This regenerates `docs/map.md`, appends `.handoff/quality.csv`, writes `ACCEPTED` in `.handoff/verdict.md`, commits with `Factory-Accepted: <mid>`, and advances to the next milestone.
-5. Otherwise, write concise observable feedback to `<repo>/.handoff/verdict.md` (ONLY `SCENARIO:` failure lines, tamper violations, ratchet violations, and observable spec/UX gaps — never scenario source or paths), then run:
+   Mark each warning of `last-verify.json` (`ratchets.warnings`) true or false in the note; a warning fails nothing.
+5. If a ratchet finding is wrong or not worth fixing, excuse it with its key, the part before ` (line`, then verify again:
+   `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py allow <repo> "<key>" --reason "<why>"`
+   It takes only a finding that blocks now, never a changed `.quality.json`, and holds while the value is no higher. It refuses while a dispatcher holds the repo: pause it first.
+6. Otherwise, write concise observable feedback to `<repo>/.handoff/verdict.md` (ONLY `SCENARIO:` failure lines, tamper violations, ratchet violations, and observable spec/UX gaps — never scenario source or paths), then run:
    `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py reject <repo> --verdict-file <repo>/.handoff/verdict.md`
    Or pass `--reason "<summary>"` to auto-generate the verdict from `last-verify.json`.
 

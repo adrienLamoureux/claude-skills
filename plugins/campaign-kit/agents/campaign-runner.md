@@ -16,6 +16,7 @@ Rules:
   next move, not you.
 - **Code lanes edit only the paths their action `owns`.** A needed change elsewhere is a
   surprise to report, not a change to make.
+- Code lanes: run the code-rules command you are given and fix every `blocking` line in your paths. Prefer plain functions; add a pattern only for a present need.
 - **Guardrails are hard limits.** Any outward-facing action (push, deploy, publish, send a
   message, open a PR, purchase, delete data, change account or system settings) is allowed only
   if `guardrails.outward_actions_allowed` names it. Otherwise mark the lane `needs-human` and
