@@ -53,6 +53,10 @@ argument is a new objective. Then repeat:
 | `fix-round`, `fix-check`, `fix-review` | send the tool's `errors` to the agent that wrote the file (judge for plans and reviews, checker for checks) and ask it to fix them |
 | `done` | final recap (below) and stop |
 
+   A step skill is one pass of this loop. When it is done, your next action is `TOOL next`
+   (back to 1), never a report or the end of your turn: the turn ends only at `done` or at a
+   stop in 3. The step skills' reports and "stop" lines are for their use on their own.
+
 2. After each review, give the user a two-line progress note (verdict; criteria now vs
    target), then go on unless a checkpoint needs them.
 3. Stop and wait for the user whenever a step has `needs_user: true`, a verdict is

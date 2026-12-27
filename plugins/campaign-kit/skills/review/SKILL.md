@@ -45,19 +45,22 @@ so routine rounds stay cheap.
      `campaign-kit:campaign-strategist` (effort `high`) asking only for `rounds/1/plan.md`.
      Later rounds: relaunch the judge for round `n-1` asking only for `rounds/<n>/plan.md`
      (effort `medium`).
-   - anything else → say which skill runs it and stop.
+   - anything else → in `campaign`'s loop, act on it as the loop says; on its own, say which
+     skill runs it and stop.
 2. **Judge.** Launch `campaign-kit:campaign-judge` with: `DIR`, round `n`, rounds left
    (`max_rounds - n`), `FORMATS`, the check command `TOOL check <DIR>`, and final mode if
    asked or routed.
-3. **Relay** (skip on a stop verdict or in final mode: step 5's recap replaces it) in at most
-   10 lines: verdict and reason; each criterion `baseline → now → target`
-   (`TOOL status <DIR>` gives the table cheaply); next round's actions, or the stop reason;
-   anything the user must decide or do.
+3. **Relay** (skip on a stop verdict or in final mode: step 5's recap replaces it; in
+   `campaign`'s loop, its two-line progress note replaces it) in at most 10 lines: verdict
+   and reason; each criterion `baseline → now → target` (`TOOL status <DIR>` gives the table
+   cheaply); next round's actions, or the stop reason; anything the user must decide or do.
 4. **Checkpoint.** `TOOL next <DIR>` again:
    - `approve-round` with `needs_user: true` (a pivot, or autonomy `checkpoint-each-round`) →
      ask the user with a decision card (below) to approve the next round; on yes,
      `TOOL approve <DIR> round <n>`.
-   - `approve-round` with `needs_user: false` → approve it and say so.
+   - `approve-round` with `needs_user: false` → approve it and say so in one line. In
+     `campaign`'s loop, do not end your turn: your next action is `TOOL next <DIR>`
+     (`execute`).
    - `done` → step 5 first. Then, with `final: stop-blocked`, put each `needs_user` item from
      the review manifest to the user, one decision card each; once resolved, the campaign
      continues with a new round plan (judge) or a brief change (interview). Otherwise offer

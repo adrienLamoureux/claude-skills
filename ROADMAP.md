@@ -73,6 +73,14 @@ research) run as a resumable ReAct loop with measurable done criteria.
       attempt even with failing cases in hand; otherwise leave it as documentation.
 - [ ] `/goal`: a long campaign (6+ lanes, 4+ rounds) where a turn is likely to end early.
 - [ ] Run the judge's "sharper Sonnet task first" rule on the escalate fixture with `--runs 3`.
+- [x] 0.5.1: in unattended mode the loop ended its turn after round 1's check (2 of 2 blackbox
+      runs on 2026-12-12). The main session took `execute`'s step 5 report and "stop" as the
+      end of the turn. Now `execute` and `review` say that inside `campaign`'s loop the next
+      action is `TOOL next`, with no report and no turn end. The report applies only when the
+      skill runs on its own, and the loop says a step skill is one pass. Re-run
+      (`--fixture blackbox --runs 2`): 2 of 2 `stop-done`, acceptance 36/36, USD 1.36 and 1.16.
+- [ ] `review` step 5 (recap) has no `done` condition: one 0.5.1 run wrote `recap.md` after a
+      `continue` verdict, then overwrote it at the end.
 
 ## Human attention — `focus-kit` 0.1.0, dev-kit 1.4.0, campaign-kit 0.4.0, docs-kit 1.1.0
 
