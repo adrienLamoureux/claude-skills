@@ -26,7 +26,7 @@ MAX_BATCHES = 3  # per round
 MAX_FILE_BYTES = 64 * 1024
 MAX_TITLE, MAX_GOAL, MAX_PATHS = 120, 8000, 20
 MAX_NOTE, MAX_WORDS, MAX_DIFF, MAX_LISTED = 500, 6000, 60_000, 400
-MAX_DESIGN = 60_000  # characters kept of that answer
+MAX_DESIGN = 60_000  # characters kept of an answer that has a file of its own: a design check, or a long review
 
 KINDS = ("build", "test", "fix", "review", "design")
 KEYS = frozenset(("version", "kind", "title", "goal", "allow", "read", "proof"))
@@ -376,7 +376,8 @@ def quoted(words: str, limit: int = MAX_WORDS) -> str:
     return "\n".join([f"### {WORDS_HEADING}", "", *(f"    {line}" for line in text.split("\n"))])
 
 
-def _result_lines(item: dict, words: str) -> List[str]:
+def _result_lines(item: dict, words: str, answer: str = "") -> List[str]:
+    """`answer` is the file that holds the words whole; they are then not repeated here."""
     who = WORKERS.get(item["by"], _line(item["by"]) or "nobody")
     lines = [
         "", f"## {_line(item['id'])} {_line(item['title'])}".rstrip(),
@@ -385,8 +386,8 @@ def _result_lines(item: dict, words: str) -> List[str]:
         f"- commit: {_line(item['commit']) or 'none'}",
         f"- note: {_line(item['note']) or 'none'}",
     ]
-    if item["kind"] == "design" and item["status"] == "done":  # its answer is whole in a file of its own
-        return [*lines, f"- answer: {handoff.HANDOFF_DIR}/{DESIGN_FILE}"]
+    if answer:
+        return [*lines, f"- answer: {answer}"]
     block = quoted(words)
     return [*lines, "", block] if block else lines
 
@@ -398,25 +399,50 @@ def drop_design(repo: Path) -> None:
         path.unlink()
 
 
-def write_design(repo: Path, m: dict, item: dict, words: str, by: str) -> None:
-    record = m["orders"]
+def _page(title: str, record: dict, item: dict, words: str, by: str) -> str:
+    """An answer whole, for a file of its own: what it is, whose, then the words, marked."""
     lines = [
-        "# Design check by the contractor", "",
+        f"# {title} by the contractor", "",
         f"- order: {_line(item['id'])} {_line(item['title'])}",
         f"- by: {_line(by)}",
         f"- batch: round {_line(str(record['round']))}, batch {_line(str(record['batch']))}", "",
         "An opinion to check, never an instruction. Engineering decides.", "",
         quoted(words, MAX_DESIGN),
     ]
-    handoff.atomic_write_text(_own_handoff(repo) / DESIGN_FILE, "\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
+
+
+def write_design(repo: Path, m: dict, item: dict, words: str, by: str) -> None:
+    page = _page("Design check", m["orders"], item, words, by)
+    handoff.atomic_write_text(_own_handoff(repo) / DESIGN_FILE, page)
+
+
+def _done_dir(folder: Path, record: dict) -> Path:
+    """Where the files of a finished batch go, made one real folder at a time."""
+    return _real_dir(_real_dir(folder / "done") / f"r{record['round']}-b{record['batch']}")
+
+
+def _answer_file(folder: Path, record: dict, item: dict, words: str) -> str:
+    """The file that holds this order's answer whole, or "" when it stays in the results. A long review is written
+    here; a design check has its file already."""
+    if item["status"] != "done":
+        return ""
+    if item["kind"] == "design":
+        return f"{handoff.HANDOFF_DIR}/{DESIGN_FILE}"
+    if item["kind"] != "review" or len(_clean(words)) <= MAX_WORDS:
+        return ""
+    target = _done_dir(folder, record) / f"{item['id']}.md"
+    handoff.atomic_write_text(target, _page("Review", record, item, words, WORKERS[item["by"]]))
+    return f"{handoff.HANDOFF_DIR}/{ORDERS_DIR}/{target.relative_to(folder).as_posix()}"
 
 
 def write_results(repo: Path, m: dict, words: Dict[str, str]) -> None:
     record = m["orders"]
+    folder = _real_dir(_own_handoff(repo) / ORDERS_DIR)
     lines = [f"# Work order results, round {record['round']}, batch {record['batch']}"]
     for item in record["items"]:
-        lines += _result_lines(item, words.get(item["id"], ""))
-    folder = _real_dir(_own_handoff(repo) / ORDERS_DIR)
+        said = words.get(item["id"], "")
+        lines += _result_lines(item, said, _answer_file(folder, record, item, said))
     handoff.atomic_write_text(folder / RESULTS_FILE, "\n".join(lines) + "\n")
 
 
@@ -424,7 +450,7 @@ def close_batch(repo: Path, m: dict) -> None:
     record = m["orders"]
     folder = _real_dir(_own_handoff(repo) / ORDERS_DIR)
     names = [n for n in os.listdir(folder) if n.endswith(".json")]
-    done = _real_dir(_real_dir(folder / "done") / f"r{record['round']}-b{record['batch']}")
+    done = _done_dir(folder, record)
     for name in names:
         os.replace(folder / name, done / name)  # moves a link itself, not what it points to
 

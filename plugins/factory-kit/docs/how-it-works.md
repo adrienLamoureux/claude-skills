@@ -1,6 +1,6 @@
-# How `factory-kit` 1.2.0 works
+# How `factory-kit` 1.2.1 works
 
-`factory-kit` 1.2.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.2.1 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.2.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.2.1 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]

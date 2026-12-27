@@ -1,6 +1,8 @@
 """Unit tests for handoff.py (factory-kit 1.0.0 black-box Client <-> Engineering contract)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -259,6 +261,76 @@ class HandoffTests(unittest.TestCase):
             self.assertIn(".handoff/research.md", brief2)
             for forbidden in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor", "architecture.md", "design-review.md"):
                 self.assertNotIn(forbidden, brief2)
+
+    def _product(self) -> "tuple[Path, handoff.MilestoneStore]":
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name).resolve() / "prod"
+        _init_repo(repo)
+        (repo / "docs").mkdir(parents=True)
+        (repo / "docs/charter.md").write_text(SAMPLE_CHARTER, encoding="utf-8")
+        (repo / "docs/spec.md").write_text("# Spec\n- **R1**: works\n", encoding="utf-8")
+        _commit_all(repo)
+        return repo, handoff.MilestoneStore.init(repo, handoff.parse_charter_text(SAMPLE_CHARTER), max_rounds=3)
+
+    def test_a_client_note_stays_in_every_brief_of_its_milestone_only(self) -> None:
+        repo, store = self._product()
+        baseline = handoff.snapshot_baseline(repo)
+        brief, note = handoff.handoff_dir(repo) / handoff.BRIEF_FILE, repo / ".factory/note-m1.md"
+        note.write_bytes(b"\nAsk before you drop a column. \xff\n\n")
+        section = "\n## Note from the Client\n\nAsk before you drop a column. \ufffd\n"
+        steps = (lambda: store.prepare_handoff(["R1"], baseline), lambda: store.record_answers("# A\n"),
+                 lambda: store.reject("no"))
+        for step in steps:
+            brief.unlink(missing_ok=True)
+            step()
+            text = brief.read_text(encoding="utf-8")
+            self.assertTrue(text.endswith(section), text)
+            self.assertEqual(text.count("Ask before"), 1)
+        self.assertEqual(store.current()["round"], 2)
+
+        store.accept()
+        store.prepare_handoff(["R1"], baseline)
+        self.assertNotIn("Note from the Client", brief.read_text(encoding="utf-8"))
+
+    def test_the_client_note_is_no_tampering_and_a_link_is_refused(self) -> None:
+        repo, store = self._product()
+        baseline = handoff.snapshot_baseline(repo)
+        note = repo / ".factory/note-m1.md"
+        for text in ("Added.\n", "Edited.\n"):
+            note.write_text(text, encoding="utf-8")
+            self.assertEqual(handoff.check_tamper(repo, baseline), [])
+        for name in ("other.md", "note-x.md"):
+            (repo / ".factory" / name).write_text("x\n", encoding="utf-8")
+        self.assertEqual(handoff.check_tamper(repo, baseline),
+                         [f"added protected agent config: .factory/{name}" for name in ("note-x.md", "other.md")])
+        note.unlink()
+        os.symlink(repo / "docs/spec.md", note)
+        with self.assertRaisesRegex(handoff.HandoffError, "must be a regular file"):
+            store.prepare_handoff(["R1"], baseline)
+
+    def test_a_client_note_is_refused_while_git_tracks_a_file_in_factory(self) -> None:
+        repo, store = self._product()
+        (repo / ".factory/note-m1.md").write_text("Use SQLite.\n", encoding="utf-8")
+        blob = handoff.git(repo, "hash-object", "-w", ".factory/note-m1.md").stdout.strip()
+        for name in (".factory/note-m1.md", ".Factory/Note-M1.md"):
+            self.assertEqual(handoff.client_note(repo, "m1"), "Use SQLite.")  # untracked, as the Client writes it
+            handoff.git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+            handoff.git(repo, "commit", "-q", "-m", "a note of Engineering's")
+            handoff.git(repo, "update-index", "--skip-worktree", name)
+            with self.assertRaisesRegex(handoff.HandoffError, "git tracks a file under .factory/"):
+                store.prepare_handoff(["R1"], handoff.snapshot_baseline(repo))
+            handoff.git(repo, "update-index", "--force-remove", name)
+
+    def test_answer_says_where_a_note_for_the_brief_goes(self) -> None:
+        repo, store = self._product()
+        store.prepare_handoff(["R1"], handoff.snapshot_baseline(repo))
+        store.mark_state("needs-clarification")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(factory_tool.main(["answer", str(repo), "--text", "Use JSON."]), 0)
+        self.assertIn(f"brief: {handoff.handoff_dir(repo) / handoff.BRIEF_FILE} (written again; a note that must "
+                      "stay in it goes in .factory/note-m1.md)\n", out.getvalue())
 
     def test_git_ignores_programs_named_in_the_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

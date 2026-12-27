@@ -257,7 +257,7 @@ def _read(step: _Step) -> bool:
     argv = [*hold.supervised(flag), *guard, *contractor._command(reader, here, os.path.abspath(program), "review")]
     started = step.begin(READING, "Vibe is reading the checks")
     with hold.flagged(ctx.stop, flag):
-        proc = ctx.run(argv, here.copy, env, cfg["time_limit_s"] + contractor.SESSION_MARGIN_S)
+        proc = ctx.run(argv, here.copy, env, staffing.order_time_limit(cfg, "review") + contractor.SESSION_MARGIN_S)
     ctx.guard()
     return _judge(step, here, proc, started)
 
