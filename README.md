@@ -103,6 +103,24 @@ advisor.
 - Agents write detail to files and reply in at most 80-150 words; the campaign checker carries
   its manifest format inline instead of reading `formats.md` every round.
 
+## Code rules
+
+One checker, identical in `factory-kit`, `craft-kit`, `dev-kit` and `campaign-kit`, judges new and
+changed Python, JavaScript and TypeScript. Old code over a limit may stay, not grow.
+
+| Measure | Blocks above |
+|---|---|
+| lines in a file | 500 |
+| lines in a function | 50; React component or hook 100; test function 80 |
+| complexity | 10 in Python, 15 in TypeScript and JavaScript |
+| parameters | 7 |
+| copied lines | 6 (blocks in product code, warns in tests) |
+
+It also blocks import cycles, private names of another module, silencers, secrets, broken declared
+layers, a changed `.quality.json` and unreadable files; it only warns on magic numbers, outside
+URLs, environment reads outside the config module and a constant defined twice. It makes code
+cheaper to change, not less buggy. Details: the kit READMEs; status: `ROADMAP.md`.
+
 ## The human side — `focus-kit`
 
 Agents scale; the person who reads, decides and checks does not. Both families are built to
@@ -130,14 +148,14 @@ There are **7 active custom kits** across two repositories (`claude-skills` and 
 
 - **Tier 1 — One ticket:** `dev-kit` (`Claude Code`, human-in-the-loop plan → implement → review).
 - **Tier 2 — One open-ended goal:** `campaign-kit` (`Claude Code`, ReAct rounds until measurable criteria pass).
-- **Tier 3 — Autonomous product Factory:** `factory-kit` 1.2.1 (`Claude Code` Client/PM/QA/Judge + outer loop) paired with `antigravity-skills/plugins/craft-kit` (`AGY-Gemini` Orchestrator as sole Engineering Lead + `AGY-Claude` Staff Reviewer), with `Vibe` as an optional contractor (its work orders need craft-kit 0.4.0 and design orders 0.5.0, neither released yet). Before switching it on: keep pay-as-you-go off at Mistral and sign Vibe in with your Mistral plan, not with an API key; a product's code goes there only once switched on for it (`plugins/factory-kit/README.md`).
+- **Tier 3 — Autonomous product Factory:** `factory-kit` 1.3.0 (`Claude Code` Client/PM/QA/Judge + outer loop) paired with `antigravity-skills/plugins/craft-kit` (`AGY-Gemini` Orchestrator as sole Engineering Lead + `AGY-Claude` Staff Reviewer), with `Vibe` as an optional contractor (its work orders need craft-kit 0.4.0 and design orders 0.5.0, neither released yet). Before switching it on: keep pay-as-you-go off at Mistral and sign Vibe in with your Mistral plan, not with an API key; a product's code goes there only once switched on for it (`plugins/factory-kit/README.md`).
 - **Utility kits (all in `claude-skills`):** `focus-kit` (attention & inbox), `docs-kit` (twin HTML + MD docs), `career-kit` (résumés).
 
 ```mermaid
 flowchart TB
     Human["Human (approves docs/charter.md, monitors focus-kit inbox & Run Panel)"]
 
-    subgraph CS["claude-skills — factory-kit 1.2.1 (Claude Code, Claude Pro)"]
+    subgraph CS["claude-skills — factory-kit 1.3.0 (Claude Code, Claude Pro)"]
         PM["factory-pm (Opus): writes behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): writes hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel (autonomous outer loop)"]

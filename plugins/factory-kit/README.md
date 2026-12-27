@@ -1,4 +1,4 @@
-# factory-kit (1.2.1)
+# factory-kit (1.3.0)
 
 Autonomous Factory control plane for `Claude Code`:
 
@@ -11,7 +11,7 @@ Autonomous Factory control plane for `Claude Code`:
 ```mermaid
 flowchart TB
     Human["Human (approves charter, resolves needs-user, Run Panel / inbox)"]
-    Client["factory-kit 1.2.1 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
+    Client["factory-kit 1.3.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
     Handoff[".handoff/ (research, questions/answers, brief, app, delivery, ux-evidence, verdict)"]
     Eng["craft-kit (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
 
@@ -22,6 +22,10 @@ flowchart TB
     Handoff --> Client
     Handoff -->|"work orders, run by the script"| Vibe["Vibe (contractor, optional)"]
 ```
+
+## Code rules
+
+One checker, `code_rules.py`, judges what each delivery and each work order adds or worsens: size, complexity, copies, private names, import cycles, secrets and declared layers. Old code is left alone. `factory_tool.py allow <repo> "<key>" --reason` excuses a finding; `set-quality <repo> <file.json>` sets a product's `.quality.json` between milestones. Limits: `code_rules.py limits`. Details: "Code Rules" in [docs/protocol.md](docs/protocol.md).
 
 ## Before you switch the contractor on
 

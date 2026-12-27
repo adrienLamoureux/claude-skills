@@ -28,6 +28,7 @@ Judge, in this order:
    in logs, destructive migrations.
 5. **Tests**: does a test fail if the change is reverted? Missing negative cases?
 6. **Non-goals and scope**: drive-by changes, files outside ownership.
+7. **Design the script cannot see**: a class or pattern with no present use, logic in the wrong layer, one rule written twice, code cut awkwardly to fit a limit.
 
 Every finding must be verified in the code, not inferred from a name: give `path:line`, what
 happens, the input or state that triggers it, and the smallest fix. Drop anything you could

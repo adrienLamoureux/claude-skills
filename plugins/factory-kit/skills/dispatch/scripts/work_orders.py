@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Sequence, Set, Tuple
 
+import code_rules
 import handoff
 from staffing import MAX_ATTEMPTS, READ_ONLY  # attempts per order
 
@@ -48,11 +49,7 @@ RULES = (
     "`review` and `design` change nothing.",
     "`build`, `test` and `fix` change at least one file; a `review` or `design` order answers with text.",
 )
-QUALITY = (
-    "New files have at most 400 lines.",
-    "Python functions have a complexity of at most 10.",
-    "No silencers: no `noqa`, `type: ignore`, `eslint-disable`, `ts-ignore` or skipped test.",
-)
+QUALITY = code_rules.prompt_lines()  # a product's own are passed to contractor_prompt()
 OFFER = """# A contractor is offered
 
 ## What it may get
@@ -305,7 +302,8 @@ def _section(title: str, lines: Sequence[str]) -> str:
     return "\n".join([f"## {title}", *(f"- {line}" for line in lines)])
 
 
-def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff: str = "") -> str:
+def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff: str = "",
+                      quality: Sequence[str] = QUALITY) -> str:
     review = order.kind in READ_ONLY
     task = "Change no file: answer with your findings as text." if review else "Do it by editing files."
     listed = [_clean(p, "") for p in tracked]
@@ -321,7 +319,7 @@ def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff:
     ]
     if order.proof:
         parts.append(f"## Proof\nA script runs this command after you finish, and it must pass:\n{order.proof}")
-    parts.append(_section("Rules (one broken rule refuses the whole attempt)", RULES + QUALITY))
+    parts.append(_section("Rules (one broken rule refuses the whole attempt)", (*RULES, *quality)))
     if not review:
         parts.append(f"## If the order cannot be done\n{IMPOSSIBLE}")
     if earlier:

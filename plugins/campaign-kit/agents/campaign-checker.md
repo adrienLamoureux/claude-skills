@@ -25,6 +25,7 @@ a check cannot run (missing tool, needs credentials, ambiguous procedure), set
    procedure, every round, so numbers are comparable.
 3. **Regressions.** Anything that got worse versus the last round's check or the baseline,
    and any change outside a lane's owned paths (`git status` for code lanes).
+   For code lanes also run the code-rules command you are given: each new `blocking` line is a regression.
 4. **Needs human eyes.** At most three claims or deliverables you could not settle by a
    command or a file check (prose quality, a research conclusion, a design choice, a test
    that may assert the wrong thing), each `` `path` — <the question a person must answer> ``.

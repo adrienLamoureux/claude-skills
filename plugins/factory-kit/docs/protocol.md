@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.2.1)
+# `.handoff/` Protocol (`factory-kit` 1.3.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -19,8 +19,9 @@
 |---|---|---|
 | `docs/charter.md` | Client (approved) | Goal, non-goals, kill criteria, `json charter` block with stack & milestones |
 | `docs/spec.md` | Client (PM/BA) | Behavioral requirements (`R1..Rn`), public interface, edge cases, UX journeys, non-goals |
+| `.quality.json` | Client (`factory_tool.py set-quality`, optional), tracked in git | The product's own code rules ("Code Rules") |
 | `docs/map.md` | Script (`factory_tool.py`) | Auto-generated repo map (modules, public symbols, line counts, max 150 lines) |
-| `.handoff/milestone.json` | Copy for Engineering, which may change only `state` | Current milestone, state, round, requirements, `accepted_count`, tamper baseline |
+| `.handoff/milestone.json` | Copy for Engineering, which may change only `state` | Current milestone, state, round, requirements, `accepted_count`, tamper baseline, `code_rules_sha`, `quality_base`, `quality_exceptions` |
 | `.factory/record.json` | Client, private | The record that counts; `.handoff/milestone.json` is written from it |
 | `.handoff/research-brief.md` | Client (`request-research`, optional) | Pre-spec technical research questions and guardrails |
 | `.handoff/research.md` | Engineering (optional) | Verified API/dataset/pattern findings, mock strategy, open product choices |
@@ -33,8 +34,8 @@
 | `.handoff/ux-evidence/` | Engineering (UI only) | Captured screenshots, console/network logs, and a11y snapshot |
 | `.handoff/ux-review.md` | Engineering (UI only) | Engineering technical UI/a11y self-review (`READY` / `FIX-FIRST`) |
 | `.handoff/verdict.md` | Client (`accept`/`reject`) | `ACCEPTED` or `REJECTED` with observable `SCENARIO:` lines and ratchet findings |
-| `.handoff/last-verify.json` | Script (`verify`) | Filtered verification report (no hidden scenario source or paths) |
-| `.handoff/quality.csv` | Script (`accept`) | Per-milestone numeric quality trend |
+| `.handoff/last-verify.json` | Script (`verify`) | Filtered verification report (no hidden scenario source or paths); `ratchets` holds `ok`, `violations`, `metrics` and `warnings` |
+| `.handoff/quality.csv` | Script (`accept`) | Per-milestone numeric quality trend ("Code Rules") |
 | `.handoff/contractor.md` | Script (`dispatcher`) | Exists only while a contractor is offered: its existence **is** the offer. What it may get, the order format, the rules, batches left in this round |
 | `.handoff/work-orders/<nn>-<slug>.json` | Engineering (optional) | One work order each, at most 8 files of 64 KB |
 | `.handoff/work-orders/results.md` | Script | Per order: id, title, status, who, commit and note. Anything the contractor wrote, printed or named is under a "not checked" heading; a long review is in a file of its own, named on an `- answer:` line |
@@ -43,6 +44,48 @@
 | `.handoff/design-review.md` | Script (a `design` order that ends `done`); Engineering may add to it or write its own | The whole answer to a design check |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
 | `<repo>.logs/checks/` | Script (check reader, only with its consent) | Outside the repo: the reading's folder, a copy of the checks, progress, doubts and answer ("Check Reading") |
+
+## Code Rules
+
+`code_rules.py` judges code with one table of limits, printed by `code_rules.py limits` and the same in every kit. Only new or worsened code breaks a rule. `verify` fails on a blocking finding and shows warnings, which fail nothing. A work order gets the same check before its commit, and the contractor is told the product's limits.
+
+**Old code** is that of the milestone's `quality_base`: the commit of its first handoff. It never moves, while `baseline.head` does with each answered question. A record without it is read with `baseline.head`. A work order is judged against `HEAD`, by the rules of `quality_base`. A file that was unreadable at the start gets no function limits in that milestone: a new function of any length passes there.
+
+**Fields**, in `.factory/record.json` and copied to `.handoff/milestone.json`; the copy counts for nothing. Absent in older files:
+
+```json
+{"code_rules_sha": "<64 hex, the checker's files>",
+ "milestones": [{"id": "m6", "quality_base": "<commit>",
+   "quality_exceptions": [{"key": "complexity:app/x.py:parse", "value": 12, "reason": "…", "round": 1, "t": 0.0}]}]}
+```
+
+**Commands**, both refused while a dispatcher holds the repo:
+
+- `factory_tool.py allow <repo> "<key>" --reason TEXT` excuses a finding that blocks now, while its value is not higher: `allowed <key> at <value> for <mid>`. A changed `.quality.json` can never be allowed. A dispatcher rejects a failed delivery by itself, so an exception needs a pause. An exception for a `secret` also covers another secret of the same kind in that file, up to the same count.
+- `factory_tool.py set-quality <repo> <file.json>` checks the file and commits it as `.quality.json`: `committed .quality.json (<short sha>)`. It is refused once the current milestone has a `quality_base` or a baseline.
+
+**`.quality.json`** (optional, at the repo root) is read from the old code only, so a delivery that changes it fails.
+
+```json
+{"version": 1,
+ "limits": {"file": 500, "ui_function": 120},
+ "config_modules": ["app/config.py"],
+ "layers": [{"name": "routes", "paths": ["app/routes/**"]},
+            {"name": "services", "paths": ["app/services/**"], "forbid": ["http", "flask", "react"]},
+            {"name": "store", "paths": ["app/store/**"]}],
+ "atomic": "web/src/components",
+ "copies": [["hooks/a.py", "other/a.py"]]}
+```
+
+`version` is required, the rest optional; any other key, limit name or type, or a path that starts with `/` or holds `..`, refuses the file. A path is an exact file or `folder/**`. Without `config_modules`, files named `config.*` or `settings.*` are the config modules. Layers run top to bottom: a file imports its own layer or a lower one, files in no layer are free, and `forbid` names packages a layer may not import. Under `atomic`, every file that is not a test sits in `atoms`, `molecules`, `organisms`, `templates` or `pages` and imports its own level or lower. `copies` are groups kept identical on purpose: a member identical to the first is not checked.
+
+**`.handoff/quality.csv`** has one row per accepted milestone:
+
+```
+milestone,round,changed_code_files,total_code_lines,max_complexity,functions_over_10,duplicates,violations,warnings,exceptions,magic_numbers,env_reads,outside_urls,same_constants
+```
+
+A file with the eight columns of earlier versions is rewritten once: same rows, new cells empty.
 
 ## State Machine
 
@@ -138,6 +181,7 @@ The contractor's folder is compared file by file with what it was given; whole f
 4. Never, in any folder and any case: `package.json`, `package-lock.json`, `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`, `pytest.ini`, `conftest.py`, `makefile`, `tsconfig.json`, `vite.config.*`, `vitest.config.*`, `jest.config.*`, `sitecustomize.py`.
 5. `build` and `fix`: no existing test file and no file named in `proof`. `test`: only test files. `review` and `design`: no change at all.
 6. `build`, `test` and `fix` change at least one file. A `review` or `design` order returns text.
+7. `build`, `test` and `fix` add no blocking finding of the code rules to `HEAD` ("Code Rules"). The attempt's detail names at most 20.
 
 A `build`, `test` or `fix` must then pass its `proof`. The script commits the files itself, with the trailers `Factory-Order: <mid>/r<round>/b<batch>/<id>` and `Factory-Contractor: Vibe (<model>)` or `Factory-Contractor: Claude Code (sonnet)`.
 

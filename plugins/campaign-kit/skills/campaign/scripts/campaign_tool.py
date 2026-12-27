@@ -18,6 +18,10 @@
   campaign_tool.py status <dir>
       Criteria values per round and the last verdict, for a compact progress report.
 
+  campaign_tool.py quality <dir>
+      New and worsened code that breaks the code rules (code_rules.py), since <dir>/base.txt
+      (written by `approve <dir> brief`), else since HEAD. Exit 1 when something blocks.
+
 Every machine-read block is a fenced ```json <kind>-manifest``` inside a Markdown file.
 
 The final report is outcome.md. Runs started before campaign-kit 0.2.0 wrote report.md, which
@@ -333,6 +337,13 @@ def cmd_next(root: Path) -> int:
 
 # ---------------------------------------------------------------- approve / status
 
+
+def quality_module():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+    import campaign_quality
+    return campaign_quality
+
+
 def cmd_approve(root: Path, what: list[str]) -> int:
     if what[:1] == ["brief"]:
         path, kind = root / "brief.md", "brief"
@@ -346,6 +357,8 @@ def cmd_approve(root: Path, what: list[str]) -> int:
         return emit({"ok": False, "errors": [err]})
     manifest["approved"] = True
     write(path, kind, manifest)
+    if kind == "brief":
+        quality_module().record_base(root)
     return emit({"ok": True, "approved": str(path)})
 
 
@@ -371,7 +384,7 @@ def cmd_status(root: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] not in {"next", "check", "approve", "status"}:
+    if len(argv) < 2 or argv[0] not in {"next", "check", "approve", "status", "quality"}:
         print(__doc__)
         return 2
     command, root = argv[0], Path(argv[1])
@@ -381,6 +394,8 @@ def main(argv: list[str]) -> int:
         return cmd_check(root, int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else None)
     if command == "approve":
         return cmd_approve(root, argv[2:])
+    if command == "quality":
+        return emit(quality_module().judge(root))
     return cmd_status(root)
 
 

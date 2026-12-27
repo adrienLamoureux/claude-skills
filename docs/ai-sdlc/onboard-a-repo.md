@@ -4,9 +4,9 @@ id: onboard-a-repo
 doc_type: onboarding
 summary: Every step to run dev-kit (plan, implement, review) on a repo, locally and from GitHub labels, with the pitfalls the first rollout hit and the repos onboarded so far.
 status: current
-updated: 2026-11-13
+updated: 2026-12-27
 audience: software engineers
-source_commit: 45b1347
+source_commit: 5bccab8
 scope: [docs/ai-sdlc/templates/dev-kit.yml, plugins/dev-kit/, prototypes/ai-sdlc/]
 tags: [ai-sdlc, onboarding, dev-kit, github-actions, claude-code-action, setup-token, plugins-ci, headless]
 aliases: [AI-SDLC setup, dev-kit workflow, GitHub Action setup, install-github-app, CLAUDE_CODE_OAUTH_TOKEN, label workflow, dev-kit labels]
@@ -51,6 +51,7 @@ html_twin: onboard-a-repo.html
 - No per-repo install: the user-scope plugin covers every repo on the machine.
 - Make the gates findable: a `Makefile`, package scripts, or an `AGENTS.md` / `CLAUDE.md` naming the test, lint and build commands (`prototypes/ai-sdlc/README.md:84-89`).
 - Committing the repo's project settings file with `enabledPlugins` is optional; a committed `.claude/settings*.json` is exactly what the headless safety check refuses to run without review (`prototypes/ai-sdlc/README.md:90-91`).
+- Code rules — from dev-kit 1.6.0, implement and review run `plan_tool.py quality`: new or worsened code fails over 500 lines a file, 50 a function (React components and hooks 100, test functions 80), complexity 10 (TypeScript 15), 7 parameters or 6 copied product lines. Old code may stay, not grow. A tracked `.quality.json` at the root is optional, for layers, config modules or copies kept on purpose (`plugins/dev-kit/README.md`). The GitHub template is unchanged.
 - Headless local runs use `claude -p` with `--permission-mode dontAsk`, an explicit `--allowedTools` list and `--max-budget-usd` (`plugins/dev-kit/README.md:97-101`).
 
 ## Per-repo setup for the GitHub workflow
@@ -135,6 +136,7 @@ html_twin: onboard-a-repo.html
 - 2026-11-07 — dev-kit 1.4.0: plans open with `## In plain words` and give each slice a `max_lines` budget; `plan_tool.py size` reports slices over budget; `review.md` adds `## In plain words`, `## Where to look` and `## Machine-checked`; every stop writes `.dev-kit/<slug>/resume.md` and ends with a decision card. The template is unchanged: its allow-lists already cover `Write(.dev-kit/**)` and `plan_tool.py` (`docs/ai-sdlc/templates/dev-kit.yml:92`).
 - 2026-11-06 — whisk-studio pilot PRs #6 (backend route split and tests) and #7 (TypeScript start) merged; in PR #8 the nightly live eval and weekly drift check are gated off by default (`ENABLE_NIGHTLY_EVAL`, `ENABLE_DRIFT_CHECK`); `docs/ai-sdlc/scheduled-checks.md` added.
 - 2026-11-13 — dev-kit 1.5.0 and campaign-kit 0.5.0: routing hooks (`plugins/dev-kit/hooks/route.py`) send a typed prompt to plan, investigate or a campaign proposal, and hold edits until the routed skill has run or the user says to edit directly. The template is unchanged; `KIT_ROUTING` turns routing off for other headless runs.
+- 2026-12-27 — dev-kit 1.6.0 and campaign-kit 0.6.0: the code rules. `plan_tool.py quality` and `campaign_tool.py quality` judge new and changed code with factory-kit's checker. The template is unchanged: its allow-lists already name `plan_tool.py`.
 
 ## Open questions
 - The whisk-studio workflow has not run yet [unverified].

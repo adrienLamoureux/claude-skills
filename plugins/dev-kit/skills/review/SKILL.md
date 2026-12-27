@@ -39,7 +39,8 @@ Do not pass `model`. Pass `effort` as above unless the user gave `effort=`.
    change in the tree, launch `dev-kit:dev-checker` with scope `integration`, the manifest's
    `integration_gates`, the ownership command
    `TOOL ownership <DIR>/plan.md --baseline <DIR>/baseline-dirty.txt --ignore <DIR>/`, the
-   size command `TOOL size <DIR>/plan.md <DIR>`, and report path
+   size command `TOOL size <DIR>/plan.md <DIR>`, the code-rules command
+   `TOOL quality <DIR>/plan.md <DIR>`, and report path
    `<DIR>/checks/integration.md`. Reviewers judge evidence; stale evidence
    produces confident wrong verdicts.
 3. **Judge.** Launch `dev-kit:dev-reviewer` with: the plan path, `DIR`, the base commit, the

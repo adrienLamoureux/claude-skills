@@ -26,6 +26,7 @@ import capacity
 import contractor_box as box
 import handoff
 import hold
+import ratchets
 import staffing
 import work_orders
 
@@ -336,6 +337,12 @@ def _log_run(ctx: Ctx, m: dict, item: dict, proc: subprocess.CompletedProcess, e
     })
 
 
+def _code_rules(ctx: Ctx, m: dict, order: work_orders.Order, changes: box.Changes) -> Tuple[List[str], List[str]]:
+    """(why in our words, the findings) of the code rules; an order that answers with text is not judged."""
+    found = [] if order.kind in work_orders.READ_ONLY else ratchets.check_changes(ctx.repo, m, changes)
+    return [f"{len(found)} code rule(s) were broken"] * bool(found), found
+
+
 def _judge(ctx: Ctx, m: dict, order: work_orders.Order, here: box.Box, before: Dict[str, str],
            answer: str) -> Tuple[box.Changes, List[str], List[str]]:
     """(changes, why the attempt fails in our words, the same in detail). The detail names what the contractor chose."""
@@ -349,12 +356,13 @@ def _judge(ctx: Ctx, m: dict, order: work_orders.Order, here: box.Box, before: D
             problems += [f"ignored by git: {path}" for path in box.ignored(ctx.repo, sorted(changes))]
             problems += [f"a file git does not track is already there: {path}"
                          for path in box.taken(ctx.repo, changes)]
-    except (handoff.HandoffError, OSError, ValueError) as exc:
+        broken, found = _code_rules(ctx, m, order, changes)
+    except (handoff.HandoffError, ratchets.RulesError, OSError, ValueError) as exc:
         return {}, ["what the contractor wrote could not be checked"], [str(exc)]
     reasons = [f"{len(problems)} rule(s) of the work order were broken"] if problems else []
     if review and not answer.strip():
         reasons.append(f"the {order.kind} returned no text")
-    return changes, reasons, problems
+    return changes, reasons + broken, problems + found
 
 
 def _prove(ctx: Ctx, order: work_orders.Order, here: box.Box, changes: box.Changes) -> Tuple[List[str], List[str]]:
@@ -462,7 +470,7 @@ def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: bo
     before = box.fresh_copy(ctx.repo, here.copy)
     diff = _diff(ctx.repo, m, order) if review else ""
     earlier = "\n\n".join(filter(None, (item["note"], work_orders.quoted(_words(ctx, m, item["id"])))))
-    prompt = work_orders.contractor_prompt(order, sorted(before), earlier, diff)
+    prompt = work_orders.contractor_prompt(order, sorted(before), earlier, diff, ratchets.order_lines(ctx.repo, m))
     handoff.atomic_write_text(here.prompt, prompt)
     backup = item["by"] == "claude"
     try:

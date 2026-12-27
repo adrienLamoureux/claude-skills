@@ -49,8 +49,9 @@ after a failure, and `TOOL check` allowed it); otherwise do not pass `model`.
      step it is and which skill runs it (`interview`, `review`), and stop.
 2. **Act.** Launch one `campaign-kit:campaign-runner` per lane in `lanes`, all in the same
    message so they run in parallel, each with its effort from `efforts` (and its model from `models`). Brief: `DIR` (absolute),
-   the round, the lane, report path `<DIR>/rounds/<n>/<lane>.md`. `TOOL check` already proved code
-   lanes' owned paths are disjoint.
+   the round, the lane, report path `<DIR>/rounds/<n>/<lane>.md`, and for a code lane the
+   code-rules command `TOOL quality <DIR>`. `TOOL check` already proved code lanes' owned paths
+   are disjoint.
 3. **Place blocked files.** Claude Code refuses a subagent's Write to a `.md` file whose name
    starts with `report`, `summary`, `findings` or `analysis`, so a runner writes such a
    deliverable under another name and lists it in its lane report under `## Files to place`
@@ -59,8 +60,8 @@ after a failure, and `TOOL check` allowed it); otherwise do not pass `model`.
    owned paths (for a lane with no `owns`, any path the guardrails allow); leave the rest for
    the checker to flag.
 4. **Observe.** When every runner has replied and files are placed, launch
-   `campaign-kit:campaign-checker` in `round <n>` mode with `DIR`. It writes
-   `rounds/<n>/check.md`.
+   `campaign-kit:campaign-checker` in `round <n>` mode with `DIR`, and, when the round has a
+   code lane, the code-rules command `TOOL quality <DIR>`. It writes `rounds/<n>/check.md`.
 5. **Continue or report.**
    - In `campaign`'s loop: no report and no stop, even with a `needs-human` lane (the review
      handles it). Your next action is `TOOL next <DIR>`, then the step it gives (`review`).

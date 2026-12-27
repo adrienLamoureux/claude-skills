@@ -17,7 +17,12 @@ Turn one idea into an approved charter and a new product repo. You do not build 
 4. Run `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py check-charter <draft>` and fix the draft until it prints `charter ok`.
 5. Show the charter and ask: approve, or change. Apply a change, re-run the check, show it again. Ask no new questions.
 6. On approval run `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py init <draft> <dest>`. It refuses a non-empty folder and any folder inside a git repo.
-7. Print the three lines (`repo:`, `scenarios:`, `run:`) and stop.
+7. For a new React product, write `{"version": 1, "atomic": "<components folder>"}`, with the folder the charter names, to `~/.factory-kit/charters/<slug>.quality.json` and run `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py set-quality <dest> <that file>`. It commits the file as the product's `.quality.json`.
+8. Print the three lines (`repo:`, `scenarios:`, `run:`) and stop.
+
+## Layers, later
+
+Once `docs/architecture.md` exists, add `layers` to the product's `.quality.json` from it: a list of `{"name", "paths", "forbid"}`, top layer first, such as routes, services, store. Run `set-quality` between milestones only: it refuses once a milestone has started, or while a dispatcher holds the repo. Format: "Code Rules" in `<plugin-root>/docs/protocol.md`.
 
 ## Stack keys
 

@@ -24,7 +24,8 @@ Do this, in order, and record evidence for each:
 4. **Size**, when the task gives a size command: run it and record each slice's changed lines
    against its `max_lines` budget. A slice in its `over` list is a warning for the reviewer
    and the human, not a failure: it does not change the verdict.
-5. **Attribution.** For each failure, name the slice whose owned files it points at, or
+5. **Code rules**, when given the command: run it. Each `blocking` line is a failure of its slice; list `warnings` for the reviewer.
+6. **Attribution.** For each failure, name the slice whose owned files it points at, or
    `unattributed` if you cannot tell.
 
 Do not edit any file except your report. Do not install dependencies unless a gate cannot run

@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+import code_rules
+
 HANDOFF_DIR = ".handoff"
 MILESTONE_FILE = "milestone.json"
 RECORD_FILE = "record.json"
@@ -804,6 +806,11 @@ def _read_milestones(path: Path) -> Dict[str, object]:
     return data
 
 
+def _first_base(m: Mapping[str, object], *baselines: Optional[Mapping[str, object]]) -> str:
+    """The first handoff's commit, set once: a later baseline would make unfinished code old code."""
+    return str(m.get("quality_base") or next(filter(None, (b.get("head") for b in baselines if b)), ""))
+
+
 class MilestoneStore:
     """The Client's record of every milestone, kept in .factory/record.json.
 
@@ -849,6 +856,7 @@ class MilestoneStore:
         # The record goes last: after a crash in between, the Client redoes its own step instead of skipping it.
         self.check_unchanged()
         ensure_handoff_gitignore(self.repo)
+        self.data["code_rules_sha"] = code_rules.checker_sha()
         atomic_write_json(self.path, self.data)
         atomic_write_json(factory_dir(self.repo) / RECORD_FILE, self.data)
         self._seen = self._record_bytes()
@@ -945,6 +953,7 @@ class MilestoneStore:
         if m is None:
             raise HandoffError("all milestones are already accepted")
         m["requirements"] = list(requirements)
+        m["quality_base"] = _first_base(m, baseline)
         m["baseline"] = baseline
         m["state"] = "ready-for-engineering"
         self.data["accepted_count"] = len(self.done_ids())
@@ -970,6 +979,8 @@ class MilestoneStore:
         atomic_write_text(hd / ANSWERS_FILE, answers_text.rstrip() + "\n")
         if requirements is not None:
             m["requirements"] = list(requirements)
+        if next_state == "ready-for-engineering":
+            m["quality_base"] = _first_base(m, m.get("baseline"), baseline)
         if baseline is not None:
             m["baseline"] = baseline
         m["state"] = next_state

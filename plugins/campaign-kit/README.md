@@ -68,6 +68,30 @@ verdict, a lane that needs a human, and any change to the objective or criteria.
 Guardrails default to **no outward-facing actions**: no push, deploy, publish, message, PR,
 purchase or data deletion unless the brief lists it.
 
+## Code rules
+
+`campaign_tool.py quality <run-folder>` judges the code changed since the brief was approved
+(`base.txt`, else `HEAD`), leaves the run folder out and exits 1 when something blocks. `execute`
+hands the command to each code lane and to the checker. Changes left uncommitted before the
+approval are judged too.
+
+| Measure | Blocks above |
+|---|---|
+| lines in a file | 500 |
+| lines in a function | 50; React component or hook 100; test function 80 |
+| complexity | 10 in Python, 15 in TypeScript and JavaScript |
+| parameters | 7 |
+| copied lines | 6 (blocks in product code, warns in tests) |
+
+Also blocked: import cycles, use of another module's private names, silencers, secrets, a broken
+declared layer, a change to `.quality.json`, a file that cannot be read. Magic numbers, outside
+URLs, environment reads outside the config module and a constant defined twice only warn. Only new
+or worsened code counts: old code over a limit may stay, not grow. A repo may add a tracked
+`.quality.json` (other limits, config modules, layers, an Atomic Design folder, copies kept
+identical on purpose).
+
+The checker is factory-kit's, copied byte for byte.
+
 ## Run it unattended: the `/goal` launcher
 
 The judge decides when a campaign is done; `/goal` only makes sure the session keeps taking
@@ -135,6 +159,7 @@ read-only git commands.
 |---|---|
 | `interview.md` | the orchestrator, from your answers |
 | `brief.md` | strategist (baselines added by the checker; `approved` flipped on your yes) |
+| `base.txt` | `campaign_tool.py approve <dir> brief`, in a git repository |
 | `rounds/<n>/plan.md` | strategist for round 1, judge after |
 | `rounds/<n>/<lane>.md` | runners |
 | `rounds/<n>/check.md` | checker |

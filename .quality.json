@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "copies": [
+    ["plugins/factory-kit/skills/dispatch/scripts/code_model.py", "plugins/dev-kit/skills/plan/scripts/code_model.py", "plugins/campaign-kit/skills/campaign/scripts/code_model.py"],
+    ["plugins/factory-kit/skills/dispatch/scripts/code_facts.py", "plugins/dev-kit/skills/plan/scripts/code_facts.py", "plugins/campaign-kit/skills/campaign/scripts/code_facts.py"],
+    ["plugins/factory-kit/skills/dispatch/scripts/code_facts_js.py", "plugins/dev-kit/skills/plan/scripts/code_facts_js.py", "plugins/campaign-kit/skills/campaign/scripts/code_facts_js.py"],
+    ["plugins/factory-kit/skills/dispatch/scripts/code_policy.py", "plugins/dev-kit/skills/plan/scripts/code_policy.py", "plugins/campaign-kit/skills/campaign/scripts/code_policy.py"],
+    ["plugins/factory-kit/skills/dispatch/scripts/code_compare.py", "plugins/dev-kit/skills/plan/scripts/code_compare.py", "plugins/campaign-kit/skills/campaign/scripts/code_compare.py"],
+    ["plugins/factory-kit/skills/dispatch/scripts/code_rules.py", "plugins/dev-kit/skills/plan/scripts/code_rules.py", "plugins/campaign-kit/skills/campaign/scripts/code_rules.py"],
+    ["plugins/dev-kit/hooks/route.py", "plugins/campaign-kit/hooks/route.py"]
+  ]
+}

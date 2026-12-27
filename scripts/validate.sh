@@ -20,6 +20,13 @@ else
 fi
 # Kit routing hooks: unit tests, and dev-kit's and campaign-kit's route.py must stay identical.
 python3 "$ROOT/plugins/dev-kit/hooks/test_route.py" > /dev/null
+# The code checker: dev-kit's and campaign-kit's files must be copies of factory-kit's.
+for name in code_model code_facts code_facts_js code_policy code_compare code_rules; do
+  for copy in dev-kit/skills/plan campaign-kit/skills/campaign; do
+    cmp "$ROOT/plugins/factory-kit/skills/dispatch/scripts/$name.py" "$ROOT/plugins/$copy/scripts/$name.py"
+  done
+done
+python3 -I "$ROOT/plugins/dev-kit/skills/plan/scripts/test_quality.py"
 python3 -I "$ROOT/scripts/check_plugins.py" "$ROOT"
 python3 -I "$ROOT/scripts/test_check_plugins.py"
 python3 -I -m unittest discover -s "$ROOT/plugins/factory-kit/skills/dispatch/scripts" -p 'test_*.py' > /dev/null
