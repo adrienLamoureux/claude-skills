@@ -27,6 +27,7 @@ import contractor
 import contractor_box as box
 import handoff
 import hold
+import order_sessions
 import staffing
 import work_orders
 from verify_run import load_manifest
@@ -159,7 +160,7 @@ def resume(repo: Path, mid: str, mdir: Path) -> bool:
 
 @dataclass
 class _Step:
-    ctx: contractor.Ctx
+    ctx: order_sessions.Ctx
     m: dict
     mdir: Path
     state: Path  # <repo>.logs/checks/<mid>
@@ -222,9 +223,9 @@ def _read(step: _Step) -> bool:
     """The reading. True when a pause or a signal cut it."""
     ctx = step.ctx
     program = ctx.vibe_bin()
-    absent = contractor._absent(lambda: program)
+    absent = order_sessions.absent(lambda: program)
     held = capacity.gather("", "", os.environ, time.time())["vibe"]
-    why = (contractor._absent_reason(absent) if absent else held["reason"] if held
+    why = (order_sessions.absent_reason(absent) if absent else held["reason"] if held
            else CUT if step.progress["starts"] >= MAX_STARTS else "")
     if why:
         step.skip(NOT_READ.format(why.rstrip(".")))
@@ -249,22 +250,22 @@ def _read(step: _Step) -> bool:
     session, temp = here.out / "session", here.out / "tmp"
     session.mkdir(parents=True, exist_ok=True)
     temp.mkdir(parents=True, exist_ok=True)
-    env = {**handoff.strip_env(os.environ), **contractor.VIBE_ENV, "VIBE_HOME": str(capacity.vibe_home()),
+    env = {**handoff.strip_env(os.environ), **order_sessions.VIBE_ENV, "VIBE_HOME": str(capacity.vibe_home()),
            "VIBE_TOKEN_STORE": "file", "TMPDIR": str(temp), "VIBE_SESSION_LOGGING__SAVE_DIR": str(session)}
     cfg = {**ctx.policy["contractor"], "model": staffing.FLASH, "thinking": staffing.THINKING}
     reader = dataclasses.replace(ctx, policy=dict(ctx.policy, contractor=cfg))
     flag = here.root / hold.STOP_FLAG
-    argv = [*hold.supervised(flag), *guard, *contractor._command(reader, here, os.path.abspath(program), "review")]
+    argv = [*hold.supervised(flag), *guard, *order_sessions.vibe_command(reader, here, os.path.abspath(program), "review")]
     started = step.begin(READING, "Vibe is reading the checks")
     with hold.flagged(ctx.stop, flag):
-        proc = ctx.run(argv, here.copy, env, staffing.order_time_limit(cfg, "review") + contractor.SESSION_MARGIN_S)
+        proc = ctx.run(argv, here.copy, env, staffing.order_time_limit(cfg, "review") + order_sessions.SESSION_MARGIN_S)
     ctx.guard()
     return _judge(step, here, proc, started)
 
 
 def _judge(step: _Step, here: box.Box, proc: subprocess.CompletedProcess, started: float) -> bool:
     ctx = step.ctx
-    export = contractor._read_export(here.out)
+    export = order_sessions.read_export(here.out)
     verdict = capacity.classify_vibe(export, proc.returncode)
     figures = capacity.vibe_figures(export)
     error = (export or {}).get("error")
@@ -370,7 +371,7 @@ def _tidy(step: _Step, *folders: Path) -> None:
         step.ctx.notify(*step.notice(STUCK))
 
 
-def check(ctx: contractor.Ctx, m: dict, mdir: Path, fix: Callable[[str], Tuple[bool, str, dict]]) -> str:
+def check(ctx: order_sessions.Ctx, m: dict, mdir: Path, fix: Callable[[str], Tuple[bool, str, dict]]) -> str:
     """Have the loaded checks of a milestone read, and corrected where the spec proves them wrong: "" to hand them over,
     or "interrupted". `fix(prompt)` is one session of their writer."""
     step = _Step(ctx, m, mdir, box.checks_root(ctx.repo) / str(m["id"]))

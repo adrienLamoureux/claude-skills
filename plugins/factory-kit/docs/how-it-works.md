@@ -1,6 +1,6 @@
-# How `factory-kit` 1.3.0 works
+# How `factory-kit` 1.4.0 works
 
-`factory-kit` 1.3.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.4.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.3.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.4.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -102,6 +102,7 @@ A script decides from what each one has left. "Low" means less is left than the 
 | A Claude Code step (spec, scenarios, clarification) | Holds when Claude Code has under 25% of its week or 20% of its 5-hour limit left |
 | An AGY Gemini session (research, engineering) | Holds under 20% of the week or 15% of the 5-hour limit |
 | A new milestone | AGY Gemini also needs its weekly reserve plus what a milestone usually costs (at most 80% in total) |
+| Claude Code's approval of a corrected test | Same reserves as a Claude Code step, but it never holds: under them the test stays and the batch goes on |
 | Any of these, when what is left cannot be read | Holds |
 | Verification | Never held: it uses no model |
 
@@ -119,6 +120,12 @@ For each work order, the first line that fits wins:
 The backup is on unless `claude_backup` is `false` in `staffing.json`, and only for a product where the contractor is on. It works on orders that are already written: while Vibe cannot be asked, no new ones are offered. Its session gets the same kind of copy, change rules, proof and commit as Vibe. If the session itself fails, AGY Gemini gets the order.
 
 AGY Claude has no rule: it may run out, and Engineering uses AGY Gemini instead. Setting both reserves of a worker to 0 switches its check off.
+
+## Tests Before Code
+
+Engineering may order the tests first (`test-first`), from a list of cases: Vibe writes them against committed stubs, and a script keeps them only when every one fails the way a test of missing code fails. The `build` order that follows has them as its proof. A script also runs that proof before the work, and afterwards breaks the new code on purpose to report what no test noticed.
+
+When no correct code could pass a test written after the milestone started, Vibe may correct it in the same session (`build` and `fix` orders run by `unittest` or vitest). A script checks that the test did not get easier in the ways it can see, and one short Claude Code session (Sonnet, medium effort, on the user's Claude Code allowance) approves or refuses: at most 3 per batch. Engineering sees every approved correction in its results and as a commit of its own. Details: "Tests First" and "A Faulty Test" in [protocol.md](protocol.md).
 
 ## Holds
 

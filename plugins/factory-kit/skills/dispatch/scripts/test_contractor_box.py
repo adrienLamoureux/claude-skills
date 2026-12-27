@@ -16,7 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import contractor_box as cb  # noqa: E402
+import contractor_box as cb, proof_run  # noqa: E402
 from handoff import HandoffError, git  # noqa: E402
 
 
@@ -356,7 +356,7 @@ class NotAsCommittedTests(_Repo):
                 self.assertNotIn(b"KEY", path.read_bytes(), path)
         check = f"print(open({rel!r}).read()); raise SystemExit(1)"
         with mock.patch.object(cb, "proof_lock", return_value=[]):
-            ok, lines = cb.prove(self.box, self.repo, self.root / "prod.scenarios", {},
+            ok, lines = proof_run.prove(self.box, self.repo, self.root / "prod.scenarios", {},
                                  f"{shlex.quote(sys.executable)} -c {shlex.quote(check)}")
         self.assertFalse(ok)
         self.assertNotIn("KEY", "\n".join(lines))
@@ -492,8 +492,8 @@ class LockTests(_Home):
         with mock.patch.object(cb, "proof_lock", return_value=[]):
             changes = {"a.py": (b"new", False), "n.py": (b"n", False)}
             cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(check)}"
-            self.assertEqual(cb.prove(self.box, self.repo, self.scenarios, changes, cmd), (True, []))
-            self.assertFalse(cb.prove(self.box, self.repo, self.scenarios, {}, cmd)[0])
+            self.assertEqual(proof_run.prove(self.box, self.repo, self.scenarios, changes, cmd), (True, []))
+            self.assertFalse(proof_run.prove(self.box, self.repo, self.scenarios, {}, cmd)[0])
         self.assertEqual((self.repo / "a.py").read_text(), "a\n")
 
 
@@ -593,7 +593,7 @@ class SeatbeltTests(_Home):
             "    except PermissionError: pass\n"
         )
         cmd = f"{shlex.quote(sys.executable)} check.py"
-        result = cb.prove(self.box, self.repo, self.scenarios, {"check.py": (check.encode("utf-8"), False)}, cmd)
+        result = proof_run.prove(self.box, self.repo, self.scenarios, {"check.py": (check.encode("utf-8"), False)}, cmd)
         self.assertEqual(result, (True, []))
 
 
