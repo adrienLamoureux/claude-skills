@@ -24,11 +24,13 @@ import contractor_box as box
 import handoff
 import hold
 import order_commit
+import order_rules
 import order_sessions
 import proof_repair
 import proof_run
 import proof_work
 import ratchets
+import returned_orders
 import work_orders
 from order_commit import CHANGED, Stuck
 from order_sessions import (BACKUP_EFFORT, BACKUP_MODEL, MISSING_REASON, SESSION_MARGIN_S, VIBE_ENV, Attempt, Ctx,
@@ -44,7 +46,7 @@ UNCHECKED = "what the contractor wrote could not be checked"
 UNJUDGED = (handoff.HandoffError, ratchets.RulesError, OSError, ValueError)  # what keeps it from being judged
 MAX_ANSWER = 2000  # characters of its answer kept next to why a build, test or fix failed
 UNFIT = "the new tests do not fail as tests of missing code must"
-UNWRITTEN = "the tests it must pass were not written"
+UNWRITTEN = returned_orders.UNWRITTEN
 NO_BATCH = "No batch of work orders is left in this round."
 GUARD_REASON = "Vibe's lock could not be proven on this machine, so Vibe was not started."
 
@@ -137,13 +139,15 @@ def leave_batch(m: dict) -> bool:
 
 def _open(ctx: Ctx, m: dict) -> str:
     orders, refused = work_orders.read_orders(ctx.repo)
+    kinds = {o.id: o.kind for o in orders}  # kept also by a valid order that a dirty tree refuses
     if any(o.kind == "design" for o in orders):  # also when a dirty tree refuses the batch
         work_orders.drop_design(ctx.repo)
     if box.dirty(ctx.repo):
         orders, refused = [], dict.fromkeys([o.id for o in orders] + list(refused), work_orders.NOT_CLEAN)
     work_orders.open_batch(m, orders, refused, handoff.git_head(ctx.repo))
     for item in m["orders"]["items"]:  # a restarted round reuses the names: nothing old may pass for this batch's
-        for kind in ("words", "report"):
+        item["kind"] = kinds.get(item["id"], item["kind"])
+        for kind in ("words", "report", "advice"):
             _side_file(ctx, m, item["id"], kind).unlink(missing_ok=True)
     order_sessions.save(ctx)
     for item in m["orders"]["items"]:
@@ -173,10 +177,15 @@ def _facts(item: dict, corrected: str) -> List[str]:
     if missed:
         more = "; order more cases" if missed * 2 > tried else ""
         lines.append(f"broken on purpose: {missed} of {tried} not noticed{more}")
+    if item.get("of") or item.get("decision"):
+        lines.append("returned or split before: decisions.md says why")
     return lines
 
 
 def _close(ctx: Ctx, m: dict) -> str:
+    decided = returned_orders.decide_batch(ctx, m, lambda oid: _words(ctx, m, oid))
+    if decided:
+        return decided
     words = {i["id"]: _words(ctx, m, i["id"]) for i in m["orders"]["items"]}
     _design_file(ctx, m, words)  # before the results that name it
     corrected = proof_repair.corrected(ctx.repo, m)
@@ -279,6 +288,7 @@ def _work(a: Attempt) -> Tuple[str, List[str], str, dict]:
     rules = ratchets.order_lines(ctx.repo, a.m)
     faulty = proof_repair.may_correct(a)
     extra = proof_work.first_run(a) + [proof_repair.section(faulty)] * bool(faulty)
+    extra += returned_orders.section(ctx, a.m, a.item)
     prompt = work_orders.contractor_prompt(a.order, sorted(a.before), earlier, diff, rules, extra)
     handoff.atomic_write_text(here.prompt, prompt)
     backup = a.item["by"] == "claude"
@@ -395,6 +405,9 @@ def _hindrance(ctx: Ctx, m: dict, item: dict, order: Optional[work_orders.Order]
     """(status, note) of an order that cannot start, or ("", ""). `order` is None when its file is not as it was."""
     if order is None:
         return "refused", "the order file changed after the batch was opened"
+    why = order_rules.sensitive(order, order_rules.read_labels(ctx.repo).get(order.id, ""))
+    if why:  # before anyone starts
+        return "returned", why
     if box.dirty(ctx.repo):
         return "returned", work_orders.NOT_CLEAN
     if proof_work.unwritten(ctx, m, order):
@@ -422,11 +435,15 @@ def _assigned(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, decision:
 
 def _order(ctx: Ctx, m: dict, item: dict) -> object:
     """Who does the next waiting order, and its attempt when that is Vibe or Claude Code."""
+    returned_orders.recover(ctx, m)
     orders, _ = work_orders.read_orders(ctx.repo)
     order = next((o for o in orders if o.id == item["id"] and o.sha256 == item["sha256"]), None)
     status, note = _hindrance(ctx, m, item, order)
     if status:
         return _settle(ctx, item, status, note)
+    split = returned_orders.before_first_try(ctx, m, item, order)
+    if split:
+        return split
     authors = order_commit.authors(ctx.repo, m, order) if order.kind in work_orders.READ_ONLY else []
     vibe = order_sessions.program(ctx)
     decision = ctx.staff({"kind": order.kind, "attempts": item["attempts"], "authors": authors})

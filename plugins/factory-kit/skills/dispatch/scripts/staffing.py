@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import difflib
 import fcntl
 import json
 import math
@@ -70,6 +71,7 @@ SHAPE = {  # a leaf is (default, what it may hold)
     "contractor": {"model": (FLASH, _text), "thinking": (THINKING, _text), "design_thinking": (DESIGN_THINKING, _text),
                    "max_turns": (80, _count), "max_tokens": (8000000, _count),
                    "time_limit_s": (None, lambda v: v is None or _count(v))},
+    "claude_code": {"time_limit_s": (None, lambda v: v is None or _count(v)), "max_decisions": (6, _count)},
     "products": ({}, _products),
 }
 
@@ -90,6 +92,18 @@ def _merge(shape: dict, given: object, where: str) -> dict:
     return out
 
 
+def _unknown(shape: dict, given: dict) -> List[str]:
+    """The names in `given` that are no setting, in blocks too: reported, never refused."""
+    found = []
+    for key, value in given.items():
+        if key not in shape:
+            close = difflib.get_close_matches(key, list(shape), 1)
+            found.append(f"{key} is not a setting" + (f" ({close[0]}?)" if close else ""))
+        elif isinstance(shape[key], dict):
+            found += _unknown(shape[key], value)
+    return found
+
+
 def _read(path: Path) -> Tuple[dict, dict, str]:
     """(the file as written, the policy it means, the problem with it)."""
     try:
@@ -108,10 +122,15 @@ def _read(path: Path) -> Tuple[dict, dict, str]:
 
 
 def load_policy(repo: Path, home: Optional[Path] = None) -> dict:
-    _, policy, problem = _read(Path(home or factory_home()) / STAFFING_FILE)
+    given, policy, problem = _read(Path(home or factory_home()) / STAFFING_FILE)
     real = os.path.realpath(repo)
     found = [e for k, e in policy["products"].items() if os.path.realpath(k) == real]
     switches = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in SENT}
+    unknown = _unknown(SHAPE, given)
+    for entry in given.get("products", {}).values():
+        unknown += _unknown(dict.fromkeys(SENT), entry)
+    if unknown:
+        policy = dict(policy, unknown=unknown)
     return dict(policy, **switches, problem=problem)
 
 
@@ -146,6 +165,11 @@ def order_thinking(contractor: dict, kind: str) -> str:
 def order_time_limit(contractor: dict, kind: str) -> int:
     """Seconds for an order of this kind, whoever does it: the file's own `time_limit_s` holds for every kind."""
     return contractor["time_limit_s"] or (TEST_TIME_LIMIT_S if kind in ("test", "test-first") else TIME_LIMIT_S)
+
+
+def claude_time_limit(policy: dict, kind: str) -> int:
+    """Seconds for a Claude Code session: its own `time_limit_s`, else the time of an order of this kind."""
+    return policy.get("claude_code", {}).get("time_limit_s") or order_time_limit(policy["contractor"], kind)
 
 
 def _decision(who: str, reason: str, until: Optional[float] = None) -> dict:
@@ -303,7 +327,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         consent.add_argument("repo", type=Path)
     a = parser.parse_args(argv)
     if a.command == "show":
-        print(json.dumps(load_policy(a.repo), indent=2))
+        policy = load_policy(a.repo)
+        print(json.dumps(policy, indent=2))
+        for line in policy.get("unknown", []):
+            print(f"staffing: {line}", file=sys.stderr)
         return 0
     on, name = a.switch == "on", a.command.replace("-", "_")
     try:

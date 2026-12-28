@@ -155,8 +155,8 @@ class _Case(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGALRM, previous)
         self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
         if not self.locked:
-            for name in ("vibe_guard", "proof_lock"):
-                patch = mock.patch.object(contractor.box, name, lambda *a, **k: [])
+            for name, said in (("box.vibe_guard", []), ("box.proof_lock", []), ("returned_orders.decide_batch", "")):
+                patch = mock.patch(f"contractor.{name}", lambda *a, v=said, **k: v)
                 patch.start()
                 self.addCleanup(patch.stop)
 
@@ -1079,8 +1079,8 @@ MINE = "my secret\n"
 NFC, NFD = "r\u00e9glages.json", "re\u0301glages.json"
 # (the user's file, the name Vibe hands back for it, git's core.ignorecase, whether git tracks the file)
 LOOK_ALIKES = (
-    ("lib/secrets.json", "lib/\u017fecrets.json", "true", False),  # long s
-    ("lib/secrets.json", "lib/Secrets.json", "false", False),
+    ("lib/settings.json", "lib/\u017fettings.json", "true", False),  # long s
+    ("lib/settings.json", "lib/Settings.json", "false", False),
     ("lib/config.json", "lib/con\ufb01g.json", "true", False),  # the fi ligature
     (f"lib/{NFC}", f"lib/{NFD}", "true", False),
     ("lib/AGENTS.md", "lib/agent\u017f.md", "true", True),  # left out of the copy, so it can arrive as new

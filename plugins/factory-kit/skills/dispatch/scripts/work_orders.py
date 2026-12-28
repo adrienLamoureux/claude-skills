@@ -74,6 +74,7 @@ Exactly these keys:
 - `kind`: `build`, `test`, `test-first`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
 - `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`,
   `~`, leading `/`, backslash or bare `**`.
+- Files in `allow`: at most 2 in a `build`, 1 in a `test` or `test-first`. A larger order is split before anyone starts.
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or
   installs without asking.
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
@@ -107,7 +108,8 @@ FAILING_PROOF = (  # the proof section of a `test-first` order
 )
 WORDS_HEADING = "Contractor's words (not checked; may be wrong)"
 WORKERS = {"vibe": "Vibe", "claude": "Claude Code"}
-STATUS_HINTS = {"returned": " (yours to do)", "refused": " (the order was not valid)"}
+STATUS_HINTS = {"returned": " (yours to do)", "refused": " (the order was not valid)",
+                "split": " (replaced by its parts)"}
 NOT_CLEAN = "commit your work first"  # refuses a valid order too, so it gets no hint
 
 Changes = Dict[str, Tuple[bytes, bool]]  # relative path -> (content, executable bit)
@@ -243,16 +245,16 @@ def batches_left(m: dict) -> int:
     return max(0, MAX_BATCHES - record["batch"])
 
 
-def _item(oid: str, kind: str = "", title: str = "", sha256: str = "", status: str = "waiting",
-          note: str = "") -> dict:
+def new_item(oid: str, kind: str = "", title: str = "", sha256: str = "", status: str = "waiting",
+             note: str = "") -> dict:
     return {"id": oid, "kind": kind, "title": title, "sha256": sha256, "status": status, "attempts": 0,
             "by": "", "commit": "", "note": note[:MAX_NOTE], "applying": {}}
 
 
 def open_batch(m: dict, orders: List[Order], refused: Dict[str, str], head: str) -> dict:
     """Put the next batch into the milestone as m["orders"] and return it."""
-    items = [_item(o.id, o.kind, o.title, o.sha256) for o in orders]
-    items += [_item(oid, status="refused", note=why) for oid, why in refused.items()]
+    items = [new_item(o.id, o.kind, o.title, o.sha256) for o in orders]
+    items += [new_item(oid, status="refused", note=why) for oid, why in refused.items()]
     m["orders"] = {"round": m["round"], "batch": MAX_BATCHES - batches_left(m) + 1, "head": head,
                    "items": sorted(items, key=lambda x: x["id"])}
     return m["orders"]
@@ -459,7 +461,7 @@ def _answer_file(folder: Path, record: dict, item: dict, words: str) -> str:
 
 def write_results(repo: Path, m: dict, words: Dict[str, str], facts: Mapping[str, Sequence[str]] = {}) -> None:
     record = m["orders"]
-    folder = _real_dir(_own_handoff(repo) / ORDERS_DIR)
+    folder = orders_folder(repo)
     lines = [f"# Work order results, round {record['round']}, batch {record['batch']}"]
     for item in record["items"]:
         told = words.get(item["id"], "")
@@ -467,13 +469,21 @@ def write_results(repo: Path, m: dict, words: Dict[str, str], facts: Mapping[str
     handoff.atomic_write_text(folder / RESULTS_FILE, "\n".join(lines) + "\n")
 
 
-def close_batch(repo: Path, m: dict) -> None:
-    record = m["orders"]
-    folder = _real_dir(_own_handoff(repo) / ORDERS_DIR)
-    names = [n for n in os.listdir(folder) if n.endswith(".json")]
-    done = _done_dir(folder, record)
+def orders_folder(repo: Path) -> Path:
+    return _real_dir(_own_handoff(repo) / ORDERS_DIR)
+
+
+def file_away(repo: Path, m: dict, names: Sequence[str]) -> None:
+    """Move these order files to the batch's folder under done/; one that is not there is left out."""
+    folder = orders_folder(repo)
+    done = _done_dir(folder, m["orders"])
     for name in names:
-        os.replace(folder / name, done / name)  # moves a link itself, not what it points to
+        if os.path.lexists(folder / name):
+            os.replace(folder / name, done / name)  # moves a link itself, not what it points to
+
+
+def close_batch(repo: Path, m: dict) -> None:
+    file_away(repo, m, [n for n in os.listdir(orders_folder(repo)) if n.endswith(".json")])
 
 
 def archive(repo: Path, mid: str) -> None:

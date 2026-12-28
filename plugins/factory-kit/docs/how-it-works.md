@@ -1,6 +1,6 @@
-# How `factory-kit` 1.5.0 works
+# How `factory-kit` 1.6.0 works
 
-`factory-kit` 1.5.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.6.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.5.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.6.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -104,6 +104,7 @@ A script decides from what each one has left. "Low" means less is left than the 
 | An AGY Gemini session (research, engineering) | Holds under 20% of the week or 15% of the 5-hour limit |
 | A new milestone | AGY Gemini also needs its weekly reserve plus what a milestone usually costs (at most 80% in total) |
 | Claude Code's approval of a corrected test | Same reserves as a Claude Code step, but it never holds: under them the test stays and the batch goes on |
+| Claude Code's decision about a returned or too large order | Same reserves, never holds: under them a returned piece goes to AGY Gemini and a too large order to Vibe as it is ("Returned Orders" in [protocol.md](protocol.md)) |
 | Any of these, when what is left cannot be read | Holds |
 | Verification | Never held: it uses no model |
 

@@ -23,6 +23,11 @@ import work_orders
 SESSION_MARGIN_S = 120  # over Vibe's own --time-limit
 BACKUP_MODEL, BACKUP_EFFORT = "sonnet", "medium"  # of the Claude Code session that stands in for Vibe
 EXPORT_LIMIT = 4 << 20
+# Vibe's ways of stopping that are limits of ours, and the `contractor` setting of each.
+OUR_LIMITS = {"turn_limit": "max_turns", "token_limit": "max_tokens", "deadline": "time_limit_s",
+              "time limit": "time_limit_s"}
+TIMED_OUT = "stopped after its time limit of"  # how dispatcher.py words a session that it stopped
+SETTINGS_AT = f"~/.factory-kit/{staffing.STAFFING_FILE}"
 VIBE_ENV = {
     "VIBE_ENABLE_TELEMETRY": "false", "VIBE_OUTSIDE_WORKDIR": "deny", "VIBE_ENABLE_SUBAGENTS": "false",
     "VIBE_ENABLE_CONNECTORS": "false", "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_MCP": "false",
@@ -103,6 +108,32 @@ def worker(ctx: Ctx, by: str, kind: str) -> Tuple[str, str, str]:
     return cfg["model"], staffing.order_thinking(cfg, kind), f"Vibe ({cfg['model']})"
 
 
+# ---- Stops at our own limits ---------------------------------------------------------------------
+
+
+def _limit_hit(ctx: Ctx, name: str, stop: str, setting: str, value: int, note: str = "") -> None:
+    ctx.notify("limit-hit", f"{name}: stopped at {stop}; {setting} is {value} in {SETTINGS_AT}{note}")
+
+
+def vibe_limit_hit(ctx: Ctx, name: str, kind: str, export: Optional[dict], verdict: dict) -> None:
+    """A notice when Vibe stopped at a limit that the staffing file sets. A price limit, a length and a refusal are not."""
+    if verdict["result"] != "limit" or ctx.stop():
+        return
+    outcome = str((export or {}).get("outcome"))
+    why = outcome if outcome in capacity.LIMIT_OUTCOMES else "time limit"
+    if why not in OUR_LIMITS:
+        return
+    key, cfg = OUR_LIMITS[why], ctx.policy["contractor"]
+    value = staffing.order_time_limit(cfg, kind) if key == "time_limit_s" else cfg[key]
+    note = " (it counts cached re-reads)" if key == "max_tokens" else ""
+    _limit_hit(ctx, name, why, f"contractor.{key}", value, note)
+
+
+def _running_order(ctx: Ctx) -> str:
+    items = ((ctx.store.current() or {}).get("orders") or {}).get("items") or []
+    return next((i["id"] for i in items if i["status"] == "running"), "a session")
+
+
 # ---- Whether Vibe can be asked -------------------------------------------------------------------
 
 
@@ -116,6 +147,8 @@ def offer(
     repo: Path, m: dict, policy: dict, vibe_bin: Callable[[], str], notify: Callable[[str, str], None],
 ) -> bool:
     """Write or remove contractor.md: offered only when on, a batch is left and Vibe is ready."""
+    for line in policy.get("unknown", []):
+        notify("unknown-setting", line)
     left = work_orders.batches_left(m)
     on = policy["contractor_on"] and left > 0
     if on:
@@ -224,6 +257,7 @@ def vibe_session(
     verdict = capacity.classify_vibe(export, proc.returncode)
     figures = capacity.vibe_figures(export)
     _log_run(ctx, m, item, proc, export, figures, started)
+    vibe_limit_hit(ctx, item["id"], item["kind"], export, verdict)
     verdict = _remember(ctx, verdict, export, proc.stderr)
     result = verdict["result"]
     # "stopped" without our stop is counted by --max-steps, so it cannot repeat for ever.
@@ -232,9 +266,13 @@ def vibe_session(
 
 
 def claude_session(ctx: Ctx, here: box.Box, prompt: str, kind: str, claude: str,
-                   supervisor: List[str]) -> Tuple[bool, str, dict]:
+                   supervisor: List[str], oid: str = "") -> Tuple[bool, str, dict]:
     """One Claude Code session in the copy: (it ended well, what it said, its figures). Vibe is not touched."""
     write = [] if kind in work_orders.READ_ONLY else [f"{here.copy}/**"]
-    limit = staffing.order_time_limit(ctx.policy["contractor"], kind) + SESSION_MARGIN_S
+    seconds = staffing.claude_time_limit(ctx.policy, kind)
     # A NUL cannot be passed as an argument, and git shows one that comes late in a file as text.
-    return ctx.claude(claude, prompt.replace("\0", ""), here.copy, limit, write, supervisor)
+    ok, text, figures = ctx.claude(claude, prompt.replace("\0", ""), here.copy, seconds + SESSION_MARGIN_S, write,
+                                   supervisor)
+    if not ok and text.startswith(TIMED_OUT) and not ctx.stop():
+        _limit_hit(ctx, oid or _running_order(ctx), "its time limit", "claude_code.time_limit_s", seconds)
+    return ok, text, figures

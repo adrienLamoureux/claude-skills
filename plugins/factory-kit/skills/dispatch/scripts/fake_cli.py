@@ -133,6 +133,18 @@ def _vibe(argv: list, scenario: dict, scenario_path: str) -> int:
     return int(step.get("exit", 0))
 
 
+def _claude_key(prompt: str) -> str:
+    """Which scenario a Claude Code prompt asks for."""
+    return (
+        "decide" if "You decide what happens to one piece of work" in prompt  # these two quote others' words:
+        else "fix" if "doubts about your hidden checks" in prompt  # looked for first
+        else "clarify" if "questions.md" in prompt
+        else "spec" if "Client PM/BA" in prompt
+        else "scenarios" if "Client QA" in prompt
+        else "claude"
+    )
+
+
 def main() -> int:
     argv = sys.argv[1:]
     cwd = Path.cwd()
@@ -200,13 +212,7 @@ def main() -> int:
     })
 
     if tool == "claude":
-        key = (
-            "fix" if "doubts about your hidden checks" in prompt  # it quotes others' words: looked for first
-            else "clarify" if "questions.md" in prompt
-            else "spec" if "Client PM/BA" in prompt
-            else "scenarios" if "Client QA" in prompt
-            else "claude"
-        )
+        key = _claude_key(prompt)
         cnt_path = Path(os.environ.get("FAKE_CLI_CLAUDE_COUNTER", str(cwd / ".handoff" / f".fake_{key}")))
         cnt = int(cnt_path.read_text(encoding="utf-8")) if cnt_path.exists() else 0
         steps = scenario.get(f"{key}_calls")
