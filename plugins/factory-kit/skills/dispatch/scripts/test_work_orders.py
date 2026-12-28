@@ -14,6 +14,7 @@ sys.path.insert(0, str(HERE))
 
 import code_rules
 import handoff  # noqa: E402
+import proof_work  # noqa: E402
 import work_orders as wo  # noqa: E402
 
 BUILD = {
@@ -96,6 +97,15 @@ class ReadOrdersTests(Repo):
                 self.assertEqual(orders, [])
                 self.assertIn(why, refused["01-x"])
 
+    def test_a_test_first_order_needs_a_proof_whose_output_is_read(self) -> None:
+        for proof, valid in (("python3 -m unittest tests.test_usage", True), ("npx vitest run x.test.ts", True),
+                             ("python3 -m pytest tests", False), ('python3 -c "import app"', False)):
+            with self.subTest(proof=proof):
+                self.put("01-t.json", dict(BUILD, kind="test-first", allow=["tests/test_usage.py"], proof=proof))
+                orders, refused = wo.read_orders(self.repo)
+                self.assertEqual([o.kind for o in orders], ["test-first"] if valid else [])
+                self.assertEqual(["python3 -m unittest" in why for why in refused.values()], [] if valid else [True])
+
     def test_only_one_design_order_per_batch_by_number(self) -> None:
         for name, data in (("01-bad", dict(DESIGN, proof="make")), ("02-first", DESIGN), ("03-second", DESIGN),
                            ("04-look", REVIEW)):
@@ -167,6 +177,9 @@ class CheckChangesTests(unittest.TestCase):
             ("build", "check.py", "proof names"),
             ("fix", "tests/test_new.py", "proof names"),
             ("test", "src/new.py", "only test files"),
+            ("test-first", "tests/test_new_parser.py", None),
+            ("test-first", "src/new.py", "only test files"),
+            ("test-first", "tests/test_app.py", "existing test"),
             ("review", "src/new.py", "changes nothing"),
             ("design", "src/new.py", "changes nothing"),
             # other spellings this disk takes for the same names
@@ -190,7 +203,7 @@ class CheckChangesTests(unittest.TestCase):
                     self.assertTrue(any(why in line and path in line for line in found), found)
 
     def test_a_change_is_needed_except_for_a_review(self) -> None:
-        for kind, expected in (("build", 1), ("test", 1), ("fix", 1), ("review", 0), ("design", 0)):
+        for kind, expected in (("build", 1), ("test", 1), ("test-first", 1), ("fix", 1), ("review", 0), ("design", 0)):
             found = wo.check_changes(_order(kind), {}, baseline_tests=set(), tracked=TRACKED)
             self.assertEqual(len(found), expected, kind)
 
@@ -241,6 +254,52 @@ class TextAndFolderTests(Repo):
         for answer in ("", "Done.", "I cannot do: this", "There was nothing I CANNOT DO: all is done", "CANNOT DO it"):
             self.assertEqual(wo.cannot_do(answer), "", answer)
 
+    def test_what_a_proof_names_of_the_allowed_entries(self) -> None:
+        for proof, allow, named in (
+                ("python3 -m unittest tests.usage.test_parse", ("tests/usage/test_parse.py",), True),
+                ("python3 -m unittest tests.usage.test_parse.Case", ("tests/usage/**",), True),
+                ("python3 -m unittest tests.usage.test_parse", ("tests/other/**", "tests/test_parse.py"), False),
+                ("python3 -m unittest discover -s tests/usage -p test_parse.py", ("tests/usage/test_parse.py",), True),
+                ("vitest run --root web src/__tests__/x.test.tsx", ("web/src/__tests__/x.test.tsx",), True),
+                ("vitest run --root web src/__tests__/x.test.tsx", ("web/src/__tests__/**",), True),
+                ("vitest run --root web src/__tests__/x.test.tsx", ("web/e2e/**",), False),
+                ("python3 -m unittest tests.test_usage", (), False)):
+            with self.subTest(proof=proof, allow=allow):
+                self.assertEqual(proof_work.names_allowed(proof, allow), named)
+
+    def test_a_test_that_git_has_is_not_one_to_write(self) -> None:
+        tracked = {"tests/test_calc.py", "web/src/__tests__/x.test.tsx", "vite.config.ts"}
+        vitest = "web/node_modules/.bin/vitest run --root web src/__tests__/x.test.tsx"
+        for proof, allow, named in (
+                ("python3 -m unittest tests.test_calc", ("tests/**",), False),
+                ("python3 -m unittest tests.test_calc.SignTests", ("tests/test_calc.py",), False),
+                ("python3 -m unittest discover -s tests -p test_calc.py", ("tests/**",), False),
+                (vitest, ("web/**",), False),
+                ("python3 -m unittest tests.test_calc tests.test_new", ("tests/**",), True),
+                ("python3 -m unittest tests.test_calc tests.test_new", ("tests/test_new.py",), True),
+                (vitest + " src/__tests__/new.test.tsx", ("web/src/__tests__/**",), True),
+                ("python3 -m unittest discover -s tests/unit -p test_calc.py", ("tests/unit/**",), True),
+                ("vitest run --config vite.config.ts tests/unit", ("tests/**",), True)):
+            with self.subTest(proof=proof, allow=allow):
+                self.assertEqual(proof_work.names_allowed(proof, allow, tracked), named)
+
+    def test_more_sections_and_the_tests_must_fail_text(self) -> None:
+        self.put("01-t.json", dict(BUILD, kind="test-first", allow=["tests/test_usage.py"]))
+        order = wo.read_orders(self.repo)[0][0]
+        text = wo.contractor_prompt(order, [], "the tests passed", extra=("## One more\nSaid.",))
+        self.assertIn(f"## Proof\n{wo.FAILING_PROOF}\n{order.proof}\n\n", text)
+        self.assertIn("`setUpClass`, `setUpModule` or `beforeAll` runs before any test", text)
+        self.assertNotIn("and it must pass", text)
+        self.assertIn("## One more\nSaid.\n\n## Problems with the earlier attempt\nthe tests passed", text)
+
+    def test_facts_follow_the_note_of_their_order(self) -> None:
+        m = {"id": "m1", "round": 1}
+        wo.open_batch(m, [], {"01-a": "no", "02-b": "no"}, "abc")
+        wo.write_results(self.repo, m, {}, {"02-b": ["proof before the work: passed", "one more"]})
+        first, second = (self.folder / "results.md").read_text(encoding="utf-8").split("## 02-b")
+        self.assertNotIn("proof before", first)
+        self.assertIn("- note: no\n- proof before the work: passed\n- one more\n", second)
+
     def test_offer(self) -> None:
         victim = self.repo / "victim"
         victim.write_text("keep", encoding="utf-8")
@@ -249,7 +308,9 @@ class TextAndFolderTests(Repo):
         wo.write_offer(self.repo, True, 2)
         text = offer.read_text(encoding="utf-8")
         self.assertEqual((offer.is_symlink(), victim.read_text()), (False, "keep"))
-        for part in ("orders-ready", "stay with you", "Batches left in this round: 2", "`design`", "100755", *wo.RULES):
+        for part in ("orders-ready", "stay with you", "Batches left in this round: 2", "`design`", "100755", *wo.RULES,
+                     "- `test-first`: new tests, ordered before the code they test.", 'Error("Not implemented")',
+                     "it corrects it and Claude Code approves that; the results say so."):
             self.assertIn(part, text)
         for word in ("Carbon", "Neon", "Helium", "AGY-Claude", "crafter-auditor", "architecture.md", "design-review.md"):
             self.assertNotIn(word, text)

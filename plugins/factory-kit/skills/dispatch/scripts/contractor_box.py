@@ -32,9 +32,7 @@ if str(HERE) not in sys.path:
 
 import agy_guard  # noqa: E402
 import capacity  # noqa: E402
-import hold  # noqa: E402
 from handoff import GIT_SAFE, HandoffError, is_protected_path, read_own, sha256_file, strip_env  # noqa: E402
-from verify_run import SUITE_TIMEOUT_S, run_suite  # noqa: E402
 
 MAX_CHANGED_FILES = 40
 MAX_FILE_BYTES = 256 * 1024
@@ -441,7 +439,7 @@ def proof_lock(box: Box, repo: Path, scenarios: Path) -> List[str]:
         raise HandoffError(f"cannot lock the contractor's proof: {exc}") from exc
 
 
-# ---- Proof, commit and recovery ------------------------------------------------------------------
+# ---- Writing, commit and recovery ----------------------------------------------------------------
 
 
 def _target(root: Path, rel: str) -> Path:
@@ -507,7 +505,7 @@ def _put(path: Path, data: bytes, mode: int, *, replace: bool) -> None:
             os.unlink(tmp)
 
 
-def _write(root: Path, changes: Changes, replace: Optional[Set[str]] = None) -> None:
+def write_files(root: Path, changes: Changes, replace: Optional[Set[str]] = None) -> None:
     """Only the names in `replace` may take the place of a file; None: the folder is the script's own, and all may."""
     paths = sorted(changes)
     try:
@@ -522,31 +520,27 @@ def _write(root: Path, changes: Changes, replace: Optional[Set[str]] = None) -> 
             raise WriteStopped(f"cannot write {rel}: {exc}", paths[i:]) from exc
 
 
-def _clone_dependencies(repo: Path, dest: Path) -> None:
-    """Installed packages of the root and of each first-level folder, which git does not carry."""
+def _first_level(repo: Path) -> List[str]:
     with os.scandir(repo) as entries:
-        folders = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False) and e.name not in (".git", *DEPENDENCY_DIRS))
-    found = [
-        rel for rel in (os.path.join(folder, name) for folder in ["", *folders] for name in DEPENDENCY_DIRS)
-        if (repo / rel).is_dir() and not (repo / rel).is_symlink()
-        and (dest / rel).parent.is_dir() and not os.path.lexists(dest / rel)
-    ]
+        return sorted(e.name for e in entries if e.is_dir(follow_symlinks=False) and e.name not in (".git", *DEPENDENCY_DIRS))
+
+
+def _lacks(repo: Path, dest: Path, rel: str) -> bool:
+    """Whether `rel` is a real folder of the product that `dest` has room for and does not have."""
+    return ((repo / rel).is_dir() and not (repo / rel).is_symlink()
+            and (dest / rel).parent.is_dir() and not os.path.lexists(dest / rel))
+
+
+def clone_dependencies(repo: Path, dest: Path) -> None:
+    """Installed packages of the root and of each first-level folder, which git does not carry."""
+    wanted = (os.path.join(folder, name) for folder in ["", *_first_level(repo)] for name in DEPENDENCY_DIRS)
+    found = [rel for rel in wanted if _lacks(repo, dest, rel)]
     flags = "-cR" if sys.platform == "darwin" else "-R"
     for rel in ignored(repo, found):
         try:
             subprocess.run(["cp", flags, str(repo / rel), str(dest / rel)], capture_output=True, timeout=CLONE_TIMEOUT_S, check=True)
         except (OSError, subprocess.SubprocessError) as exc:
             raise HandoffError(f"cannot copy {rel} for the proof: {exc}") from exc
-
-
-def prove(box: Box, repo: Path, scenarios: Path, changes: Changes, cmd: str) -> Tuple[bool, List[str]]:
-    """Run `cmd` locked on a new export with the changes, never in the folder Vibe wrote in."""
-    repo = _real(repo)
-    fresh_copy(repo, box.proof)
-    _write(box.proof, changes)
-    _clone_dependencies(repo, box.proof)
-    supervisor = hold.supervised(box.root / hold.STOP_FLAG)  # the proof must not outlive this process
-    return run_suite(box.proof, cmd, SUITE_TIMEOUT_S, [*supervisor, *proof_lock(box, repo, scenarios)])
 
 
 def _require_clean(repo: Path, when: str) -> None:
@@ -567,7 +561,7 @@ def apply_and_commit(repo: Path, changes: Changes, subject: str, trailers: List[
         tracked = _tracked(repo)
     except HandoffError as exc:
         raise WriteStopped(str(exc), paths) from exc
-    _write(repo, changes, tracked)
+    write_files(repo, changes, tracked)
     _git(repo, "--literal-pathspecs", "add", "--", *paths)
     message = "\n".join([" ".join(subject.split()), "", *(" ".join(t.split()) for t in trailers)]) + "\n"
     env = {
@@ -642,7 +636,7 @@ def _drop_leftovers(repo: Path, rel: str) -> None:
             other.unlink()
 
 
-def recover(repo: Path, marker: str, since: str, applying: Dict[str, str]) -> str:
+def recover(repo: Path, marker: str, since: str, applying: Dict[str, str], name: str = "Factory-Order") -> str:
     """The commit of an interrupted order when it was made; else undo its half-written files and return "".
 
     `applying` is {path: sha256 of the bytes that were about to be written}. Every path is looked at before any is
@@ -652,7 +646,7 @@ def recover(repo: Path, marker: str, since: str, applying: Dict[str, str]) -> st
     log = _git(repo, "log", "-z", "--no-show-signature", "--format=%H%n%B", f"{since}..HEAD" if since else "HEAD")
     for entry in log.decode("utf-8", "replace").split("\0"):
         sha, _, body = entry.partition("\n")
-        if f"Factory-Order: {marker}" in body.split("\n"):
+        if f"{name}: {marker}" in body.split("\n"):
             return sha
     head = _head(repo)
     found = {rel: _needs_undo(repo, rel, ours, head.get(rel)) for rel, ours in sorted(applying.items())}

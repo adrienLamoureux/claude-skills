@@ -214,7 +214,7 @@ class Reading(_Reader):
 
     def test_without_a_reading_the_checks_are_handed_over(self) -> None:
         unproven = mock.patch.object(contractor.box, "vibe_guard", side_effect=handoff.HandoffError("no lock"))
-        broken = mock.patch.object(contractor, "_command", side_effect=OSError("EXAM-MARK"))
+        broken = mock.patch.object(contractor.order_sessions, "vibe_command", side_effect=OSError("EXAM-MARK"))
         refusal = {"export": tc.PLAN_REFUSAL, "exit": 1}
         money = {"export": None, "stderr": "overage", "exit": 1}
         # name, Vibe, a patch, more arguments; then: Vibe was started, its reason, what is remembered of Vibe

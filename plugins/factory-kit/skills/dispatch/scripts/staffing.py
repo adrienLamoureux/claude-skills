@@ -24,6 +24,7 @@ from launchd_common import factory_home  # noqa: E402
 
 STAFFING_FILE, LOCK_FILE = "staffing.json", "staffing.lock"
 MAX_ATTEMPTS = 2
+APPROVAL = "approval"  # no order kind: Claude Code's yes or no to a corrected test (proof_repair.py)
 READ_ONLY = ("review", "design")  # the order kinds that change nothing and answer with text
 NEW_MILESTONE_CAP = 0.80
 DEFAULT_COST, MIN_COST, MAX_COST = 0.11, 0.02, 0.60
@@ -144,7 +145,7 @@ def order_thinking(contractor: dict, kind: str) -> str:
 
 def order_time_limit(contractor: dict, kind: str) -> int:
     """Seconds for an order of this kind, whoever does it: the file's own `time_limit_s` holds for every kind."""
-    return contractor["time_limit_s"] or (TEST_TIME_LIMIT_S if kind == "test" else TIME_LIMIT_S)
+    return contractor["time_limit_s"] or (TEST_TIME_LIMIT_S if kind in ("test", "test-first") else TIME_LIMIT_S)
 
 
 def _decision(who: str, reason: str, until: Optional[float] = None) -> dict:
@@ -223,8 +224,13 @@ def _backup_fits(cap: dict, reserves: dict) -> bool:
             and not _under(claude["windows"]["five_hour"]["remaining"], reserves["five_hour"]))
 
 
-def _first_choice(vibe: Optional[dict], kind: str) -> Optional[dict]:
-    """O4 and O9: Vibe when it is ready. A design check has nobody else: it never waits and never goes to Claude Code."""
+def _first_choice(cap: dict, policy: dict, kind: str) -> Optional[dict]:
+    """O4 and O9: Vibe when it is ready. A design check has nobody else: it never waits and never goes to Claude Code.
+    An approval is Claude Code's, on the reserves of a step of its own, or nobody's: it never waits either."""
+    if kind == APPROVAL:
+        decision = _staff("claude", cap, policy)  # as staff_client
+        return _decision("return", decision["reason"]) if decision["who"] == "hold" else decision
+    vibe = cap["vibe"]
     if vibe is None:
         return _decision("vibe", "Vibe is ready, so it takes this order.")  # O4
     if kind == "design":
@@ -241,10 +247,10 @@ def staff_order(cap: dict, policy: dict, now: float, order: dict) -> dict:
     if order["kind"] in READ_ONLY and "vibe" in order["authors"]:
         reason = "Vibe wrote what is to be reviewed and nobody reviews their own work, so AGY Gemini does it."
         return _decision("return", reason)  # O3
-    vibe = cap["vibe"]
-    first = _first_choice(vibe, order["kind"])
+    first = _first_choice(cap, policy, order["kind"])
     if first:
         return first
+    vibe = cap["vibe"]
     reserves, reading = policy["reserves"]["agy"], cap["agy"]
     if not _gate_off(reserves):
         if not _readable(reading):

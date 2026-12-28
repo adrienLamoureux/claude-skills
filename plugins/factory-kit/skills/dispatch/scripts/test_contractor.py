@@ -429,7 +429,7 @@ class TimeLimits(_Case):
                         claude=lambda *a: asked.append((a[3], a[4])) or (True, "", {}))
         here = mock.Mock(copy=Path("/copy"))
         for kind in ("test", "review"):
-            contractor._backup_session(ctx, here, "prompt", kind, "claude", [])
+            contractor.order_sessions.claude_session(ctx, here, "prompt", kind, "claude", [])
         margin = contractor.SESSION_MARGIN_S
         self.assertEqual(asked, [(1800 + margin, ["/copy/**"]), (1200 + margin, [])])
 
@@ -456,7 +456,7 @@ class Impossible(_Case):
         p.ordered({"01-a": _order()})
         p.scenario({"vibe": {**_build(), "text": self.SAID}})
         head = p.git("rev-parse", "HEAD")
-        with mock.patch.object(contractor.box, "prove", side_effect=AssertionError("no proof is run")):
+        with mock.patch.object(contractor.proof_run, "prove", side_effect=AssertionError("no proof is run")):
             self.assertEqual(p.run("--max-steps", "1"), 0)
         self.assertEqual(len(p.calls("vibe")), 1)
         self._check(p, "vibe", head)
@@ -779,16 +779,16 @@ class Authors(_Case):
         p = self.product()
         p.ordered({})
         order = work_orders.Order("01-x", "0", "review", "t", "g", (), ("lib/util.py",), "")
-        self.assertEqual(contractor._authors(p.repo, {"id": "m1"}, order), [])
+        self.assertEqual(contractor.order_commit.authors(p.repo, {"id": "m1"}, order), [])
         p.put("lib/never-committed.py", "x = 1\n")
         unknown = work_orders.Order("01-x", "0", "review", "t", "g", (), ("lib/never-committed.py",), "")
-        self.assertEqual(contractor._authors(p.repo, {"id": "m1"}, unknown), ["vibe"])
+        self.assertEqual(contractor.order_commit.authors(p.repo, {"id": "m1"}, unknown), ["vibe"])
 
         def fail(*args: object) -> str:
             raise handoff.HandoffError("git log failed")
 
         with mock.patch.object(contractor.box, "git_text", fail):
-            self.assertEqual(contractor._authors(p.repo, {"id": "m1"}, order), ["vibe"])
+            self.assertEqual(contractor.order_commit.authors(p.repo, {"id": "m1"}, order), ["vibe"])
 
 
 class Money(_Case):
@@ -813,7 +813,7 @@ class Crashes(_Case):
         real = contractor.box.apply_and_commit
 
         def die(repo, changes, subject, trailers):
-            real(repo, changes, subject, trailers) if committed else contractor.box._write(repo, changes)
+            real(repo, changes, subject, trailers) if committed else contractor.box.write_files(repo, changes)
             raise SystemExit(9)
 
         with mock.patch.object(contractor.box, "apply_and_commit", die), self.assertRaises(SystemExit):
@@ -860,7 +860,7 @@ class Crashes(_Case):
         p = self._ready()
 
         def fail(repo, changes, subject, trailers):
-            contractor.box._write(repo, changes)
+            contractor.box.write_files(repo, changes)
             raise handoff.HandoffError("git commit failed")
 
         with mock.patch.object(contractor.box, "apply_and_commit", fail):
@@ -882,14 +882,14 @@ class Crashes(_Case):
 
     def test_a_commit_made_during_the_proof_is_never_written_over(self) -> None:
         p = self._ready()
-        real = contractor.box.prove
+        real = contractor.proof_run.prove
 
         def prove(*args):
             p.put("lib/new.py", "mine\n")
             p.commit()
             return real(*args)
 
-        with mock.patch.object(contractor.box, "prove", prove):
+        with mock.patch.object(contractor.proof_run, "prove", prove):
             self.assertEqual(p.run("--max-steps", "1"), 0)
         self.assertEqual(p.text("lib/new.py"), "mine\n")
         self.assertIn("the repository changed", p.runs()[0]["why"])
@@ -1062,14 +1062,14 @@ class NotAsCommitted(_Case):
         p = self.product()
         p.ordered({"01-a": _order()})
         p.scenario({"vibe": _build()})
-        real = contractor.box.prove
+        real = contractor.proof_run.prove
 
         def prove(*args):
             p.git("update-index", "--assume-unchanged", "lib/util.py")
             p.put("lib/util.py", "mine\n")
             return real(*args)
 
-        with mock.patch.object(contractor.box, "prove", prove):
+        with mock.patch.object(contractor.proof_run, "prove", prove):
             self.assertEqual(p.run("--max-steps", "1"), 0)
         self.assertEqual((p.text("lib/util.py"), p.items()[0]["status"], p.items()[0]["attempts"]), ("mine\n", "returned", 1))
         self.assertIn("so nothing was written", p.runs()[0]["why"])
@@ -1134,14 +1134,14 @@ class SomebodyElsesFile(_Case):
 
     def test_a_file_made_during_the_proof_is_never_written_over(self) -> None:
         p = self._ordered("lib/new.py")
-        real = contractor.box.prove
+        real = contractor.proof_run.prove
 
         def prove(*args):
             if not (p.repo / "lib/new.py").exists():
                 self._theirs(p, "lib/new.py")
             return real(*args)
 
-        with mock.patch.object(contractor.box, "prove", prove):
+        with mock.patch.object(contractor.proof_run, "prove", prove):
             self._returned(p)
         self.assertEqual(p.text("lib/new.py"), MINE)
         self.assertEqual(p.runs()[0]["why"], contractor.CHANGED)
@@ -1151,14 +1151,14 @@ class SomebodyElsesFile(_Case):
         for text in ("mine\n", "VALUE = 2\n"):  # also with the very bytes Vibe wrote: still not ours
             with self.subTest(text=text):
                 p = self._ordered("lib/new.py")
-                real = contractor.box._write
+                real = contractor.box.write_files
 
                 def write(root, *args):
                     if Path(root) == p.repo and not (p.repo / "lib/new.py").exists():
                         self._theirs(p, "lib/new.py", text, ignored=False)
                     return real(root, *args)
 
-                with mock.patch.object(contractor.box, "_write", write):
+                with mock.patch.object(contractor.box, "write_files", write):
                     self._returned(p)
                 self.assertEqual((p.text("lib/new.py"), p.state()["status"] != "needs-user"), (text, True))
                 self.assertEqual(p.git("status", "--porcelain"), "?? lib/new.py\n")

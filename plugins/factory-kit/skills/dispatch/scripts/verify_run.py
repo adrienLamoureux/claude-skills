@@ -237,26 +237,35 @@ def _start_app(
         time.sleep(POLL_S)
 
 
-def run_suite(repo: Path, cmd: str, timeout_s: float = SUITE_TIMEOUT_S, lock: Sequence[str] = ()) -> Tuple[bool, List[str]]:
-    if not cmd:
-        return True, []
+def run_command(folder: Path, cmd: str, timeout_s: float, lock: Sequence[str] = ()) -> Tuple[Optional[int], str]:
+    """(exit code, whole output) of `cmd` in `folder`. The code is None when it timed out or did not start, and the text
+    then says which."""
     try:
         proc = _run_group(
             [*lock, *shlex.split(cmd)],
             timeout_s,
-            cwd=str(repo),
+            cwd=str(folder),
             env=strip_env(os.environ),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
     except subprocess.TimeoutExpired:
-        return False, [f"suite timed out after {timeout_s:g} s"]
+        return None, f"suite timed out after {timeout_s:g} s"
     except OSError as exc:
-        return False, [f"suite could not start: {exc}"]
-    if proc.returncode == 0:
+        return None, f"suite could not start: {exc}"
+    return proc.returncode, _text(proc.stdout)
+
+
+def run_suite(repo: Path, cmd: str, timeout_s: float = SUITE_TIMEOUT_S, lock: Sequence[str] = ()) -> Tuple[bool, List[str]]:
+    if not cmd:
         return True, []
-    tail = [ln.rstrip()[:MAX_LINE_CHARS] for ln in _text(proc.stdout).splitlines() if ln.strip()][-15:]
-    return False, tail or [f"suite exited {proc.returncode}"]
+    code, output = run_command(repo, cmd, timeout_s, lock)
+    if code == 0:
+        return True, []
+    if code is None:
+        return False, [output]
+    tail = [ln.rstrip()[:MAX_LINE_CHARS] for ln in output.splitlines() if ln.strip()][-15:]
+    return False, tail or [f"suite exited {code}"]
 
 
 def _run_scenario(mdir: Path, run: str, env: Dict[str, str], timeout_s: float, log: Path) -> Optional[List[str]]:

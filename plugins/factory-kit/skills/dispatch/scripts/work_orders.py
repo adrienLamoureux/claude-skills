@@ -14,10 +14,11 @@ import shlex
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Sequence, Set, Tuple
+from typing import Dict, List, Mapping, Sequence, Set, Tuple
 
 import code_rules
 import handoff
+import proof_report
 from staffing import MAX_ATTEMPTS, READ_ONLY  # attempts per order
 
 ORDERS_DIR, CONTRACTOR_FILE, RESULTS_FILE = "work-orders", "contractor.md", "results.md"
@@ -29,7 +30,7 @@ MAX_TITLE, MAX_GOAL, MAX_PATHS = 120, 8000, 20
 MAX_NOTE, MAX_WORDS, MAX_DIFF, MAX_LISTED = 500, 6000, 60_000, 400
 MAX_DESIGN = 60_000  # characters kept of an answer that has a file of its own: a design check, or a long review
 
-KINDS = ("build", "test", "fix", "review", "design")
+KINDS = ("build", "test", "test-first", "fix", "review", "design")
 KEYS = frozenset(("version", "kind", "title", "goal", "allow", "read", "proof"))
 NAME_RE = re.compile(r"[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.json")
 OPERATORS = frozenset(("&&", "||", ";", "|"))
@@ -46,8 +47,8 @@ RULES = (
     "docs/charter.md, docs/spec.md, docs/map.md, or a file recorded when the milestone started.",
     "Never change, in any folder: " + ", ".join(BUILD_FILES) + ".",
     "`build` and `fix` change no existing test and no file named in `proof`; `test` changes only test files; "
-    "`review` and `design` change nothing.",
-    "`build`, `test` and `fix` change at least one file; a `review` or `design` order answers with text.",
+    "`test-first` only adds new test files; `review` and `design` change nothing.",
+    "`build`, `test`, `test-first` and `fix` change at least one file; a `review` or `design` order answers with text.",
 )
 QUALITY = code_rules.prompt_lines()  # a product's own are passed to contractor_prompt()
 OFFER = """# A contractor is offered
@@ -70,7 +71,7 @@ Exactly these keys:
  "proof": "python3 -m unittest tests.usage.test_parse"}
 ```
 
-- `kind`: `build`, `test`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
+- `kind`: `build`, `test`, `test-first`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
 - `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`,
   `~`, leading `/`, backslash or bare `**`.
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or
@@ -78,10 +79,15 @@ Exactly these keys:
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
 - `design`: like `review`, for a written design before code exists; one per batch, and `results.md` names the file
   with its whole answer.
+- `test-first`: new tests, ordered before the code they test. `proof` runs them with `python3 -m unittest` or vitest
+  and every test must fail until the code is right, so commit stubs that raise `NotImplementedError` or throw
+  `Error("Not implemented")` first. `goal`: one line per case, with the expected result.
 
 ## What is accepted back (one broken rule refuses the whole attempt)
 """ + "".join(f"- {rule}\n" for rule in RULES) + """
 Existing tests, dependencies, build settings and design stay with you.
+When the contractor shows that a test of yours written after the milestone started is wrong (`build` or `fix`,
+`unittest` or vitest), it corrects it and Claude Code approves that; the results say so.
 
 Commit everything, set the milestone state to `orders-ready`, then end your turn.
 """
@@ -91,6 +97,13 @@ IMPOSSIBLE = (
     f"that you may not create: stop, and end your answer with a line that starts with `{CANNOT}` and gives the reason. "
     "The order then goes back at once and none of your changes are kept. That you cannot run commands, or that the work "
     "is hard, is no such reason."
+)
+FAILING_PROOF = (  # the proof section of a `test-first` order
+    "A script runs this command after you finish. Every test must run and fail, because the code is missing or wrong: "
+    "by a failed expectation or the stub's own \"not implemented\" error. A test that passes, is skipped, does not load "
+    "or fails by its own mistake refuses the attempt. When today's code raises another error, catch it in the test and "
+    "fail there: `self.fail(...)` in Python, `expect.fail(...)` in vitest. Code in `setUpClass`, `setUpModule` or "
+    "`beforeAll` runs before any test, so call the code under test in the test itself or in `setUp` / `beforeEach`."
 )
 WORDS_HEADING = "Contractor's words (not checked; may be wrong)"
 WORKERS = {"vibe": "Vibe", "claude": "Claude Code"}
@@ -151,12 +164,14 @@ def _check_allow(entry: str) -> None:
     _require(ok, f'"allow" entry {entry!r} must be an exact relative file or a folder ending in /**')
 
 
-def _check_proof(proof: object) -> str:
+def _check_proof(proof: object, kind: str) -> str:
     ok = isinstance(proof, str) and proof.strip() and not _has_control(proof, "\t")
     _require(ok, '"proof" must be one command on one line')
     _require(not OPERATORS & set(shlex.split(proof)), '"proof" must be one command, without && || ; |')
     _require(not handoff.deploy_command(proof), '"proof" must not deploy, provision, or publish')
     _require(not handoff.npx_auto_yes(proof), '"proof" must not use npx -y/--yes or npm_config_yes')
+    _require(kind != "test-first" or proof_report.runner(proof),
+             'a test-first order needs a "proof" that runs `python3 -m unittest` or vitest')
     return proof
 
 
@@ -177,7 +192,7 @@ def _parse(raw: bytes, tracked: Set[str]) -> Dict[str, object]:
     if review:
         _require(data["proof"] == "", f'a {data["kind"]} order needs "proof": ""')
     else:
-        _check_proof(data["proof"])
+        _check_proof(data["proof"], data["kind"])
     return data
 
 
@@ -245,7 +260,7 @@ def open_batch(m: dict, orders: List[Order], refused: Dict[str, str], head: str)
 
 # ---- What may come back ---------------------------------------------------------------------------
 
-def _allowed(path: str, allow: Sequence[str]) -> bool:
+def allowed(path: str, allow: Sequence[str]) -> bool:
     return any(path.startswith(e[:-2]) if e.endswith("/**") else path == e for e in allow)
 
 
@@ -261,14 +276,15 @@ def _path_problems(order: Order, path: str, locked: Set[str], tracked: Set[str])
     low = handoff.fold(path)
     existing = low in {handoff.fold(t) for t in tracked}
     checks = [
-        (not _allowed(path, order.allow), "outside the allowed paths"),
+        (not allowed(path, order.allow), "outside the allowed paths"),
         (existing and path not in tracked, "differs only in upper or lower case from a tracked file"),
         (_never(path, locked), "never accepted from a contractor"),
         (any(fnmatch.fnmatchcase(posixpath.basename(low), p) for p in BUILD_FILES),
          "dependencies and build settings stay with Engineering"),
     ]
-    if order.kind == "test":
-        checks.append((not handoff.is_test_path(path), "a test order changes only test files"))
+    if order.kind in ("test", "test-first"):
+        checks.append((not handoff.is_test_path(path), f"a {order.kind} order changes only test files"))
+        checks.append(((order.kind, existing) == ("test-first", True), "an existing test was changed"))
     else:
         named = {handoff.fold(posixpath.normpath(w.split("::")[0])) for w in shlex.split(order.proof)}
         checks.append((handoff.is_test_path(path) and existing, "an existing test was changed"))
@@ -303,7 +319,7 @@ def _section(title: str, lines: Sequence[str]) -> str:
 
 
 def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff: str = "",
-                      quality: Sequence[str] = QUALITY) -> str:
+                      quality: Sequence[str] = QUALITY, extra: Sequence[str] = ()) -> str:
     review = order.kind in READ_ONLY
     task = "Change no file: answer with your findings as text." if review else "Do it by editing files."
     listed = [_clean(p, "") for p in tracked]
@@ -318,10 +334,12 @@ def contractor_prompt(order: Order, tracked: List[str], earlier: str = "", diff:
         _section("Files to read", order.read or ("none named",)),
     ]
     if order.proof:
-        parts.append(f"## Proof\nA script runs this command after you finish, and it must pass:\n{order.proof}")
+        says = {"test-first": FAILING_PROOF}.get(order.kind, "A script runs this command after you finish, and it must pass:")
+        parts.append(f"## Proof\n{says}\n{order.proof}")
     parts.append(_section("Rules (one broken rule refuses the whole attempt)", (*RULES, *quality)))
     if not review:
         parts.append(f"## If the order cannot be done\n{IMPOSSIBLE}")
+    parts += extra
     if earlier:
         parts.append(f"## Problems with the earlier attempt\n{earlier}")
     if diff:
@@ -356,13 +374,17 @@ def write_offer(repo: Path, offered: bool, left: int) -> None:
         path.unlink()
 
 
-def cannot_do(answer: str) -> str:
-    """The contractor's answer from its `CANNOT DO:` line on, or "" when it has none."""
+def said(answer: str, mark: str) -> str:
+    """The contractor's answer from its first line that starts with `mark` on, or "" when it has none."""
     lines = _clean(answer).split("\n")
     for i, line in enumerate(lines):
-        if line.translate({ord(c): None for c in "*_`"}).lstrip("#>- \t").upper().startswith(CANNOT):
+        if line.translate({ord(c): None for c in "*_`"}).lstrip("#>- \t").upper().startswith(mark):
             return "\n".join(lines[i:]).strip()
     return ""
+
+
+def cannot_do(answer: str) -> str:
+    return said(answer, CANNOT)
 
 
 def quoted(words: str, limit: int = MAX_WORDS) -> str:
@@ -374,7 +396,7 @@ def quoted(words: str, limit: int = MAX_WORDS) -> str:
     return "\n".join([f"### {WORDS_HEADING}", "", *(f"    {line}" for line in text.split("\n"))])
 
 
-def _result_lines(item: dict, words: str, answer: str = "") -> List[str]:
+def _result_lines(item: dict, words: str, answer: str = "", facts: Sequence[str] = ()) -> List[str]:
     """`answer` is the file that holds the words whole; they are then not repeated here."""
     who = WORKERS.get(item["by"], _line(item["by"]) or "nobody")
     lines = [
@@ -383,6 +405,7 @@ def _result_lines(item: dict, words: str, answer: str = "") -> List[str]:
         f"- who: {who}",
         f"- commit: {_line(item['commit']) or 'none'}",
         f"- note: {_line(item['note']) or 'none'}",
+        *(f"- {fact}" for fact in facts),
     ]
     if answer:
         return [*lines, f"- answer: {answer}"]
@@ -434,13 +457,13 @@ def _answer_file(folder: Path, record: dict, item: dict, words: str) -> str:
     return f"{handoff.HANDOFF_DIR}/{ORDERS_DIR}/{target.relative_to(folder).as_posix()}"
 
 
-def write_results(repo: Path, m: dict, words: Dict[str, str]) -> None:
+def write_results(repo: Path, m: dict, words: Dict[str, str], facts: Mapping[str, Sequence[str]] = {}) -> None:
     record = m["orders"]
     folder = _real_dir(_own_handoff(repo) / ORDERS_DIR)
     lines = [f"# Work order results, round {record['round']}, batch {record['batch']}"]
     for item in record["items"]:
-        said = words.get(item["id"], "")
-        lines += _result_lines(item, said, _answer_file(folder, record, item, said))
+        told = words.get(item["id"], "")
+        lines += _result_lines(item, told, _answer_file(folder, record, item, told), facts.get(item["id"], ()))
     handoff.atomic_write_text(folder / RESULTS_FILE, "\n".join(lines) + "\n")
 
 

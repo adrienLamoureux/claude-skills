@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.3.0)
+# `.handoff/` Protocol (`factory-kit` 1.4.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -133,10 +133,11 @@ Engineering writes the orders, commits everything, sets `orders-ready` and ends 
 ```
 
 - File name `^[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.json$`, `nn` unique. A file with any other name is refused and shown as `order file <n>`, never by its name.
-- `kind`: `build`, `test`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
+- `kind`: `build`, `test`, `test-first`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
 - `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`, `~`, leading `/`, backslash or bare `**`.
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or installs without asking.
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
+- `test-first`: new tests, ordered before the code they test ("Tests First").
 - `design`: the same rules as `review`, for a written design before code exists. At most one per batch, by order number: a second one is refused.
 - The contractor cannot run commands or set the executable bit: for a program, commit an executable stub (mode 100755) first and order only its content.
 
@@ -171,6 +172,51 @@ The contractor only ever gets what is committed in git: the copy and the proof a
 
 A committed file is written over only when the bytes on disk are exactly the committed ones, so a file converted to CRLF, `ident` or a git filter, or edited behind `assume-unchanged` or `skip-worktree`, is never written. An order that names such a file in `allow` is returned before anyone starts. Under a `folder/**` entry the order runs, and if it changes such a file, nothing is written and the order is returned. A new file is committed through git's filters and conversions as usual.
 
+## Tests First
+
+A `test-first` order has the same keys. It is refused when read unless `proof` runs `python3 -m unittest` or vitest, the only runners whose output the script reads. It adds new test files only, has the time limit of a `test` order, and gets the same code rules.
+
+Its proof has to fail: at least one test runs, none passes or is skipped, and every error is a failed expectation (`AssertionError`, `TestingLibraryElementError`), `NotImplementedError` or says `not implemented`. A file, module or `setUpClass` / `beforeAll` that fails before its tests run refuses the attempt. So Engineering commits stubs that raise `NotImplementedError` or throw `Error("Not implemented")` first. Otherwise the note is `the new tests do not fail as tests of missing code must`, and the next attempt is told what was wrong. A test for a bug where today's code raises another error (a `KeyError`, a `TypeError`) has to catch it and fail there: `self.fail(...)` in Python, `expect.fail(...)` in vitest. A script cannot see a wrong expected value, or a fault behind the first call of a stub: those surface when the code is built ("A Faulty Test").
+
+A `build` or `fix` whose `proof` names a file in `allow` of a `test-first` order of the same batch that is not `done` (a test that git already has does not count) is returned without a session: `the tests it must pass were not written`. Number the tests before the code.
+
+For a `build` or `fix` with such a runner the script also runs the proof:
+
+- **Before the first attempt**, at most 120 s: the prompt gets up to 12 failing tests with their errors. An error of the script skips it.
+- **After the commit**, on purpose broken: at most 8 places in the new and changed lines (a comparison or `and` / `or` turned round, a `not` removed), within 120 s. A break after which the proof still passes was not noticed. This only reports: the order stays `done`, and a break of equal meaning can be reported too.
+
+## A Faulty Test
+
+When no correct code could pass a test, Vibe may correct it in the session that finds the fault, with a `build` or `fix` whose proof has such a runner. It ends its answer with a line that starts with `TEST WRONG:`. Not offered to the Claude Code backup.
+
+- **Which tests:** existing test files that the proof names, never one recorded in the milestone's baseline or present at its `quality_base`. So the tests of the milestone's start never change; after a question answered in mid-milestone, neither do those written before it.
+- **Script checks,** each a refusal: at most 60 changed lines; every test name kept; not fewer assertions; not more skips; no code rule broken; the corrected proof, without Vibe's code, still fails; no test of it fails there because a module or package cannot be found.
+- **Approval:** one Claude Code session (`sonnet`, `medium`) that can change nothing. It sees the product with the new test whole and without Vibe's code, the old test as a diff, the order, what the proof printed and Vibe's reason, never the hidden checks. Only a last line that is exactly `APPROVED` approves. With Claude Code under its reserve, nothing is approved and the batch goes on.
+- **Then:** an approved test is committed with the trailers `Factory-Repair: <marker>` and `Factory-Contractor: Vibe (<model>)`, and the code has one more attempt if it still fails. A refused one stays as it was.
+
+One approval per order, at most 3 per batch. It is a line in `runs.jsonl`: `<mid>:test-approval:<round>` (role `test-approver`, backend `claude`), `why` `corrected` or `refused`. Engineering sees every correction in its results and in the history.
+
+## Record, Results and Pauses
+
+Items of `m["orders"]["items"]` in `.factory/record.json` have three more keys, absent until set, so older records load unchanged: `"before": "failed"` (or `passed`), `"repair": "corrected"` (or `asked`, `refused`), `"breaks": [8, 5]` (tried, not noticed). `results.md` has these lines after `- note:`, only when they hold:
+
+```
+- proof before the work: passed
+- test corrected: <commit> (Vibe wrote it, Claude Code approved it); check that it still demands as much
+- test correction not approved by Claude Code
+- broken on purpose: 5 of 8 not noticed; order more cases
+```
+
+`; order more cases` only over half. The places (`bridge/x.py:41: == became !=`) are under the contractor's words. The commit of a correction is found by its trailer, never read from the record.
+
+| Moment | Pause or signal | Crash, then restart |
+|---|---|---|
+| The run before the work | attempt given back | attempt counted, `cut short` |
+| Script checks and approval of a correction | attempt given back, `repair` removed | from the approval session on, `asked` stays: this order asks nobody again; after a crash during the script checks it may ask later |
+| Commit of a corrected test | finishes | half-written files are undone; a finished commit counts |
+| Vibe's code after it | attempt given back; the corrected test stays | as for any attempt |
+| Breaks | no further break; the order is `done` | `done` by its commit, without the line |
+
 ## What Is Accepted Back
 
 The contractor's folder is compared file by file with what it was given; whole files are taken, never a patch. One broken rule refuses the whole attempt.
@@ -179,17 +225,17 @@ The contractor's folder is compared file by file with what it was given; whole f
 2. The path matches `allow`, is not ignored by git, and does not differ only in upper or lower case, or in another spelling such as `ſ` for `s`, from a tracked file. A file that git does not track and that is already on disk is never written over, under any spelling the disk takes for it. The names in rules 3 to 5 are compared the same way.
 3. Never: protected agent or factory settings; a path with a segment `.vibe`, `.handoff`, `.github` or one starting with `.git`; `docs/charter.md`, `docs/spec.md`, `docs/map.md`; any file recorded in the milestone's baseline.
 4. Never, in any folder and any case: `package.json`, `package-lock.json`, `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`, `pytest.ini`, `conftest.py`, `makefile`, `tsconfig.json`, `vite.config.*`, `vitest.config.*`, `jest.config.*`, `sitecustomize.py`.
-5. `build` and `fix`: no existing test file and no file named in `proof`. `test`: only test files. `review` and `design`: no change at all.
-6. `build`, `test` and `fix` change at least one file. A `review` or `design` order returns text.
-7. `build`, `test` and `fix` add no blocking finding of the code rules to `HEAD` ("Code Rules"). The attempt's detail names at most 20.
+5. `build` and `fix`: no existing test file ("A Faulty Test" is the one exception) and no file named in `proof`. `test`: only test files. `test-first`: only new test files. `review` and `design`: no change at all.
+6. `build`, `test`, `test-first` and `fix` change at least one file. A `review` or `design` order returns text.
+7. `build`, `test`, `test-first` and `fix` add no blocking finding of the code rules to `HEAD` ("Code Rules"). The attempt's detail names at most 20.
 
-A `build`, `test` or `fix` must then pass its `proof`. The script commits the files itself, with the trailers `Factory-Order: <mid>/r<round>/b<batch>/<id>` and `Factory-Contractor: Vibe (<model>)` or `Factory-Contractor: Claude Code (sonnet)`.
+A `build`, `test` or `fix` must then pass its `proof`; the proof of a `test-first` order must fail as "Tests First" says. The script commits the files itself, with the trailers `Factory-Order: <mid>/r<round>/b<batch>/<id>` and `Factory-Contractor: Vibe (<model>)` or `Factory-Contractor: Claude Code (sonnet)`.
 
 Nobody reviews their own work. A review or design check goes to neither worker when an order commit of this milestone by Vibe touched a file it reads, also one made before a clarification or before the file was renamed (when git cannot say who wrote it, Vibe counts as the author); such a commit by Claude Code keeps the review from Claude Code. These rules, the proof and the commit are the same for both workers. A Claude Code session that fails returns the order at once.
 
 ## What the Contractor Says
 
-The contractor here is Vibe or Claude Code, its backup. Proof output, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
+The contractor here is Vibe or Claude Code, its backup. Proof output, the failing tests of the run before the work, the places of unnoticed breaks, refused paths, commit errors, the error of a failed Claude Code session, review text, the reason of an impossible order and the last 2,000 characters of the answer to a failed `build`, `test`, `test-first` or `fix` are under the heading `Contractor's words (not checked; may be wrong)`, 6,000 characters at most. This holds for failed and returned orders too. A note holds no text from the contractor: fixed words and counts, such as `the proof failed` or `2 rule(s) of the work order were broken`.
 
 Two answers of a `done` order go whole to a file of their own instead, 60,000 characters at most: a design check's ("Work Orders"), and a review's when it is over 6,000 characters. That review is in `.handoff/work-orders/done/r<round>-b<batch>/<id>.md`, under the title `# Review by the contractor` and otherwise laid out like `design-review.md`. `results.md` then has the line `- answer: <that path>` after the note, and no words for that order. A restarted round uses the same folders again, so such a file counts as the contractor's answer only when `results.md` has its line.
 
@@ -211,7 +257,7 @@ Vibe, the Claude Code backup and the proof, with what they started, are ended wi
 - **The check reading is sealed** further: it cannot write under `/private/var/folders`, Vibe's `logs/` or `vibehistory` in its home, so the check text is not left where a later order can read it. Its temporary files and session record go to its own output folder. An unproven lock skips the reading.
 - **Sign-in:** the factory has its own (`VIBE_HOME=~/.vibe/factory-kit`, `VIBE_TOKEN_STORE=file`), in a file only your account can read. Vibe renews it every 15 minutes or so and must be able to save it, which a lock on the Keychain prevents. The factory looks at that file's date, never inside it. Limit: Vibe, so also what steers it, could read that file. A run killed while it renews can lose the sign-in.
 - **The proof** runs in a second, fresh export, never in the folder Vibe wrote in, under the product lock, which also blocks the Keychain, `~/.vibe` and the contractor's folders.
-- Vibe is started only once its own lock is proven and, for a build, test or fix, the proof's lock too. The Claude Code backup needs the proof's lock only, so a Claude Code review starts with no lock check.
+- Vibe is started only once its own lock is proven and, for a build, test, test-first or fix, the proof's lock too. The Claude Code backup needs the proof's lock only, so a Claude Code review starts with no lock check.
 
 **The Claude Code backup is not under `sandbox-exec`.** It works in the same kind of copy, and these hold it: only the tools `Read`, `Glob`, `Grep`, `Write` and `Edit` (no shell, web, MCP or subagent); `--permission-mode dontAsk`, with writes allowed in the copy only (nowhere for a review) and reads in the copy only; the product, its scenarios and `~/.factory-kit` also denied by name; `--setting-sources ""`, `--safe-mode`, `--strict-mcp-config` and no session persistence, so no settings, hooks, plugins, skills, `CLAUDE.md` or memory is loaded, from the copy or from above it (the copy holds no `.claude/` either). Admin-managed settings still apply. This relies on Claude Code enforcing its own rules; factory-kit does not probe them.
 

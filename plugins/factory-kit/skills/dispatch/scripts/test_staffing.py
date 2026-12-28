@@ -143,6 +143,18 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(got["reason"], "Vibe is not available and a design check is never handed to Claude Code, "
                                         "so Engineering does it.")
 
+    def test_the_approval_of_a_corrected_test_is_claude_codes_or_nobodys(self):
+        """It takes the reserves of a Claude Code step and never holds; neither Vibe nor AGY Gemini is looked at."""
+        asked = {"kind": st.APPROVAL, "attempts": 0, "authors": []}
+        for claude, rules, who in ((reading(0.25, 0.20), policy(), "claude"), (None, policy(claude=OFF), "claude"),
+                                   (reading(week=0.24), policy(), "return"), (reading(five=0.19), policy(), "return"),
+                                   (None, policy(), "return"), (reading(), policy(on=False), "return")):
+            with self.subTest(claude=claude, who=who):
+                cap = {"agy": None, "claude": claude, "vibe": None}
+                got = st.staff_order(cap, rules, 0, asked)
+                self.assertEqual(got["who"], who, got["reason"])
+                self.assertNotRegex(got["reason"], r"Claude(?! Code)")
+
     def test_only_a_design_order_on_flash_takes_the_design_effort(self):
         for model, kind, effort in (("mistral-5-flash", "design", "max"), ("mistral-5-flash", "review", "high"),
                                     ("mistral-5-flash", "build", "high"), ("mistral-5-nano", "design", "high"),

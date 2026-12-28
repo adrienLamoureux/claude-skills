@@ -298,7 +298,7 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
       Also in 1.2.0 (built, tested with fakes only, not installed): a check reader, off by default, with a
       consent of its own (`staffing.py check-reader on <repo>`), which sends the spec and hidden checks to
       Mistral. Vibe reads a milestone's checks once, and Claude Code corrects or dismisses each doubt.
-- [ ] 1.2.1 (built, tested with fakes only, not installed): a review over 6,000 characters is kept whole, up
+- [x] 1.2.1 (merged; built and tested with fakes only): a review over 6,000 characters is kept whole, up
       to 60,000, in a file of its own; a `test` order gets 30 minutes instead of 20 unless the staffing file
       names a time; the Client's note in `.factory/note-<mid>.md` is added to every new brief of that milestone.
 - [ ] craft-kit 0.5.1 (built, tested with fakes only, not installed): findings go back to the contractor, one
@@ -316,8 +316,9 @@ Engineering, behind `.handoff/`. Replaces the ticket loop of 0.3 to 0.6.
 ## Quality guardrails
 
 factory-kit 1.3.0, craft-kit 0.6.0 (in `antigravity-skills`), dev-kit 1.6.0, campaign-kit 0.6.0.
+1.3.0 is merged (#29) and not installed.
 
-- [x] Built and tested, not installed: one checker (`code_rules.py` and its five modules), copied
+- [x] Built and tested: one checker (`code_rules.py` and its five modules), copied
       byte for byte into the four kits, with one table of limits. It blocks files over 500 lines,
       functions over 50 (React components and hooks 100, test functions 80), complexity over 10 in
       Python and 15 in JavaScript and TypeScript, more than 7 parameters, 6 copied lines in product
@@ -330,10 +331,31 @@ factory-kit 1.3.0, craft-kit 0.6.0 (in `antigravity-skills`), dev-kit 1.6.0, cam
       four accepted milestones would have been stopped. Seven rules had no finding on real code, so
       they are untested there: file length, silencer, secret, layer, policy, unreadable and outside
       URL. Product copied blocks gave one false alarm in two findings: watch the next milestone.
-- [ ] Do not install before Bridge m5 is accepted. factory-kit and craft-kit are then installed
-      together, by the user.
+- [ ] Install order (user's decision of 2026-12-27): Bridge m5 accepted, then both kits
+      (factory-kit and craft-kit, together, by the user), then a one-time code quality adjustment of
+      existing code. Do not install before Bridge m5 is accepted.
 - [ ] A warning may start to block after one accepted milestone with at most 1 false alarm in 10:
       one word in the table (`RULES` in `code_policy.py`, then every copy).
+
+## Vibe takes more from AGY Gemini — factory-kit 1.4.0
+
+**Goal:** spend less of AGY Gemini's week on tests. In Bridge m5 one step cost 4.8 points, 55% of
+what it wrote was tests, and four faulty tests cost Vibe sessions and two corrections by hand.
+craft-kit 0.7.0 (in `antigravity-skills`) orders the new kind.
+
+- [ ] 1.4.0 (built, tested with fakes only, not installed): a `test-first` order (Vibe writes tests
+      from a list of cases, a script keeps them only when they fail as tests of missing code do); the
+      proof runs before the work and the new code is broken on purpose after it; a wrong test written
+      after the milestone started (`build` and `fix` orders) is corrected in the same Vibe session
+      when a script and then Claude Code agree. Not installed before Bridge m5 is accepted; both kits
+      together, by the user.
+- [ ] Measure on the first milestone after it, from what is already recorded: AGY points
+      (`quota_start` / `quota_end` in `runs.jsonl`); test lines in commits without a `Factory-Order`
+      trailer against all lines there (55% today, goal under 20%); commits with `Factory-Repair`; cost
+      of the `test-approval` runs; `breaks` of pieces with Vibe's tests against 30 of 50 not noticed
+      (60%). Under 2 points saved: drop `test-first` from the offer, one line.
+- [ ] With 3 or more repairs that cost a whole attempt in that milestone: look again at a reading of
+      each batch by Vibe before it starts.
 
 ## Factory — still open (0.4.x and later)
 
