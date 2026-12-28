@@ -286,6 +286,7 @@ def _judge(step: _Step, here: box.Box, proc: subprocess.CompletedProcess, starte
             capacity.vibe_refused(verdict["kind"], verdict["reason"], time.time())
     elif result in ("worked", "limit"):
         capacity.vibe_worked()
+    order_sessions.vibe_limit_hit(ctx, f"{step.m['id']} check reading", "review", export, verdict)
     answer = proc.stdout.strip()
     if result != "worked" or not answer:
         if ctx.stop():

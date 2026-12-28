@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.5.0)
+# `.handoff/` Protocol (`factory-kit` 1.6.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -6,7 +6,7 @@
 
 - **Client (`Claude Code` / `factory-kit`)** owns *what* must be built and *whether* it passed: `docs/charter.md`, optional research briefs, `docs/spec.md` (`R1..Rn`), clarification answers, hidden scenarios, independent product/functional UX verification, and accept/reject verdicts.
 - **Engineering Orchestrator (`agy` / `craft-kit`)** owns *who* builds it and *how*: research execution, internal architecture, design reviews, task decomposition, implementation, refactoring, technical UI/a11y checks, and pre-delivery checks.
-- Client NEVER writes internal tickets, file-ownership lists, or role/model assignments into `.handoff/brief.md`, `.handoff/research-brief.md`, or `agy` prompts.
+- Client NEVER writes internal tickets, file-ownership lists, or role/model assignments into `.handoff/brief.md`, `.handoff/research-brief.md`, or `agy` prompts. The one exception: the parts of a split order ("Returned Orders"), which the Client writes into `.handoff/work-orders/`.
 
 ## Two-Sided Optional UX Verification (UI milestones only)
 
@@ -263,6 +263,29 @@ The contractor's strings can still be in committed file names and contents, in `
 An interrupted write is undone at the next step. If someone else changed one of those files, or git fails, nothing is undone and the run stops at `needs-user`. The message does not name the files: they are under `applying` in `.factory/record.json`.
 
 Two cases are not covered. A tracked file you save in the few milliseconds between the last check and the write is overwritten. After a crash, a new file you create at the very path, with the very bytes the contractor was about to write, and not ignored by git, is removed as the script's own.
+
+## Returned Orders
+
+Who decides what happens to a piece: a script first, then at most a short Claude Code session, else AGY Gemini.
+
+**Before anyone starts.** A sensitive order is `returned`: AGY's label `sensitive` in `.handoff/labels.json`, or in `title`, `allow` or `proof` a word for sign-in, personal data or money (`order_rules.py`; camelCase names are split, so `LoginForm` counts; a word in the `goal` is only shown). An order is too large when `allow` has more than 2 entries in a `build`, or 1 in a `test` or `test-first` (a `folder/**` is one entry; `fix` has no limit). While Vibe is available, Claude Code is then asked to `split` it or `retry` (run it as it is). `retry`, or any doubt, runs it as it is: too large never gives work to AGY Gemini.
+
+**Before a batch closes,** each `returned` order that nobody has decided about, once. AGY Gemini gets it without a question when it is a `review` or `design`, was split from another, has a changed file, is sensitive, was not last tried by Vibe (Claude Code does not judge its own work), or Vibe is not available. Else Claude Code answers:
+
+- `retry`: one more try, with its advice.
+- `test`: the same, and Vibe may correct the test; offered only where "A Faulty Test" allows it, and a second session, not told of the first, approves the correction.
+- `split`: 2 to 4 orders that may change only the files of the original, cover all of them and share none. Offered with 2 or more `allow` entries or a `folder/**`. The original is filed under `done/` with status `split`; the parts run in the same batch.
+- `agy`: AGY Gemini does it. Also the outcome of a failed session or an unclear answer.
+
+An order returned because its tests were not written waits again when a `test-first` order of the batch does.
+
+**The session** is `sonnet` at `medium` effort, in a fresh copy of `HEAD`, can write nothing, and gets the order, why it came back, the worker's marked words and a table of the batch. It never sees a verdict, a check report or the hidden checks. It is held to the reserves of an approval (under them: AGY Gemini, or for a too large order Vibe as it is), at most 6 per batch.
+
+**What is written down.** `.handoff/work-orders/decisions.md` (a copy of `<repo>.logs/decisions/<mid>.md`) has per decision why the order was asked about, who decided, the decision and one line of reason. Each question and answer is in `<repo>.logs/decisions/`. A session is a `runs.jsonl` line `<mid>:decision:<round>`, role `coordinator`, with `order`, `batch` and `why`. The record keys, absent until set: `decision`, `decided_by`, `of`, `size`; `results.md` then says `returned or split before: decisions.md says why`.
+
+**Pause and crash.** A pause stops the session and it is asked again. A session cut by a crash is not asked again: a returned piece goes to AGY Gemini, an order not yet tried runs as it is with its own file back, and the files of a half-made split are removed.
+
+**`factory_tool.py reopen-batch <repo>`** takes up a batch that an earlier kit closed: with the milestone in `orders-done`, the batch closed and of this round, a returned order without a decision, a clean tree, no dispatcher running and no `engineering` line in `runs.jsonl` after the last `contractor` line. It moves those order files back from `done/` and sets `orders-ready`. No batch is used up.
 
 ## Contractor Lock (macOS only)
 

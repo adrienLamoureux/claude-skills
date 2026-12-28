@@ -272,6 +272,16 @@ def _sessions(fdir: Path) -> list:
     return runs
 
 
+def _limit_stops(fdir: Path) -> dict:
+    """How many `limit-hit` notices notify.log holds; no key when none, so such a run reports as before."""
+    try:
+        lines = (fdir / "notify.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    stops = sum(": limit-hit \u2014 " in line for line in lines)
+    return {"limit_stops": stops} if stops else {}
+
+
 def build(repo: Path, last: int = 10, now: float = None) -> dict:
     repo = Path(repo)
     fdir, now = repo / ".factory", time.time() if now is None else now
@@ -309,6 +319,7 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
            "by_role": _groups(runs, "role"), "by_model": _groups(runs, "model"),
            "by_worker": _groups(runs, "worker"), "staffing": _staffing(state, now),
            "windows": _windows(state, fdir, now), "operations": ops[:last]}
+    rep.update(_limit_stops(fdir))
     return _clean(rep, f"{repo}.scenarios")
 
 
@@ -382,6 +393,10 @@ def _staffing_lines(st) -> list:
     return lines
 
 
+def _limit_lines(stops: int) -> list:
+    return [f"limit stops: {stops} (each is a limit-hit line in .factory/notify.log)"] if stops else []
+
+
 def render(rep: dict) -> str:
     out = [f"status: {rep['status']} | {rep['message']}"]
     s = rep["step"]
@@ -398,6 +413,7 @@ def render(rep: dict) -> str:
     out.append(f"tickets: {t['done']} of {t['total']} done, {t['dropped']} dropped, "
                f"{t['needs_user']} need you, {t['open']} open")
     out += _staffing_lines(rep["staffing"])
+    out += _limit_lines(rep.get("limit_stops", 0))
     for w in rep["windows"]:
         line = f"usage {_name(w['backend'])} {w['name']}: {_pct(w['utilization'])}"
         if w["limit"] is not None:

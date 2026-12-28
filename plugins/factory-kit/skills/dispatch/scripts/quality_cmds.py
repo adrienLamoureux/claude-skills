@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Mapping, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import carry_over
 import code_rules
 import ratchets
 from handoff import HandoffError, MilestoneStore, atomic_write_text, git, git_head, git_toplevel
@@ -130,8 +131,14 @@ def cmd_set_quality(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reopen_batch(a: argparse.Namespace) -> int:
+    """Take up a closed batch whose returned orders nobody has decided about."""
+    print(carry_over.reopen_batch(free_repo(a.repo)))
+    return 0
+
+
 def add_parsers(sub: Any) -> None:
-    """`allow` and `set-quality`, on the subparsers of factory_tool.py."""
+    """`allow`, `set-quality` and `reopen-batch`, on the subparsers of factory_tool.py."""
     al = sub.add_parser("allow")
     al.add_argument("repo")
     al.add_argument("key", nargs="?")
@@ -143,3 +150,7 @@ def add_parsers(sub: Any) -> None:
     sq.add_argument("repo")
     sq.add_argument("file")
     sq.set_defaults(fn=cmd_set_quality)
+
+    ro = sub.add_parser("reopen-batch")
+    ro.add_argument("repo")
+    ro.set_defaults(fn=cmd_reopen_batch)

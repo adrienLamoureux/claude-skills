@@ -4,7 +4,7 @@
   carry_over_trial.py <repo> --work DIR
 
 The product is copied to DIR/<name>. Of <repo>.logs only the contractor's words are copied; <repo>.scenarios and the
-logs of its checks are never opened. HOME and FACTORY_KIT_HOME point into DIR and fake_cli.py stands in for claude,
+logs of its checks are never opened. A batch with returned orders that nobody decided about is taken up first. HOME and FACTORY_KIT_HOME point into DIR and fake_cli.py stands in for claude,
 agy and Vibe, so nothing is spent. One line per check, "ok ..." or "FAIL ..."; exit 0 or 1. What the runs printed is
 in DIR/trial.log. Standard library only, Python 3.9+.
 """
@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE))
 import contractor_box as box
 import dispatcher
 import factory_tool
+import order_rules
 import ratchets
 import staffing
 import work_orders
@@ -121,6 +122,75 @@ def _found(trial: Trial) -> None:
     trial.say(ok, f"state, round and batch: {m['id']} is {m['state']}, round {m['round']}, batch {orders.get('batch')}")
 
 
+def _undecided(trial: Trial) -> List[dict]:
+    items = (trial.milestone().get("orders") or {}).get("items", ())
+    return [i for i in items if i["status"] == "returned" and not i.get("decision")]
+
+
+def _asked(trial: Trial) -> Optional[work_orders.Order]:
+    """The first returned order that Claude Code is asked about."""
+    labels = order_rules.read_labels(trial.repo)
+    orders = {o.id: o for o in work_orders.read_orders(trial.repo)[0]}
+    return next((orders[i["id"]] for i in _undecided(trial)
+                 if not order_rules.for_agy(i, orders.get(i["id"]), labels.get(i["id"], ""), True)), None)
+
+
+def _made_up_parts(order: work_orders.Order) -> List[dict]:
+    """A split that covers the order's files; a folder/** gets made-up files inside it."""
+    files: List[str] = []
+    for entry in order.allow:
+        inside = (1, 2) if len(order.allow) == 1 else (len(files),)
+        files += [f"{entry[:-2]}test_trial_{n}.py" for n in inside] if entry.endswith("/**") else [entry]
+    count = min(order_rules.MAX_PARTS, len(files))
+    return [{"title": f"Trial part {n + 1}", "goal": "Made up by the trial.", "allow": files[n::count], "read": [],
+             "proof": "python3 -c pass"} for n in range(count)]
+
+
+def _script(trial: Trial, parts: List[dict]) -> None:
+    """What the made-up Claude Code answers about the order, and what the made-up Vibe writes for each part."""
+    answer = {"decision": "split", "reason": "made up by the trial", "advice": "", "parts": parts}
+    calls = [{"files": {path: "# made by the trial\n" for path in part["allow"]}} for part in parts]
+    scenario = {"agy": AGY_STEP, "decide": {"text": f"```json\n{json.dumps(answer)}\n```"}, "vibe_calls": calls}
+    (trial.work / "scenario.json").write_text(json.dumps(scenario), encoding="utf-8")
+
+
+def _parts_of(trial: Trial, oid: str) -> List[dict]:
+    return [i for i in trial.milestone()["orders"]["items"] if i.get("of") == oid]
+
+
+def _split_and_do(trial: Trial, order: work_orders.Order) -> None:
+    """One step splits the order, the next lets Vibe do the parts and close the batch."""
+    _script(trial, _made_up_parts(order))
+    trial.step(1)
+    parts = [i["id"] for i in _parts_of(trial, order.id)]
+    trial.say(parts, f"split: {order.id} into {', '.join(parts)}" if parts else f"split: {order.id} was not split")
+    if not parts:
+        return
+    trial.step(1)
+    done = [i for i in _parts_of(trial, order.id) if i["status"] == "done"]
+    closed = trial.milestone()["state"] == "orders-done"
+    trial.say(closed and len(done) == len(parts),
+              f"Vibe's parts: {len(done)} of {len(parts)} done, batch {'closed again' if closed else 'still open'}")
+
+
+def _take_up(trial: Trial) -> None:
+    """A batch that an earlier kit closed: reopen it, split the first order asked about, and let Vibe do the parts."""
+    if not _undecided(trial):
+        return
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(out):
+        code = factory_tool.main(["reopen-batch", str(trial.repo)])
+    trial.say(not code, f"reopen-batch: {out.getvalue().strip()}")
+    if code:
+        return
+    order = _asked(trial)
+    if order is None:
+        trial.step(1)
+        trial.say(True, "split: no returned order is for Claude Code, so AGY Gemini gets them all")
+        return
+    _split_and_do(trial, order)
+
+
 def _still_blocking(trial: Trial) -> List[str]:
     m = trial.milestone()
     return ratchets.check_ratchets(trial.repo, ratchets.quality_base(m), m.get("quality_exceptions", ())).violations
@@ -198,6 +268,7 @@ def _checks(source: Path, trial: Trial) -> None:
             mock.patch.object(box, "proof_lock", lambda *a, **k: []):
         staffing.set_contractor(trial.repo, True)
         _found(trial)
+        _take_up(trial)
         _rules(trial)
         _next_session(trial)
         _brief(trial, old, _rejection(trial))

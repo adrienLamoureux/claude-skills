@@ -377,6 +377,18 @@ Target of the whole work: 4 to 6 points per milestone (an estimate that overlaps
 - [ ] Watch the first real check: that a new `agy -p` loads craft-kit's skill in `orders-done`
       cannot be tested without `agy`.
 
+## Cut token use: split first, decide about returned pieces — factory-kit 1.6.0
+
+- [x] 1.6.0 (built, tested with fakes only, not installed): a script keeps sensitive work from Vibe; an
+      order too large for one try may be split first; a returned piece is retried, split or left to AGY
+      on a short Claude Code decision; `reopen-batch` takes up a batch an earlier kit closed.
+- [ ] Measure on the next milestone, by the `job` and `coordinator` lines of `runs.jsonl`: AGY points
+      after the design against 12.6, the cost of the decisions, pieces that went to AGY anyway. Under 2
+      points saved: say so and look again.
+- [x] 1.6.0 `limit-settings`: Claude Code's own time limit and `max_decisions`, a `limit-hit` notice for
+      a try that stops at our own limit, unknown setting names reported.
+- `spec-parts` (dropped, not built): Vibe would have got only the spec parts its order names.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.
