@@ -389,6 +389,23 @@ Target of the whole work: 4 to 6 points per milestone (an estimate that overlaps
       a try that stops at our own limit, unknown setting names reported.
 - `spec-parts` (dropped, not built): Vibe would have got only the spec parts its order names.
 
+## Lighter tests: factory-kit 1.7.0, craft-kit 0.9.0
+
+**Goal:** spend less on tests without losing the ones that matter. In Bridge m5 a second try started
+from nothing: those of orders 22 and 23 cost 10.4 Mtok and 33 minutes, and order 23 had 7 of 8 tests
+right.
+
+- [x] factory-kit 1.7.0 (built, tested with fakes only, not installed): the next try of an order gets
+      the files of a try that failed only its proof, and repairs them. Any other end starts clean.
+- [x] craft-kit 0.9.0 (in `antigravity-skills`; built, tested with fakes only, not installed): AGY
+      orders tests by risk. Full lists of cases only for risky work, the main path and the likeliest
+      error for the rest.
+- [ ] Measure on the next milestone: tokens and minutes of the tries after a failed proof, against
+      10.4 Mtok and 33 minutes for two; and the share of breaks not noticed, against 26% in Python and
+      55% in web code.
+- No script check for tests by risk: on the 24 real test orders none was cheap and reliable. The words
+  for sensitive work matched none of them, and the share of requirement ids raised false alarms.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.6.0)
+# `.handoff/` Protocol (`factory-kit` 1.7.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -162,6 +162,14 @@ Engineering writes the orders, commits everything, sets `orders-ready` and ends 
 
 An order ends `done` (committed, or reviewed), `returned` (Engineering does it) or `refused`. An order gets 2 attempts, or 1 when the contractor's answer has a line that starts with `CANNOT DO:`: it says that the order is impossible as written, so its changes are dropped, no proof is run, and the order is returned at once with the reason. This does not hold for a `review` or a `design` order.
 
+**The next try gets the files back.** A try that broke no rule, and failed only because its proof did not end as it must (`the proof failed`, or `the new tests do not fail as tests of missing code must`), leaves the files it wrote under `allow`. The next try of the same order finds them in its copy, the prompt names them, and Vibe repairs them instead of writing everything again. This also holds for the third try that Claude Code asks for (`retry` or `test`).
+
+- All files come back, or none. None come back when the next try is another worker's (Vibe or Claude Code), when the order file is another, when `allow` does not cover a path, when a path differs only in upper or lower case from a committed one, when `HEAD` has changed one of the files since, or when the record of them is damaged or cannot be written back. The try then starts from the committed files.
+- Vibe cannot delete a file, so one it no longer needs can only be changed.
+- Any other end of a try deletes them: `done`, a broken rule, a limit, `CANNOT DO:`, a proof that could not run, a changed repository, a crash. The next try starts clean.
+- A try given back (pause, signal, Vibe not available) did not count and leaves them.
+- They wait in `<repo>.logs/contractor/kept-<mid>-r<round>-b<batch>-<id>`, outside the record. Vibe can neither read nor write that file, and a proof cannot write it. An order `returned` after its last failed proof keeps it until Claude Code has decided. A batch that opens or closes deletes every one.
+
 A `design` order runs on Vibe only, with its own effort on `mistral-5-flash` ("Staffing" in the dispatch skill). When Vibe is not available it is returned: it never waits and never goes to Claude Code.
 
 When it ends `done`, the script writes the whole answer to `.handoff/design-review.md`:
@@ -234,11 +242,12 @@ Items of `m["orders"]["items"]` in `.factory/record.json` have three more keys, 
 | Script checks and approval of a correction | attempt given back, `repair` removed | from the approval session on, `asked` stays: this order asks nobody again; after a crash during the script checks it may ask later |
 | Commit of a corrected test | finishes | half-written files are undone; a finished commit counts |
 | Vibe's code after it | attempt given back; the corrected test stays | as for any attempt |
+| Files kept from the try before | they stay for the next try | the crashed try deletes them; the next one starts clean |
 | Breaks | no further break; the order is `done` | `done` by its commit, without the line |
 
 ## What Is Accepted Back
 
-The contractor's folder is compared file by file with what it was given; whole files are taken, never a patch. One broken rule refuses the whole attempt.
+The contractor's folder is compared file by file with what it was given; whole files are taken, never a patch. One broken rule refuses the whole attempt. Files that came back from the try before ("Work Orders") count as this try's work: every rule below and the proof run on them as in a first try.
 
 1. No link, pipe, deletion, control character or non-UTF-8 name; no NUL byte in a file; at most 40 files, 256 KB each, 1 MB together.
 2. The path matches `allow`, is not ignored by git, and does not differ only in upper or lower case, or in another spelling such as `ſ` for `s`, from a tracked file. A file that git does not track and that is already on disk is never written over, under any spelling the disk takes for it. The names in rules 3 to 5 are compared the same way.
@@ -258,7 +267,7 @@ The contractor here is Vibe or Claude Code, its backup. Proof output, the failin
 
 Two answers of a `done` order go whole to a file of their own instead, 60,000 characters at most: a design check's ("Work Orders"), and a review's when it is over 6,000 characters. That review is in `.handoff/work-orders/done/r<round>-b<batch>/<id>.md`, under the title `# Review by the contractor` and otherwise laid out like `design-review.md`. `results.md` then has the line `- answer: <that path>` after the note, and no words for that order. A restarted round uses the same folders again, so such a file counts as the contractor's answer only when `results.md` has its line.
 
-The contractor's strings can still be in committed file names and contents, in `applying` in `.factory/record.json` while files are written, in Vibe's error message in `~/.factory-kit/vibe-ledger.jsonl`, and in the `words-*` files and `prompt.md` in `<repo>.logs/contractor/`, which stay after the run (outside the repo, closed to `agy`).
+The contractor's strings can still be in committed file names and contents, in `applying` in `.factory/record.json` while files are written, in Vibe's error message in `~/.factory-kit/vibe-ledger.jsonl`, in the `kept-*` files of an open batch, and in the `words-*` files and `prompt.md` in `<repo>.logs/contractor/`, which stay after the run (outside the repo, closed to `agy`).
 
 An interrupted write is undone at the next step. If someone else changed one of those files, or git fails, nothing is undone and the run stops at `needs-user`. The message does not name the files: they are under `applying` in `.factory/record.json`.
 
@@ -289,7 +298,7 @@ An order returned because its tests were not written waits again when a `test-fi
 
 ## Contractor Lock (macOS only)
 
-Everything lives in `<repo>.logs/contractor/`, which `agy` cannot open. Each attempt has its own sub-folder in `copy/`, `out/` and `proof/`, removed after the attempt.
+Everything lives in `<repo>.logs/contractor/`, which `agy` cannot open. Each attempt has its own sub-folder in `copy/`, `out/` and `proof/`, removed after the attempt. The files of a try that failed only its proof wait outside these folders, in `kept-*` ("Work Orders").
 
 Vibe, the Claude Code backup and the proof, with what they started, are ended within seconds of a pause, a signal or the dispatcher dying (also by SIGKILL), and what they leave running is ended when they exit. Their output is waited for at most 3 seconds after that, so a leftover that holds it open delays nothing. Limit: a process that started its own session, whose parent has already exited and which left the attempt's folder, is not found and keeps running. If the supervising process is itself killed with SIGKILL, its command keeps running.
 

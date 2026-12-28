@@ -67,11 +67,6 @@ class _Piece:
     size: str = ""  # why the order is too large: then this is the question before the first try
 
 
-def _side(ctx: Ctx, m: dict, oid: str, kind: str) -> Path:
-    """The same place as contractor.py's: next to `words`, outside the record."""
-    return box.box_for(ctx.repo).root / f"{kind}-{order_sessions.marker(m, oid).replace('/', '-')}"
-
-
 def _logs(repo: Path) -> Path:
     return box.box_for(repo).root.parent / "decisions"
 
@@ -80,7 +75,7 @@ def section(ctx: Ctx, m: dict, item: dict) -> List[str]:
     """What the prompt of the try after a decision says on top."""
     if item.get("decision") not in ("retry", "test"):
         return []
-    advice = (handoff.read_own(_side(ctx, m, item["id"], "advice")) or b"").decode("utf-8", "replace")
+    advice = (handoff.read_own(order_sessions.side_file(ctx, m, item["id"], "advice")) or b"").decode("utf-8", "replace")
     return [f"## A second look at this order\n{advice}"] if advice.strip() else []
 
 
@@ -211,7 +206,7 @@ def _settle(p: _Piece, ok: bool, text: str, offered: Sequence[str]) -> None:
         del p.item["size"]
     if answer.decision in ("retry", "test"):
         p.item.update(status="waiting", attempts=work_orders.MAX_ATTEMPTS - 1, applying={})
-        handoff.atomic_write_text(_side(p.ctx, p.m, p.item["id"], "advice"), answer.advice)
+        handoff.atomic_write_text(order_sessions.side_file(p.ctx, p.m, p.item["id"], "advice"), answer.advice)
     p.item.update(decision=answer.decision, decided_by="claude")
     _record(p, "claude", answer.reason)
     order_sessions.save(p.ctx)
