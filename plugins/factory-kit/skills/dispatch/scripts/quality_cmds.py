@@ -1,4 +1,4 @@
-"""The Client's two commands about the code rules: excuse one finding, or set a product's `.quality.json`.
+"""The Client's two commands about the code rules: excuse findings, or set a product's `.quality.json`.
 
 Both refuse while a dispatcher holds the repo: its record check would stop it. factory_tool.py adds them to its command
 line. Standard library only, Python 3.9+.
@@ -10,7 +10,7 @@ import fcntl
 import sys
 import time
 from pathlib import Path
-from typing import Any, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -46,7 +46,7 @@ def print_ratchets(ratchet: Mapping[str, Any]) -> None:
             print(f"  - {line}")
 
 
-def _free_repo(path: str) -> Path:
+def free_repo(path: str) -> Path:
     """The product repo, when no dispatcher holds it."""
     repo = Path(path).resolve()
     if git_toplevel(repo) != repo:
@@ -56,36 +56,54 @@ def _free_repo(path: str) -> Path:
     return repo
 
 
-def _blocking_value(repo: Path, m: Mapping[str, Any], key: str, allowed: Sequence[Mapping[str, object]]) -> int:
-    """The value of `key`, which has to block now; a changed policy is never allowed."""
+def _refuse_never_excused(found: Sequence[code_rules.Finding], key: str) -> None:
+    """A changed policy is never allowed; without a key neither is a secret."""
+    if any(finding.rule == "policy" for finding in found):
+        raise HandoffError(f"a change of {code_rules.POLICY_FILE} is never allowed")
+    secrets = [] if key else sorted({finding.key for finding in found if finding.rule == "secret"})
+    if secrets:
+        raise HandoffError(f"--present never excuses a secret; allow each by its own key: {', '.join(secrets)}")
+
+
+def _to_excuse(repo: Path, m: Mapping[str, Any], key: str,
+               allowed: Sequence[Mapping[str, object]]) -> Dict[str, int]:
+    """The value of each key to excuse: `key`, or without one every key. It has to block now; a changed policy is never
+    allowed."""
     try:
         report = code_rules.check_repo(repo, ratchets.quality_base(m), allowed)
     except code_rules.RulesError as exc:
         raise HandoffError(str(exc)) from exc
-    found: List[code_rules.Finding] = [finding for finding in report.blocking if finding.key == key]
+    found: List[code_rules.Finding] = [finding for finding in report.blocking if not key or finding.key == key]
     if not found:
-        raise HandoffError(f"{key} does not block now; `verify` lists the findings that do")
-    if found[0].rule == "policy":
-        raise HandoffError(f"a change of {code_rules.POLICY_FILE} is never allowed")
-    return max(finding.value for finding in found)
+        raise HandoffError(f"{key} does not block now; `verify` lists the findings that do" if key
+                           else "nothing blocks now")
+    _refuse_never_excused(found, key)
+    values: Dict[str, int] = {}
+    for finding in found:
+        values[finding.key] = max(finding.value, values.get(finding.key, finding.value))
+    return values
 
 
 def cmd_allow(a: argparse.Namespace) -> int:
-    """Excuse one blocking finding of the current milestone, up to its present value."""
-    repo = _free_repo(a.repo)
+    """Excuse one blocking finding of the current milestone, or with --present all of them, up to the present values."""
+    repo = free_repo(a.repo)
     reason = a.reason.strip()
     if not reason:
         raise HandoffError("allow needs a reason")
+    if bool(a.key) == a.present:
+        raise HandoffError("allow takes either a key or --present")
     store = MilestoneStore(repo)
     m = store.current()
     if m is None:
         raise HandoffError("all milestones are already accepted")
     allowed = list(m.get("quality_exceptions") or [])
-    value = _blocking_value(repo, m, a.key, allowed)
-    entry = {"key": a.key, "value": value, "reason": reason, "round": m["round"], "t": time.time()}
-    m["quality_exceptions"] = [old for old in allowed if old.get("key") != a.key] + [entry]
+    values = _to_excuse(repo, m, a.key or "", allowed)
+    entries = [{"key": key, "value": value, "reason": reason, "round": m["round"], "t": time.time()}
+               for key, value in values.items()]
+    m["quality_exceptions"] = [old for old in allowed if old.get("key") not in values] + entries
     store.save()
-    print(f"allowed {a.key} at {value} for {m['id']}")
+    print(f"allowed {len(values)} findings for {m['id']}" if a.present
+          else f"allowed {a.key} at {values[a.key]} for {m['id']}")
     return 0
 
 
@@ -101,7 +119,7 @@ def _read_policy(source: Path) -> str:
 
 def cmd_set_quality(a: argparse.Namespace) -> int:
     """Commit a product's `.quality.json`, between milestones only: a milestone is judged by the one it started with."""
-    repo = _free_repo(a.repo)
+    repo = free_repo(a.repo)
     m = MilestoneStore(repo).current()
     if m is not None and ratchets.quality_base(m):
         raise HandoffError(f"{m['id']} has started and keeps the rules it started with; set them after it is accepted")
@@ -116,7 +134,8 @@ def add_parsers(sub: Any) -> None:
     """`allow` and `set-quality`, on the subparsers of factory_tool.py."""
     al = sub.add_parser("allow")
     al.add_argument("repo")
-    al.add_argument("key")
+    al.add_argument("key", nargs="?")
+    al.add_argument("--present", action="store_true")
     al.add_argument("--reason", required=True)
     al.set_defaults(fn=cmd_allow)
 

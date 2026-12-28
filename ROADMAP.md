@@ -333,7 +333,10 @@ factory-kit 1.3.0, craft-kit 0.6.0 (in `antigravity-skills`), dev-kit 1.6.0, cam
       URL. Product copied blocks gave one false alarm in two findings: watch the next milestone.
 - [ ] Install order (user's decision of 2026-12-27): Bridge m5 accepted, then both kits
       (factory-kit and craft-kit, together, by the user), then a one-time code quality adjustment of
-      existing code. Do not install before Bridge m5 is accepted.
+      existing code. Replaced by the user's decision of 2026-12-28: the kits may be installed in
+      the middle of m5, with what its code breaks that day excused on record by
+      `factory_tool.py allow <repo> --present` (built, tested with fakes only, not installed: "Cut token
+      use").
 - [ ] A warning may start to block after one accepted milestone with at most 1 false alarm in 10:
       one word in the table (`RULES` in `code_policy.py`, then every copy).
 
@@ -347,8 +350,8 @@ craft-kit 0.7.0 (in `antigravity-skills`) orders the new kind.
       from a list of cases, a script keeps them only when they fail as tests of missing code do); the
       proof runs before the work and the new code is broken on purpose after it; a wrong test written
       after the milestone started (`build` and `fix` orders) is corrected in the same Vibe session
-      when a script and then Claude Code agree. Not installed before Bridge m5 is accepted; both kits
-      together, by the user.
+      when a script and then Claude Code agree. Not installed; both kits together, by the user
+      (since 2026-12-28 also in the middle of m5, "Cut token use").
 - [ ] Measure on the first milestone after it, from what is already recorded: AGY points
       (`quota_start` / `quota_end` in `runs.jsonl`); test lines in commits without a `Factory-Order`
       trailer against all lines there (55% today, goal under 20%); commits with `Factory-Repair`; cost
@@ -356,6 +359,23 @@ craft-kit 0.7.0 (in `antigravity-skills`) orders the new kind.
       (60%). Under 2 points saved: drop `test-first` from the offer, one line.
 - [ ] With 3 or more repairs that cost a whole attempt in that milestone: look again at a reading of
       each batch by Vibe before it starts.
+
+## Cut token use: AGY Gemini starts fresh for the check — factory-kit 1.5.0
+
+**Goal:** spend less of AGY Gemini's week, the tightest allowance. In Bridge m5 the three steps
+after the design used 12.6 points, about 8.5 of them coordinating, in one very long conversation.
+Target of the whole work: 4 to 6 points per milestone (an estimate that overlaps with 1.4.0's).
+
+- [x] 1.5.0, first part (built, tested with fakes only, not installed): AGY's jobs are one table
+      (`agy_jobs.py`); the check and join of a batch starts a new conversation and writes
+      `check-report.md`; `runs.jsonl` names the `job`.
+- [x] craft-kit 0.8.0 (in `antigravity-skills`; built, tested with fakes only, not installed): the same
+      in AGY's own texts.
+- [x] Changing the kit in the middle of a milestone: `allow --present` and a trial on a copy (built,
+      tested with fakes only, not installed).
+      The user's decision of 2026-12-28 to install before Bridge m5 is accepted rests on it.
+- [ ] Watch the first real check: that a new `agy -p` loads craft-kit's skill in `orders-done`
+      cannot be tested without `agy`.
 
 ## Factory — still open (0.4.x and later)
 
