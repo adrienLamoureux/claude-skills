@@ -82,7 +82,7 @@ Exactly these keys:
   with its whole answer.
 - `test-first`: new tests, ordered before the code they test. `proof` runs them with `python3 -m unittest` or vitest
   and every test must fail until the code is right, so commit stubs that raise `NotImplementedError` or throw
-  `Error("Not implemented")` first. `goal`: one line per case, with the expected result.
+  `Error("Not implemented")` first. `goal`: one line per case its risk calls for, with the expected result.
 
 ## What is accepted back (one broken rule refuses the whole attempt)
 """ + "".join(f"- {rule}\n" for rule in RULES) + """

@@ -78,6 +78,12 @@ def marker(m: dict, oid: str) -> str:
     return f"{m['id']}/r{m['round']}/b{m['orders']['batch']}/{oid}"
 
 
+def side_file(ctx: Ctx, m: dict, oid: str, kind: str) -> Path:
+    """Where an order's `words`, `advice`, kept files and not yet told `report` wait: outside the record, of which
+    Engineering reads a copy, and outside every folder a run may write."""
+    return box.box_for(ctx.repo).root / f"{kind}-{marker(m, oid).replace('/', '-')}"
+
+
 def save(ctx: Ctx) -> None:
     ctx.guard()
     ctx.store.save()

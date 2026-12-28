@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import contractor_box as box
 import handoff
 import hold
+import kept_files
 import order_commit
 import order_rules
 import order_sessions
@@ -46,6 +47,8 @@ UNCHECKED = "what the contractor wrote could not be checked"
 UNJUDGED = (handoff.HandoffError, ratchets.RulesError, OSError, ValueError)  # what keeps it from being judged
 MAX_ANSWER = 2000  # characters of its answer kept next to why a build, test or fix failed
 UNFIT = "the new tests do not fail as tests of missing code must"
+PROOF_FAILED = "the proof failed"
+REPAIRABLE = ([PROOF_FAILED], [UNFIT])  # the whole list of reasons of a try whose files are kept for the next one
 UNWRITTEN = returned_orders.UNWRITTEN
 NO_BATCH = "No batch of work orders is left in this round."
 GUARD_REASON = "Vibe's lock could not be proven on this machine, so Vibe was not started."
@@ -54,14 +57,8 @@ GUARD_REASON = "Vibe's lock could not be proven on this machine, so Vibe was not
 # ---- Small helpers -------------------------------------------------------------------------------
 
 
-def _side_file(ctx: Ctx, m: dict, oid: str, kind: str) -> Path:
-    """Where an attempt's `words` and its not yet told `report` wait: outside the record, of which Engineering reads a
-    copy, and outside every folder a run may write."""
-    return box.box_for(ctx.repo).root / f"{kind}-{order_sessions.marker(m, oid).replace('/', '-')}"
-
-
 def _words(ctx: Ctx, m: dict, oid: str) -> str:
-    return (handoff.read_own(_side_file(ctx, m, oid, "words")) or b"").decode("utf-8", "replace")
+    return (handoff.read_own(order_sessions.side_file(ctx, m, oid, "words")) or b"").decode("utf-8", "replace")
 
 
 def _give_back(ctx: Ctx, item: dict, outcome: str = "interrupted") -> str:
@@ -81,12 +78,14 @@ def _settle(ctx: Ctx, item: dict, status: str, note: str) -> str:
 def _finish(ctx: Ctx, m: dict, item: dict, reasons: List[str], started: float,
             figures: Optional[dict] = None, words: str = "", *, final: bool = False) -> str:
     """Record a finished attempt: done, or failed and then asked again or returned."""
+    if reasons not in REPAIRABLE:
+        kept_files.forget(ctx, m, item["id"])
     note = "; ".join(reasons)
     last = final or item["attempts"] >= work_orders.MAX_ATTEMPTS
     status = "done" if not reasons else "returned" if last else "waiting"
     item.update(status=status, note=note, applying={})
     kept = work_orders.MAX_DESIGN if item["kind"] in work_orders.READ_ONLY else work_orders.MAX_WORDS
-    handoff.atomic_write_text(_side_file(ctx, m, item["id"], "words"),
+    handoff.atomic_write_text(order_sessions.side_file(ctx, m, item["id"], "words"),
                               words[:kept].encode("utf-8", "replace").decode("utf-8"))
     model, effort, _ = order_sessions.worker(ctx, item["by"], item["kind"])
     run = {
@@ -100,7 +99,7 @@ def _finish(ctx: Ctx, m: dict, item: dict, reasons: List[str], started: float,
         notice = ["order-done", f"{item['id']}: done by {work_orders.WORKERS[item['by']]} {item['commit'][:7]}".rstrip()]
     elif status == "returned":
         notice = ["order-returned", f"{item['id']}: {note[:160]}"]
-    handoff.atomic_write_json(_side_file(ctx, m, item["id"], "report"), {"run": run, "notice": notice})
+    handoff.atomic_write_json(order_sessions.side_file(ctx, m, item["id"], "report"), {"run": run, "notice": notice})
     order_sessions.save(ctx)
     _report(ctx, m, item)
     return "order"
@@ -108,7 +107,7 @@ def _finish(ctx: Ctx, m: dict, item: dict, reasons: List[str], started: float,
 
 def _report(ctx: Ctx, m: dict, item: dict) -> None:
     """Tell what the record already says of an attempt; a kill can have come between the two."""
-    path = _side_file(ctx, m, item["id"], "report")
+    path = order_sessions.side_file(ctx, m, item["id"], "report")
     data = handoff.read_own(path)
     if data is None or item["status"] == "running":  # the end was never saved, so the attempt is still to be judged
         return
@@ -148,7 +147,8 @@ def _open(ctx: Ctx, m: dict) -> str:
     for item in m["orders"]["items"]:  # a restarted round reuses the names: nothing old may pass for this batch's
         item["kind"] = kinds.get(item["id"], item["kind"])
         for kind in ("words", "report", "advice"):
-            _side_file(ctx, m, item["id"], kind).unlink(missing_ok=True)
+            order_sessions.side_file(ctx, m, item["id"], kind).unlink(missing_ok=True)
+    kept_files.forget_all(ctx.repo)
     order_sessions.save(ctx)
     for item in m["orders"]["items"]:
         if item["status"] == "refused":
@@ -186,6 +186,7 @@ def _close(ctx: Ctx, m: dict) -> str:
     decided = returned_orders.decide_batch(ctx, m, lambda oid: _words(ctx, m, oid))
     if decided:
         return decided
+    kept_files.forget_all(ctx.repo)
     words = {i["id"]: _words(ctx, m, i["id"]) for i in m["orders"]["items"]}
     _design_file(ctx, m, words)  # before the results that name it
     corrected = proof_repair.corrected(ctx.repo, m)
@@ -257,7 +258,7 @@ def _prove(ctx: Ctx, order: work_orders.Order, here: box.Box, changes: box.Chang
         ok, lines = proof_run.prove(here, ctx.repo, ctx.sroot, changes, order.proof)
     except (handoff.HandoffError, OSError) as exc:
         return ["the proof could not be run"], [str(exc)]
-    return ([], []) if ok else (["the proof failed"], lines)
+    return ([], []) if ok else ([PROOF_FAILED], lines)
 
 
 def _unlocked(ctx: Ctx, item: dict) -> str:
@@ -289,6 +290,7 @@ def _work(a: Attempt) -> Tuple[str, List[str], str, dict]:
     faulty = proof_repair.may_correct(a)
     extra = proof_work.first_run(a) + [proof_repair.section(faulty)] * bool(faulty)
     extra += returned_orders.section(ctx, a.m, a.item)
+    extra += kept_files.restore(a)
     prompt = work_orders.contractor_prompt(a.order, sorted(a.before), earlier, diff, rules, extra)
     handoff.atomic_write_text(here.prompt, prompt)
     backup = a.item["by"] == "claude"
@@ -348,6 +350,12 @@ def _repair(a: Attempt, changes: box.Changes, problems: List[str], answer: str) 
     return outcome, [why] if outcome == proof_repair.REFUSED else []
 
 
+def _keep(a: Attempt, changes: box.Changes, reasons: List[str]) -> None:
+    """A try that failed only its proof leaves its files for the next one."""
+    if reasons in REPAIRABLE:
+        kept_files.save(a, changes)
+
+
 def _deliver(a: Attempt, before: Dict[str, str], reasons: List[str], answer: str, figures: dict) -> str:
     """Judge what the worker did, prove it, commit it and record the attempt."""
     ctx, m, item = a.ctx, a.m, a.item
@@ -368,6 +376,7 @@ def _deliver(a: Attempt, before: Dict[str, str], reasons: List[str], answer: str
     reasons, detail, final = landed
     detail = refusal + detail
     words = _to_tell(answer, detail, review) if reasons else answer.strip() if review else proof_work.break_code(a, changes)
+    _keep(a, changes, reasons)
     return _finish(ctx, m, item, reasons, a.started, figures, words, final=final)
 
 
