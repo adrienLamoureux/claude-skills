@@ -200,11 +200,11 @@ class EndToEnd(_Case):
         self.assertEqual(handoff.MilestoneStore(p.repo).done_ids(), ["m1"])
         self.assertFalse(p.calls("agy-probe")[0]["probe_read_blocked"])  # offered while Engineering worked
         first, second = [c["argv"][c["argv"].index("-p") + 1] for c in p.calls("agy")]
-        self.assertIn(dispatcher.OFFERED, first)
+        self.assertIn(dispatcher.agy_jobs.OFFERED, first)
         self.assertTrue(first.startswith("Deliver milestone m1"))
         self.assertIn("work-orders/results.md", second)
         self.assertIn("Check every change and finding yourself", second)
-        self.assertIn("if the batch held only a design check, weigh the answer and go on with the milestone, more work "
+        self.assertIn("If pieces are still to be built, go on with them, more work "
                       "orders included, and do not deliver yet; deliver only when every requirement of the milestone is "
                       "built. Then write .handoff/app.json", second)
         for prompt in (first, second):
@@ -255,7 +255,7 @@ class EndToEnd(_Case):
         notify = p.text(".factory/notify.log")
         self.assertIn(f"contractor-unavailable \u2014 {capacity.REASONS['plan']}", notify)
         prompt = p.calls("agy")[0]["argv"][p.calls("agy")[0]["argv"].index("-p") + 1]
-        self.assertNotIn(dispatcher.OFFERED, prompt)
+        self.assertNotIn(dispatcher.agy_jobs.OFFERED, prompt)
         self.assertFalse((p.repo / ".handoff/contractor.md").exists())
         self.assertFalse(p.state()["staffing"]["contractor"]["ready"])
         self.assert_clean(p)
@@ -669,7 +669,7 @@ class Batches(_Case):
         p.scenario({"vibe": _build()})
         self.assertEqual(p.run("--max-steps", "2"), 0)  # the close, then Engineering
         self.assertEqual((p.milestone()["orders"]["batch"], p.items()[0]["status"]), (3, "done"))
-        self.assertNotIn(dispatcher.OFFERED, p.calls("agy")[0]["argv"][2])  # no batch is left to offer
+        self.assertNotIn(dispatcher.agy_jobs.OFFERED, p.calls("agy")[0]["argv"][2])  # no batch is left to offer
         self.assertFalse((p.repo / ".handoff/contractor.md").exists())
 
     def test_the_offer_needs_a_contractor_that_is_on_and_can_be_started(self) -> None:

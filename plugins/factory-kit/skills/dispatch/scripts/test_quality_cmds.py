@@ -149,6 +149,40 @@ class AllowTests(_Client):
                 self.assertIn(why, err)
         self.assertEqual(self.milestone(), before)
 
+    def test_present_excuses_all_that_blocks_once_and_a_growth_blocks_again(self) -> None:
+        self.deliver()
+        self.commit("more.py", "def huge(x):\n" + "    x += 1\n" * 59)
+
+        def present(*extra: str) -> Tuple[int, str, str]:
+            return self.tool("allow", str(self.repo), *extra, "--reason", "old")
+
+        for args, why in (((KEY, "--present"), "either a key or --present"), ((), "either a key or --present")):
+            code, _, err = present(*args)
+            self.assertEqual(code, 2)
+            self.assertIn(why, err)
+        self.assertEqual(present("--present")[:2], (0, "allowed 2 findings for m1\n"))
+        self.assertEqual(self.verify()[0], 0)
+        self.assertIn("nothing blocks now", present("--present")[2])
+        self.commit("app.py", LONG + "    pass\n\n\nprint('hello')\n")
+        self.assertEqual(self.verify()[0], 1)
+        self.assertEqual(present("--present")[:2], (0, "allowed 1 findings for m1\n"))
+        entries = self.milestone()["quality_exceptions"]
+        self.assertEqual(sorted(e["value"] for e in entries), [60, 61])
+        self.commit(".quality.json", POLICY)
+        self.assertIn("never allowed", present("--present")[2])
+        self.assertEqual(self.milestone()["quality_exceptions"], entries)
+
+    def test_present_refuses_a_secret_which_needs_its_own_key(self) -> None:
+        self.deliver()
+        self.commit("keys.py", "K = '" + "AKIA" + "Q" * 16 + "'\n")
+        secret, before = "secret:keys.py:aws-key", self.milestone()
+        code, _, err = self.tool("allow", str(self.repo), "--present", "--reason", "old")
+        self.assertEqual((code, self.milestone()), (2, before))
+        self.assertIn(secret, err)
+        self.assertEqual(self.allow(secret, "made up")[0], 0)
+        self.assertEqual(self.tool("allow", str(self.repo), "--present", "--reason", "old")[:2],
+                         (0, "allowed 1 findings for m1\n"))
+
     def test_both_commands_refuse_while_a_dispatcher_holds_the_repo(self) -> None:
         self.deliver()
         source = self.put(self.root / "quality.json", POLICY)

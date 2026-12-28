@@ -13,7 +13,7 @@ Subcommands:
   reject           <repo> (--verdict-file FILE | --reason TEXT)
   status           <repo> [--json]
   map              <repo>
-  allow            <repo> <key> --reason TEXT
+  allow            <repo> (<key> | --present) --reason TEXT
   set-quality      <repo> <file.json>
 
 Standard library only, Python 3.9+.

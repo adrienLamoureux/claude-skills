@@ -34,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import agy_guard  # noqa: E402
+import agy_jobs
 import capacity  # noqa: E402
 import check_reader  # noqa: E402
 import contractor  # noqa: E402
@@ -79,16 +80,6 @@ MAX_STEP_FAILURES = 3
 FAILURES_FILE = "failures.json"
 CLIENT_TOOLS = "Read,Glob,Grep,Write,Edit"
 AGY_TOKENS_SCOPE = "agy main conversation input+output only; no cache reads or helper agents"
-COMMAND_LIMITS = (
-    " Give every command you run its own time limit, background commands included, and never wait on one "
-    "without a limit: a silent hang uses up this whole step."
-)
-BLOCKED = (
-    f" If blocked by ambiguous or contradictory requirements, write concrete options to "
-    f"{HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification instead of guessing."
-)
-OFFERED = (" A contractor is offered: it builds first, so order every piece you can describe with a proof, and it can "
-           f"check your design before you build: see {HANDOFF_DIR}/{work_orders.CONTRACTOR_FILE}.")
 # No AGY Gemini or Claude Code window is longer than a week: a reset further ahead than this is garbage.
 MAX_RESET_AHEAD_S = 366 * 86400
 # A pause or a signal gives a reading READ_GRACE_S to finish, then READ_KILL_S before it is killed: under 5 s in all.
@@ -695,15 +686,43 @@ def _agy_figures(
     }
 
 
-def _research_prompt(repo: Path, m: Dict[str, object]) -> str:
-    return (
-        f"Research milestone {m['id']} in {repo}. "
-        f"Read {HANDOFF_DIR}/{RESEARCH_BRIEF_FILE}, {CHARTER_PATH}, and {MAP_PATH} (if present). "
-        "Do NOT edit product code or contract docs. You own all research methods and sources. "
-        f"Write verified findings to {HANDOFF_DIR}/{RESEARCH_FILE} and mark research-done, "
-        f"or write concrete options to {HANDOFF_DIR}/{QUESTIONS_FILE} and mark needs-clarification if blocked."
-        f"{COMMAND_LIMITS}"
-    )
+def _agy_job(repo: Path, m: Dict[str, object], agy_bin: str, cap: dict, key: str, started: float) -> dict:
+    """What is known of a session before it starts. What an earlier one left for its job is removed first."""
+    job = agy_jobs.job_for(m)
+    agy_jobs.before(repo, job)
+    return {"job": job, "resumed": agy_jobs.conversation(job, m), "agy_bin": agy_bin, "key": key,
+            "started": started, "quota_start": (cap["agy_raw"] or {}).get("windows") or {}}
+
+
+def _agy_options(a: argparse.Namespace, sandbox_prefix: Optional[List[str]], turbo: bool, resumed: str) -> dict:
+    """What `_run_agy` is given besides the prompt; a fallback changes only the model."""
+    return {"model": a.agy_model, "effort": a.agy_effort, "settings": a.agy_settings, "turbo": turbo,
+            "sandbox_prefix": sandbox_prefix or (), "conversation_id": resumed, "timeout_s": a.step_timeout_s}
+
+
+def _end_agy(
+    a: argparse.Namespace, fdir: Path, store: MilestoneStore, guard: Callable[[], None], session: dict,
+    result: Tuple[bool, str, str, Optional[int]],
+) -> Tuple[Dict[str, object], Optional[dict]]:
+    """After an Engineering session: its runs.jsonl line, then the state it asks for. Returns (milestone, hold): a hold
+    when AGY is signed out or cannot be reached, else the job says what there is to tell."""
+    ok, _, new_cid, tokens = result
+    job, slug, m = session["job"], a.slug or store.slug, store.current()
+    quota_end = _quota_after(session["agy_bin"], lambda: _STOP_REQUESTED or pause_requested(fdir))
+    guard()
+    figures = _agy_figures(fdir, session["resumed"], new_cid, tokens, session["quota_start"], quota_end)
+    _append_jsonl(fdir / "runs.jsonl", {
+        "key": session["key"], "ticket": str(m["id"]), "role": "engineering", "backend": "agy",
+        "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
+        "attempt": int(m["round"]), "start": session["started"], "end": time.time(),
+        "outcome": "progressed" if ok else "failed", "job": job.name, **figures,
+    })
+    m = _take_request(store, fdir, slug, new_cid)
+    gone = None if ok else _agy_gone(a, fdir, slug, guard)
+    notice = None if gone else agy_jobs.after(store.repo, m, job)
+    if notice:
+        _notify(fdir, slug, *notice)
+    return m, gone
 
 
 def _spec_prompt(repo: Path, m: Dict[str, object], *, has_research: bool = False) -> str:
@@ -740,44 +759,6 @@ def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
         "(an app with a command: split it on spaces, add arguments to, and run with cwd=os.environ['FACTORY_REPO']). "
         "Never start the app's own files: that would run them outside their lock. "
         "Exit 0 on success; on failure print one `SCENARIO: ...` line on what was seen and exit 1, never source or tracebacks."
-    )
-
-
-def _engineering_prompt(
-    repo: Path, m: Dict[str, object], rejected: bool, *, has_answers: bool = False, offered: bool = False,
-) -> str:
-    ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if has_answers else ""
-    contractor_note = OFFERED if offered else ""
-    if rejected:
-        return (
-            f"Remediate milestone {m['id']} (round {m['round']}) in {repo}. "
-            f"Read {HANDOFF_DIR}/{BRIEF_FILE} and {HANDOFF_DIR}/{VERDICT_FILE}.{ans} "
-            "You own all engineering decisions. Fix root causes cleanly, keep protected files untouched, "
-            f"commit your changes, and mark delivered.{BLOCKED}{contractor_note}{COMMAND_LIMITS}"
-        )
-    return (
-        f"Deliver milestone {m['id']} in {repo}. "
-        f"Read {HANDOFF_DIR}/{BRIEF_FILE}, {CHARTER_PATH}, and {SPEC_PATH}.{ans} "
-        f"Work on branch factory/{m['id']}. You own all engineering decisions. "
-        f"Write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
-        f"{BLOCKED}{contractor_note}{COMMAND_LIMITS}"
-    )
-
-
-def _orders_done_prompt(repo: Path, m: Dict[str, object], *, has_answers: bool, offered: bool) -> str:
-    ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if has_answers else ""
-    verdict = f" {HANDOFF_DIR}/{VERDICT_FILE}," if int(m["round"]) > 1 else ""
-    more = ", more work orders included" if offered else ""
-    return (
-        f"Go on with milestone {m['id']} (round {m['round']}) in {repo}: your work orders are back. "
-        f"Read {HANDOFF_DIR}/{work_orders.ORDERS_DIR}/{work_orders.RESULTS_FILE}, {HANDOFF_DIR}/{BRIEF_FILE},{verdict} "
-        f"{CHARTER_PATH}, and {SPEC_PATH}.{ans} "
-        f"Work on branch factory/{m['id']}. You own all engineering decisions. "
-        "Check every change and finding yourself before you rely on it, do what came back undone; if the batch held "
-        f"only a design check, weigh the answer and go on with the milestone{more}, and do not "
-        "deliver yet; deliver only when every requirement of the milestone is built. "
-        f"Then write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered."
-        f"{BLOCKED}{OFFERED if offered else ''}{COMMAND_LIMITS}"
     )
 
 
@@ -842,7 +823,6 @@ def _step_once(
         blocked, cap = _gate(a, repo, fdir, store, "agy", guard)
         if blocked:
             return blocked
-        quota_start: Dict[str, dict] = (cap["agy_raw"] or {}).get("windows") or {}
         key = f"{mid}:research:{rnd}"
         started = time.time()
         _write_state(
@@ -851,31 +831,11 @@ def _step_once(
                   "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
                   "attempt": rnd, "started": started},
         )
-        ok, out, new_cid, tokens = _run_agy(
-            agy_bin,
-            _research_prompt(repo, m),
-            repo,
-            model=a.agy_model,
-            effort=a.agy_effort,
-            settings=a.agy_settings,
-            sandbox_prefix=sb_prefix or (),
-            turbo=turbo,
-            conversation_id=str(m.get("engineering_conversation_id") or ""),
-            timeout_s=a.step_timeout_s,
-        )
-        quota_end = _quota_after(agy_bin, lambda: _STOP_REQUESTED or pause_requested(fdir))
-        guard()
-        figures = _agy_figures(
-            fdir, str(m.get("engineering_conversation_id") or ""), new_cid, tokens, quota_start, quota_end
-        )
-        _append_jsonl(fdir / "runs.jsonl", {
-            "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
-            "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
-            "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", **figures,
-        })
-        m = _take_request(store, fdir, slug, new_cid)
-        gone = None if ok else _agy_gone(a, fdir, slug, guard)
+        session = _agy_job(repo, m, agy_bin, cap, key, started)
+        result = _run_agy(agy_bin, session["job"].prompt(repo, m, agy_jobs.Told()), repo,
+                          **_agy_options(a, sb_prefix, turbo, session["resumed"]))
+        ok, out = result[:2]
+        m, gone = _end_agy(a, fdir, store, guard, session, result)
         if gone:
             return gone
         if not ok:
@@ -1013,7 +973,6 @@ def _step_once(
         blocked, cap = _gate(a, repo, fdir, store, "agy", guard)
         if blocked:
             return blocked
-        quota_start: Dict[str, dict] = (cap["agy_raw"] or {}).get("windows") or {}
         key = f"{mid}:engineer:{rnd}"
         started = time.time()
         _write_state(
@@ -1022,50 +981,16 @@ def _step_once(
                   "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
                   "attempt": rnd, "started": started},
         )
-        has_answers = (handoff_dir(repo) / ANSWERS_FILE).is_file()
-        offered = _offer(a, repo, fdir, slug, m)
-        prompt = (_orders_done_prompt(repo, m, has_answers=has_answers, offered=offered) if state == "orders-done"
-                  else _engineering_prompt(repo, m, rejected=rejected, has_answers=has_answers, offered=offered))
-        ok, out, new_cid, tokens = _run_agy(
-            agy_bin,
-            prompt,
-            repo,
-            model=a.agy_model,
-            effort=a.agy_effort,
-            settings=a.agy_settings,
-            sandbox_prefix=sb_prefix or (),
-            turbo=turbo,
-            conversation_id=str(m.get("engineering_conversation_id") or ""),
-            timeout_s=a.step_timeout_s,
-        )
+        session = _agy_job(repo, m, agy_bin, cap, key, started)
+        told = agy_jobs.Told((handoff_dir(repo) / ANSWERS_FILE).is_file(), _offer(a, repo, fdir, slug, m))
+        prompt = session["job"].prompt(repo, m, told)
+        options = _agy_options(a, sb_prefix, turbo, session["resumed"])
+        ok, out, new_cid, tokens = _run_agy(agy_bin, prompt, repo, **options)
         if not ok and a.agy_fallback_model and a.agy_fallback_model != a.agy_model and re.search(
             r"unknown model|model not found|unsupported model|invalid model", out, re.I
         ):
-            ok, out, new_cid, tokens = _run_agy(
-                agy_bin,
-                prompt,
-                repo,
-                model=a.agy_fallback_model,
-                effort=a.agy_effort,
-                settings=a.agy_settings,
-                sandbox_prefix=sb_prefix or (),
-                turbo=turbo,
-                conversation_id=str(m.get("engineering_conversation_id") or ""),
-                timeout_s=a.step_timeout_s,
-            )
-        quota_end = _quota_after(agy_bin, lambda: _STOP_REQUESTED or pause_requested(fdir))
-        guard()
-        figures = _agy_figures(
-            fdir, str(m.get("engineering_conversation_id") or ""), new_cid, tokens, quota_start, quota_end
-        )
-        _append_jsonl(fdir / "runs.jsonl", {
-            "key": key, "ticket": mid, "role": "engineering", "backend": "agy",
-            "model": a.agy_model or "orchestrator", "effort": a.agy_effort or "",
-            "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", **figures,
-        })
-        m = _take_request(store, fdir, slug, new_cid)
-        gone = None if ok else _agy_gone(a, fdir, slug, guard)
+            ok, out, new_cid, tokens = _run_agy(agy_bin, prompt, repo, **{**options, "model": a.agy_fallback_model})
+        m, gone = _end_agy(a, fdir, store, guard, session, (ok, out, new_cid, tokens))
         if gone:
             return gone
         if not ok:

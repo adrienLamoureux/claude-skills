@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.4.0)
+# `.handoff/` Protocol (`factory-kit` 1.5.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -42,6 +42,8 @@
 | `.handoff/work-orders/done/r<round>-b<batch>/` | Script | The orders of a finished batch, and `<id>.md` for each long review ("What the Contractor Says") |
 | `.handoff/work-orders-<mid>/` | Script | The whole folder, renamed when that milestone is accepted |
 | `.handoff/design-review.md` | Script (a `design` order that ends `done`); Engineering may add to it or write its own | The whole answer to a design check |
+| `.handoff/check-report.md` | Engineering (the `check` job, "AGY's Jobs") | For the Client, at most 40 lines: what was checked and in which commits, what was changed, what is still open, who reviewed what. The script removes an old one before each check |
+| `<repo>.logs/agy-checks/<mid>-r<round>-b<batch>.md` | Script | Outside the repo, closed to `agy`: a copy of that report, at most its first 20,000 characters |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
 | `<repo>.logs/checks/` | Script (check reader, only with its consent) | Outside the repo: the reading's folder, a copy of the checks, progress, doubts and answer ("Check Reading") |
 
@@ -62,6 +64,7 @@
 **Commands**, both refused while a dispatcher holds the repo:
 
 - `factory_tool.py allow <repo> "<key>" --reason TEXT` excuses a finding that blocks now, while its value is not higher: `allowed <key> at <value> for <mid>`. A changed `.quality.json` can never be allowed. A dispatcher rejects a failed delivery by itself, so an exception needs a pause. An exception for a `secret` also covers another secret of the same kind in that file, up to the same count.
+- `factory_tool.py allow <repo> --present --reason TEXT` excuses every finding that blocks now, each in the same way: `allowed <count> findings for <mid>`. It is for code written before a newer kit added a rule, so that the milestone can go on: later code gets the new rules, and an excused finding that gets worse blocks again. It is refused when nothing blocks, when `.quality.json` was changed, when a `secret` blocks (each needs its own `allow` with its key), and together with a key.
 - `factory_tool.py set-quality <repo> <file.json>` checks the file and commits it as `.quality.json`: `committed .quality.json (<short sha>)`. It is refused once the current milestone has a `quality_base` or a baseline.
 
 **`.quality.json`** (optional, at the repo root) is read from the old code only, so a delivery that changes it fails.
@@ -101,6 +104,22 @@ Two more states serve work orders:
 Engineering writes orders only when `.handoff/contractor.md` exists. The states still run when the contractor is off: the script then returns every order, and another `agy` call follows.
 
 `orders-ready` counts only with at least one `*.json` order and a batch left (3 per round); otherwise the milestone becomes `delivered`. A batch is closed as soon as the milestone leaves `orders-ready`, however it left (also by hand). It counts as used.
+
+### AGY's Jobs
+
+Each `agy` call is one job of a table in `agy_jobs.py`; the first row that fits wins.
+
+| Job (`job` in `runs.jsonl`) | Milestone state | Conversation |
+|---|---|---|
+| `research` | `research` | the milestone's |
+| `design` | `ready-for-engineering`, `ready-for-shop` | the milestone's |
+| `design-answer` | `orders-done`, when every order of the batch was a `design` check | the milestone's |
+| `check` | `orders-done`, otherwise | a new one |
+| `remediate` | `rejected` | the milestone's |
+
+"The milestone's" is the conversation in the record; with none there, `agy` starts one. A `check` never passes `--conversation`: it checks and joins what came back from files alone, so the long conversation of the design is not paid for again. Its conversation becomes the milestone's, so later calls go on in it, not in the old one. A check that fails leaves the record without one.
+
+A check is asked to write `.handoff/check-report.md` before it ends, in whatever state. The script copies it to `<repo>.logs/agy-checks/` and notifies `agy-check`: `<mid>: the check is in .handoff/check-report.md`, or `<mid>: the check left no report`, which is no failure. No word of the report goes into the notice. The step kind and key stay `engineer` and `<mid>:engineer:<round>` for every job but `research`.
 
 ## Check Reading
 

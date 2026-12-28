@@ -323,8 +323,8 @@ class Words(_Reader):
     def test_more_work_orders_are_named_only_when_they_are_offered(self) -> None:
         for offered in (True, False):
             with self.subTest(offered=offered):
-                prompt = dispatcher._orders_done_prompt(
-                    Path("/repo"), {"id": "m1", "round": 1}, has_answers=False, offered=offered)
+                m = {"id": "m1", "round": 1, "state": "orders-done", "orders": {"items": [{"kind": "design"}]}}
+                prompt = dispatcher.agy_jobs.job_for(m).prompt(Path("/repo"), m, dispatcher.agy_jobs.Told(offered=offered))
                 self.assertEqual("more work orders included" in prompt, offered)
                 self.assertIn("go on with the milestone", prompt)
                 self.assertIn("do not deliver yet", prompt)
