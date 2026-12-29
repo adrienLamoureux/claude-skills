@@ -32,7 +32,7 @@ def reading(week=0.9, five=0.9, wr=W, fr=F):
 def policy(on=True, backup=False, agy=None, claude=None):
     out = st._merge(st.SHAPE, {}, "test")
     out["reserves"].update({k: v for k, v in (("agy", agy), ("claude", claude)) if v})
-    return dict(out, contractor_on=on, check_reader_on=False, claude_backup=backup, problem="")
+    return dict(out, contractor_on=on, check_reader_on=False, screen_review_on=True, claude_backup=backup, problem="")
 
 
 def refused(until=V):
@@ -237,7 +237,8 @@ class FileTest(unittest.TestCase):
         bad = ["{", "[]", {"version": 2}, {"reserves": {"agy": {"weekly": 1.5}}}, {"milestone_points": True},
                {"claude_backup": "yes"}, {"contractor": {"max_turns": 0}}, {"contractor": {"design_thinking": " "}}, {"reserves": []},
                {"products": {"bridge": {}}}, {"products": {str(self.repo): {"contractor": True, "check_reader": 1}}},
-               {"products": {str(self.repo): {"contractor": "yes", "check_reader": True}}}]
+               {"products": {str(self.repo): {"contractor": "yes", "check_reader": True}}},
+               {"products": {str(self.repo): {"contractor": True, "screen_review": "no"}}}]
         for given in bad:
             with self.subTest(given=given):
                 text = given if isinstance(given, str) else json.dumps({**on, **given})
@@ -291,6 +292,20 @@ class FileTest(unittest.TestCase):
         st.set_switch(self.repo, "check_reader", False)
         self.assertEqual(now(), (True, False))
         self.assertEqual(self.run_main("check-reader", "on", str(self.repo / "typo"))[0], 1)
+
+    def test_screen_review_is_on_until_switched_off_and_leaves_the_other_switches(self):
+        real = os.path.realpath(self.repo)
+        self.file.write_text(json.dumps({"version": 1, "products": {real: {"contractor": True}}}))
+
+        def now():
+            got = st.load_policy(self.repo)
+            return got["contractor_on"], got["check_reader_on"], got["screen_review_on"]
+
+        self.assertEqual(now(), (True, False, True))  # a file from before the switch
+        for switch, on in (("off", False), ("on", True)):
+            code, said = self.run_main("screen-review", switch, str(self.repo))
+            self.assertEqual((code, said, now()), (0, f"Screen review {switch} for {real}.\n", (True, False, on)))
+        self.assertNotIn("unknown", st.load_policy(self.repo))
 
 
 if __name__ == "__main__":

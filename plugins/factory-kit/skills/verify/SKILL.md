@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Verify an Engineering Orchestrator delivery (tamper check, quality ratchets, suite, hidden scenarios, and optional product/functional UX review on UI milestones) and accept or reject the milestone. Use for /factory-kit:verify <repo>."
+description: "Verify an Engineering Orchestrator delivery (tamper check, quality ratchets, suite, hidden scenarios, and the screen review of react/web milestones) and accept or reject the milestone. Use for /factory-kit:verify <repo>."
 argument-hint: "<repo>"
 effort: high
 ---
@@ -14,10 +14,25 @@ Evaluate the Engineering Orchestrator's delivery objectively without assuming ho
 1. Run deterministic verification:
    `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py verify <repo>`
 2. Read `<repo>/.handoff/last-verify.json`, `<repo>/.handoff/delivery.md`, and `<repo>/docs/map.md` (if present).
-3. **Optional Product & Functional UX Review** *(UI / `web` / `react` milestones only)*:
-   - Independently evaluate the delivered app's functional UX, user journeys, copy clarity, and loading/empty/error states against `docs/spec.md` (inspect `<repo>/.handoff/ux-evidence/` screenshots or the live localhost app).
-   - Do **not** take Engineering's `.handoff/ux-review.md` at face value. Reject with observable UX gaps in `.handoff/verdict.md` if journeys are broken or confusing, and escalate subjective brand/aesthetic trade-offs to the human.
-4. If `verify` exited `0`, the tree is clean, and `delivery.md` (plus functional UX on UI milestones) satisfies `docs/spec.md`:
+3. **Screen review** *(`react` / `web`: required unless switched off for the product)*. Do it after the script checks pass. This conversation does it with its own browser tools, never a headless session.
+   - **Start the app** with the `start` command of `<repo>/.handoff/app.json`, from the repo, under the lock that `verify` or the run left behind with a clean environment and an empty made-up home folder:
+     `env -i HOME="$(mktemp -d)" PATH="$PATH" TMPDIR="$TMPDIR" /usr/bin/sandbox-exec -f .factory/product.sb <start>`
+     Never give the app the real home folder. When the product's own run sets a data folder, a made-up home or fake tools (its start script or charter says so), set the same ones. If the app still shows the user's real data, stop it and ask the user.
+     Without `.factory/product.sb`, ask the user before you start it unlocked.
+   - **Look**, with made-up data only:
+     - the main paths of `docs/spec.md`;
+     - one failure state;
+     - one empty state;
+     - light and dark;
+     - a narrow window;
+     - the console.
+   - Do **not** take Engineering's `.handoff/ux-review.md` at face value. Ask the user about brand or taste trade-offs.
+   - **Stop the app.** `git status --porcelain` must be empty: a dirty tree fails the next check.
+   - **Record the result.** With no browser tool that can open the page, say so and record nothing.
+     - Nothing found: `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py screen-review <repo> --pass "<one line>"`
+     - Faults: show them to the user first; the user decides whether to reject. Only on their yes, write what can be seen (no hidden check, script or path) to a file outside the repo, then run `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py screen-review <repo> --faults <file>`. This rejects the milestone, so do not also run `reject`.
+   - **When a run waits for this review** (`state.json` says so): do not do step 4; that run accepts by itself, and an `accept` by hand while it works would stop it. Start it again: `python3 -I <dispatch-skill-dir>/scripts/launchd.py resume <repo> --slug <slug>`, or the way you started it before. If `--faults` said `needs-user`, the rounds are used up: ask the user before a `dispatcher.py reset`.
+4. Only without a run (you verify by hand): if `verify` exited `0`, the tree is clean, and `delivery.md` satisfies `docs/spec.md` (`react` / `web`: the screen review is recorded as passed, or `accept` refuses):
    `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py accept <repo> --note "<brief summary>"`
    This regenerates `docs/map.md`, appends `.handoff/quality.csv`, writes `ACCEPTED` in `.handoff/verdict.md`, commits with `Factory-Accepted: <mid>`, and advances to the next milestone.
    Mark each warning of `last-verify.json` (`ratchets.warnings`) true or false in the note; a warning fails nothing.

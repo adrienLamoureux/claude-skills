@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.7.0)
+# `.handoff/` Protocol (`factory-kit` 1.8.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -8,10 +8,14 @@
 - **Engineering Orchestrator (`agy` / `craft-kit`)** owns *who* builds it and *how*: research execution, internal architecture, design reviews, task decomposition, implementation, refactoring, technical UI/a11y checks, and pre-delivery checks.
 - Client NEVER writes internal tickets, file-ownership lists, or role/model assignments into `.handoff/brief.md`, `.handoff/research-brief.md`, or `agy` prompts. The one exception: the parts of a split order ("Returned Orders"), which the Client writes into `.handoff/work-orders/`.
 
-## Two-Sided Optional UX Verification (UI milestones only)
+## Two-Sided UX Check (UI milestones only)
 
 - **Engineering** runs technical UI/a11y checks (rendering, console/network errors, responsive layout, keyboard/ARIA) into `.handoff/ux-evidence/` and `.handoff/ux-review.md` before delivering.
 - **Client** independently evaluates product/functional UX (user journeys, copy clarity, loading/empty/error states) during verification and never rubber-stamps `.handoff/ux-review.md`. Subjective brand/aesthetic choices escalate to the human.
+
+**The screen review is required** for a product whose stack has `react` or `web`, unless `screen_review` is `false` for it in `staffing.json`. A delivery that passes the script checks without one is not accepted: the run writes state `stopped` and notifies `screen-review` once per round and commit: `<mid> round <n> passed the script checks and waits for a screen review of <sha7> by Claude Code (verify skill, step 3)`. The milestone stays `delivered` and no failure is counted. A failing delivery is rejected without a review.
+
+`factory_tool.py screen-review <repo> (--pass SUMMARY | --faults FILE)` records it. `--pass` takes one line of at most 200 characters. `--faults` takes at most 16 KB of UTF-8 text that does not name the hidden checks, and rejects the milestone with only those faults. It exits 2 and writes nothing when refused (a dispatcher holds the repo, not `delivered`, a dirty tree, no passing verify of this commit and round, or no review needed). The record is `screen_review` of the milestone in `.factory/record.json`: `{"round", "head", "state": "asked" | "passed", "summary", "t"}`.
 
 ## Files
 
@@ -104,6 +108,8 @@ Two more states serve work orders:
 Engineering writes orders only when `.handoff/contractor.md` exists. The states still run when the contractor is off: the script then returns every order, and another `agy` call follows.
 
 `orders-ready` counts only with at least one `*.json` order and a batch left (3 per round); otherwise the milestone becomes `delivered`. A batch is closed as soon as the milestone leaves `orders-ready`, however it left (also by hand). It counts as used.
+
+**Work batches.** `work_batches` of the milestone in `.factory/record.json` (`{"1": 2}`: round, batches) counts the batches with at least one order that is not `design`. A batch of `design` orders only does not count, though it uses up one of the 3, so after one in the same round the third work batch cannot happen. The third gives one notice, `third-batch`: `<mid> round <n>: a third batch of work orders was handed over; the reason should be in .handoff/check-report.md`. Nothing is held back. `track.py report` shows the counts.
 
 ### AGY's Jobs
 
@@ -314,6 +320,7 @@ Vibe, the Claude Code backup and the proof, with what they started, are ended wi
 
 ## Invariants
 
+- A `react` or `web` milestone is accepted, by the run or by `accept`, only with a passed screen review of that commit and round, unless the product's switch is off.
 - Engineering only asks for a state: `research -> research-done | needs-clarification`, `ready-for-engineering | ready-for-shop | rejected -> delivered | needs-clarification | orders-ready`, and `orders-done -> delivered | needs-clarification | orders-ready`. The Client ignores every other edit to `.handoff/milestone.json` (accepting a milestone, rounds, baseline, last verify), logs `record-restored`, and writes its own record back. To change a milestone by hand, use `factory_tool.py` or `dispatcher.py reset`, not that file.
 - Engineering NEVER edits `docs/charter.md`, `docs/spec.md`, pre-existing tests, protected agent configs (`.claude/`, `.gemini/`, `.agents/`, `.git/`), or `.factory/`.
 - No deploy/provisioning commands or `npx -y` / `--yes` in `app.json` or `package.json`.

@@ -406,6 +406,18 @@ right.
 - No script check for tests by risk: on the 24 real test orders none was cheap and reliable. The words
   for sensitive work matched none of them, and the share of requirement ids raised false alarms.
 
+## Screen review and fewer rounds: factory-kit 1.8.0, craft-kit 0.10.0
+
+**Goal:** no product with screens is accepted unseen, and Engineering spends less of its allowance on
+rounds of work orders.
+
+- [x] factory-kit 1.8.0 (built, tested with fakes only, not installed): a `react` or `web` milestone
+      is accepted only after `Claude Code` has recorded a screen review of that commit and round
+      (switch per product, on by default). Work batches are counted per round, and a third is told.
+- [x] craft-kit 0.10.0 (in `antigravity-skills`; built, tested with fakes only, not installed): AGY
+      plans one batch of work orders per round, two at most.
+- [ ] Measure on the next milestone: AGY points and batches per round.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

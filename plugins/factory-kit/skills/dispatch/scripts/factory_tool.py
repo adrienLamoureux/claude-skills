@@ -11,6 +11,7 @@ Subcommands:
   verify           <repo> [--scenarios-dir DIR] [--json]
   accept           <repo> [--note TEXT]
   reject           <repo> (--verdict-file FILE | --reason TEXT)
+  screen-review    <repo> (--pass SUMMARY | --faults FILE)
   status           <repo> [--json]
   map              <repo>
   allow            <repo> (<key> | --present) --reason TEXT
@@ -57,6 +58,7 @@ from handoff import (  # noqa: E402
     validate_package_scripts,
 )
 import agy_guard  # noqa: E402
+import screen_review
 import work_orders  # noqa: E402
 from quality_cmds import GIT_ID, add_parsers, dispatcher_holds, print_ratchets
 from ratchets import append_quality_csv, check_ratchets, generate_map, quality_base  # noqa: E402
@@ -302,6 +304,20 @@ def cmd_verify(a: argparse.Namespace) -> int:
     return 0 if summary["ok"] else 1
 
 
+def accept_delivery(repo: Path, store: MilestoneStore, summary: Dict[str, object], note: str) -> None:
+    """Accept the current milestone on its verify `summary`: the map and quality line, the commit, the record."""
+    m = store.current()
+    mid = str(m["id"])
+    atomic_write_text(repo / MAP_PATH, generate_map(repo))
+    rat = summary.get("ratchets", {}) if isinstance(summary.get("ratchets"), dict) else {}
+    metrics = rat.get("metrics", {}) if isinstance(rat.get("metrics"), dict) else {}
+    append_quality_csv(handoff_dir(repo) / QUALITY_CSV, mid, int(m["round"]), metrics)
+    git(repo, "add", MAP_PATH)
+    git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Factory-Accepted: {mid}")
+    store.accept(note)
+    work_orders.archive(repo, mid)
+
+
 def cmd_accept(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
     store = _open_store(repo)
@@ -313,19 +329,9 @@ def cmd_accept(a: argparse.Namespace) -> int:
         raise HandoffError("cannot accept: run verify and ensure it passes first")
     if last.get("head") != git_head(repo) or git_changed(repo):
         raise HandoffError("cannot accept: repository changed since the last passing verify")
+    screen_review.require_passed(store)
     mid = str(m["id"])
-    atomic_write_text(repo / MAP_PATH, generate_map(repo))
-    rat = last.get("ratchets", {}) if isinstance(last.get("ratchets"), dict) else {}
-    append_quality_csv(
-        handoff_dir(repo) / QUALITY_CSV,
-        mid,
-        int(m["round"]),
-        rat.get("metrics", {}) if isinstance(rat.get("metrics"), dict) else {},
-    )
-    git(repo, "add", MAP_PATH)
-    git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Factory-Accepted: {mid}")
-    store.accept(a.note or "")
-    work_orders.archive(repo, mid)
+    accept_delivery(repo, store, last, a.note or "")
     nxt = store.current()
     if nxt is None:
         print(f"accepted {mid}; all milestones complete")
@@ -361,11 +367,7 @@ def cmd_reject(a: argparse.Namespace) -> int:
             if isinstance(sc, dict) and sc.get("failed_lines"):
                 lines += ["", "## Failed acceptance checks"] + [f"{x}" for x in sc["failed_lines"]]
         text = "\n".join(lines)
-    m = store.reject(text)
-    if m["state"] == "needs-user":
-        print(f"rejected {m['id']}: reached max rounds ({m['max_rounds']}); state is needs-user")
-    else:
-        print(f"rejected {m['id']}: moved to round {m['round']} ({m['state']})")
+    print(screen_review.rejected_line(store.reject(text)))
     return 0
 
 
@@ -405,6 +407,15 @@ def cmd_map(a: argparse.Namespace) -> int:
     atomic_write_text(repo / MAP_PATH, text)
     print(f"wrote {repo / MAP_PATH}")
     return 0
+
+
+def _add_accept_parsers(sub: "argparse._SubParsersAction") -> None:
+    """`accept`, and `screen-review` that it can wait for."""
+    ac = sub.add_parser("accept")
+    ac.add_argument("repo")
+    ac.add_argument("--note")
+    ac.set_defaults(fn=cmd_accept)
+    screen_review.add_parsers(sub)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -455,10 +466,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--no-sandbox", action="store_true", help="run the product's build, tests and app without the macOS lock")
     v.set_defaults(fn=cmd_verify)
 
-    ac = sub.add_parser("accept")
-    ac.add_argument("repo")
-    ac.add_argument("--note")
-    ac.set_defaults(fn=cmd_accept)
+    _add_accept_parsers(sub)
 
     rj = sub.add_parser("reject")
     rj.add_argument("repo")
