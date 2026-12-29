@@ -18,6 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import batch_count  # noqa: E402
 from pause import pause_requested  # noqa: E402
 from tokens import compact_tokens  # noqa: E402
 
@@ -282,6 +283,13 @@ def _limit_stops(fdir: Path) -> dict:
     return {"limit_stops": stops} if stops else {}
 
 
+def _work_batches(fdir: Path) -> dict:
+    """The batches of work orders per milestone and round; no key when there are none."""
+    milestones = _dict(_json(fdir / "record.json", {})).get("milestones")
+    found = batch_count.rows(_dicts(milestones))
+    return {"work_batches": found} if found else {}
+
+
 def build(repo: Path, last: int = 10, now: float = None) -> dict:
     repo = Path(repo)
     fdir, now = repo / ".factory", time.time() if now is None else now
@@ -320,6 +328,7 @@ def build(repo: Path, last: int = 10, now: float = None) -> dict:
            "by_worker": _groups(runs, "worker"), "staffing": _staffing(state, now),
            "windows": _windows(state, fdir, now), "operations": ops[:last]}
     rep.update(_limit_stops(fdir))
+    rep.update(_work_batches(fdir))
     return _clean(rep, f"{repo}.scenarios")
 
 
@@ -397,6 +406,11 @@ def _limit_lines(stops: int) -> list:
     return [f"limit stops: {stops} (each is a limit-hit line in .factory/notify.log)"] if stops else []
 
 
+def _batch_lines(rows: list) -> list:
+    told = ", ".join(f"{r['milestone']} round {r['round']}: {r['batches']}" for r in rows)
+    return [f"work order batches: {told}"] if rows else []
+
+
 def render(rep: dict) -> str:
     out = [f"status: {rep['status']} | {rep['message']}"]
     s = rep["step"]
@@ -414,6 +428,7 @@ def render(rep: dict) -> str:
                f"{t['needs_user']} need you, {t['open']} open")
     out += _staffing_lines(rep["staffing"])
     out += _limit_lines(rep.get("limit_stops", 0))
+    out += _batch_lines(rep.get("work_batches", []))
     for w in rep["windows"]:
         line = f"usage {_name(w['backend'])} {w['name']}: {_pct(w['utilization'])}"
         if w["limit"] is not None:

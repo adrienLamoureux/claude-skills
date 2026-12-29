@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+import batch_count
 import contractor_box as box
 import handoff
 import hold
@@ -143,13 +144,16 @@ def _open(ctx: Ctx, m: dict) -> str:
         work_orders.drop_design(ctx.repo)
     if box.dirty(ctx.repo):
         orders, refused = [], dict.fromkeys([o.id for o in orders] + list(refused), work_orders.NOT_CLEAN)
+    before = m.get("orders")
     work_orders.open_batch(m, orders, refused, handoff.git_head(ctx.repo))
     for item in m["orders"]["items"]:  # a restarted round reuses the names: nothing old may pass for this batch's
         item["kind"] = kinds.get(item["id"], item["kind"])
         for kind in ("words", "report", "advice"):
             order_sessions.side_file(ctx, m, item["id"], kind).unlink(missing_ok=True)
     kept_files.forget_all(ctx.repo)
+    count = batch_count.add(m, before)
     order_sessions.save(ctx)
+    batch_count.tell(m, count, ctx.notify)
     for item in m["orders"]["items"]:
         if item["status"] == "refused":
             ctx.notify("order-returned", f"{item['id']}: refused, {item['note'][:160]}")

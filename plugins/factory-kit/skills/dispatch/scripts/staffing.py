@@ -2,7 +2,7 @@
 """Who works, by fixed rules (rows A1 to A5 and O1 to O9). No model is ever asked.
 
 The `staff_*` functions and `expected_cost` are pure: everything they judge comes in as plain dicts.
-Usage: staffing.py show <repo> | contractor on|off <repo> | check-reader on|off <repo>
+Usage: staffing.py show <repo> | contractor on|off <repo> | check-reader on|off <repo> | screen-review on|off <repo>
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ TIME_LIMIT_S, TEST_TIME_LIMIT_S = 1200, 1800  # seconds, when the staffing file 
 # The user's consents for a product, each on its own, and what each one sends to Mistral.
 SENT = {"contractor": "this product's tracked files",
         "check_reader": "docs/spec.md and the hidden checks of each milestone"}
+CHOICES = ("screen_review",)  # product switches that send nothing and are on by default
 
 
 def _share(v: object) -> bool:
@@ -57,7 +58,7 @@ def _text(v: object) -> bool:
 def _products(v: object) -> bool:
     return isinstance(v, dict) and all(
         os.path.isabs(k) and "\0" not in k and isinstance(e, dict)
-        and all(isinstance(e.get(name, False), bool) for name in SENT)
+        and all(isinstance(e.get(name, False), bool) for name in (*SENT, *CHOICES))
         for k, e in v.items())
 
 
@@ -121,21 +122,27 @@ def _read(path: Path) -> Tuple[dict, dict, str]:
         return {}, _merge(SHAPE, {}, STAFFING_FILE), problem
 
 
+def _switches(found: List[dict]) -> dict:
+    """What a product's entries turn on: a consent needs an entry that says so, a choice holds unless one says no."""
+    consents = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in SENT}
+    return {**consents, **{f"{name}_on": all(e.get(name, True) is True for e in found) for name in CHOICES}}
+
+
 def load_policy(repo: Path, home: Optional[Path] = None) -> dict:
     given, policy, problem = _read(Path(home or factory_home()) / STAFFING_FILE)
     real = os.path.realpath(repo)
     found = [e for k, e in policy["products"].items() if os.path.realpath(k) == real]
-    switches = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in SENT}
+    switches = _switches(found)
     unknown = _unknown(SHAPE, given)
     for entry in given.get("products", {}).values():
-        unknown += _unknown(dict.fromkeys(SENT), entry)
+        unknown += _unknown(dict.fromkeys((*SENT, *CHOICES)), entry)
     if unknown:
         policy = dict(policy, unknown=unknown)
     return dict(policy, **switches, problem=problem)
 
 
 def set_switch(repo: Path, name: str, on: bool, home: Optional[Path] = None) -> None:
-    """Turn one consent of a product on or off; `name` is a key of SENT, and the other stays as it is."""
+    """Turn one switch of a product on or off; `name` is of SENT or CHOICES, and the others stay as they are."""
     home = Path(home or factory_home())
     home.mkdir(parents=True, exist_ok=True)
     with open(home / LOCK_FILE, "a", encoding="utf-8") as lock:
@@ -321,7 +328,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="staffing.py", description="factory-kit staffing: who works")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("show").add_argument("repo", type=Path)
-    for name in SENT:
+    for name in (*SENT, *CHOICES):
         consent = sub.add_parser(name.replace("_", "-"))
         consent.add_argument("switch", choices=("on", "off"))
         consent.add_argument("repo", type=Path)
@@ -341,7 +348,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"staffing: {e}", file=sys.stderr)
         return 1
     print(f"{a.command.replace('-', ' ').capitalize()} {a.switch} for {os.path.realpath(a.repo)}.")
-    if on:
+    if on and name in SENT:
         print(f"Vibe will be given {SENT[name]}, so they go to Mistral.\n"
               "Pay-as-you-go must be off at console.mistral.ai: factory-kit cannot switch it off for you.\n"
               "The factory needs a Vibe sign-in of its own, once, with your Mistral plan and not with an API key:\n"

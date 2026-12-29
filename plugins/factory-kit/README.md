@@ -1,8 +1,8 @@
-# factory-kit (1.7.0)
+# factory-kit (1.8.0)
 
 Autonomous Factory control plane for `Claude Code`:
 
-- **Client role (`Claude Code`)**: PM / BA (optional research briefs, `docs/charter.md`, `docs/spec.md`, clarification answers), Independent Black-Box QA (`<repo>.scenarios/`), and Final Acceptance Judge (`verify`, independent product/functional UX on UI milestones, `accept`, `reject`).
+- **Client role (`Claude Code`)**: PM / BA (optional research briefs, `docs/charter.md`, `docs/spec.md`, clarification answers), Independent Black-Box QA (`<repo>.scenarios/`), and Final Acceptance Judge (`verify`, independent product/functional UX on UI milestones, `accept`, `reject`). A `react` or `web` milestone is accepted only after `Claude Code` has looked at the screens of that delivery and recorded it (`verify` skill, step 3; `staffing.py screen-review off <repo>` switches this off).
 - **Strict black-box boundary**: never prescribes internal Engineering roles, models, or stages. Invokes the external Engineering Orchestrator (`agy`, e.g., `antigravity-skills`'s `craft-kit`) as a single opaque call per round via `.handoff/`.
 - **Contractor (`Vibe`, off by default)**: Engineering (`AGY Gemini`) may hand small, well-described jobs to `Vibe`. A script runs them in a locked copy, checks what comes back, proves and commits it. `Vibe` can write the tests before the code, and may correct a wrong test written after the milestone started (`build` and `fix` with `unittest` or vitest) when a script and then `Claude Code` agree. When the orders are back, `AGY Gemini` checks and joins them in a new, short conversation and leaves a report in `.handoff/check-report.md`.
 - **Staffing by fixed rules**: no model decides who works. When `AGY Gemini` or `Claude Code` runs low the factory holds, and goes on by itself.
@@ -11,7 +11,7 @@ Autonomous Factory control plane for `Claude Code`:
 ```mermaid
 flowchart TB
     Human["Human (approves charter, resolves needs-user, Run Panel / inbox)"]
-    Client["factory-kit 1.7.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
+    Client["factory-kit 1.8.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
     Handoff[".handoff/ (research, questions/answers, brief, app, delivery, ux-evidence, verdict)"]
     Eng["craft-kit (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
 

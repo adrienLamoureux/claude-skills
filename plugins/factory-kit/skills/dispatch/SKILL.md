@@ -1,11 +1,11 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.7.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.8.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.7.0)
+# dispatch (`factory-kit` 1.8.0)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
@@ -29,10 +29,11 @@ orders-done -> delivered | needs-clarification
   - In `headless` mode (default): runs the macOS Seatbelt sandbox check (`agy_guard.py`) and canary verification gate, checks that AGY Gemini has enough left (see Staffing), invokes `agy -p ... --no-server --output-format json` in unattended Turbo mode (`--dangerously-skip-permissions --mode auto`, enabled **only** when the Seatbelt sandbox or an explicit `--worker-wrapper` is active) with credential-stripped environment (`worker_env`), reloads `.handoff/milestone.json` on exit `0`, and preserves `needs-clarification` (when `.handoff/questions.md` exists) or advances to `delivered`.
   - In `interactive` mode: stops with exit `0` and prints the handoff brief path so you can invoke `/craft` or `/remediate` in Antigravity.
 - **`orders-ready`**: the script runs the work orders one at a time with Vibe, or with Claude Code (Sonnet) as its last backup (see Staffing; never a `design` order) (locked copy, checks, proof, commit; for `test-first` the new tests must fail; in a `build` or `fix` with `unittest` or vitest, a wrong test written after the milestone started may be corrected, only with Claude Code's approval), then writes `.handoff/work-orders/results.md` and sets `orders-done`. Order steps do not count toward `--max-steps`. Engineering writes orders only when a contractor is offered; with the contractor off, the script returns any order it finds. A dirty tree refuses the whole batch (`commit your work first`). Sensitive work never reaches Vibe; an order too large for one try, or returned by Vibe, may be split or tried once more on a short Claude Code decision (`protocol.md`, "Returned Orders"; `.handoff/work-orders/decisions.md` says what was decided).
-- **`orders-done`**: a new `agy` call checks every change and finding, does what came back undone, then delivers (or writes a next batch; 3 per round, and a batch counts as used however the milestone left `orders-ready`). It starts a **new conversation** and works from files, and later calls of the milestone go on in that one; only a batch of `design` orders alone goes on in the conversation that asked. Such a check writes `.handoff/check-report.md`, copied to `<repo>.logs/agy-checks/` (notice `agy-check`): read it after the step. The table of `agy`'s jobs: `protocol.md`, "AGY's Jobs".
+- **`orders-done`**: a new `agy` call checks every change and finding, does what came back undone, then delivers (or writes a next batch; 3 per round, and a batch counts as used however the milestone left `orders-ready`; a third batch of work in one round gives the notice `third-batch` and still runs, its reason should be in `.handoff/check-report.md`, and a batch of `design` orders only does not count). It starts a **new conversation** and works from files, and later calls of the milestone go on in that one; only a batch of `design` orders alone goes on in the conversation that asked. Such a check writes `.handoff/check-report.md`, copied to `<repo>.logs/agy-checks/` (notice `agy-check`): read it after the step. The table of `agy`'s jobs: `protocol.md`, "AGY's Jobs".
 - **`needs-clarification`**: `claude -p` (`opus`, `high`) answers `.handoff/questions.md` into `.handoff/answers.md` (amending `docs/spec.md` if needed) **without burning a rejection round**, or escalates to `needs-user` if the answer starts with `NEEDS-USER:`.
 - **`delivered`**: runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
-  - PASS + clean tree → regenerates `docs/map.md`, appends `.handoff/quality.csv`, commits `Factory-Accepted: <mid>`, marks `accepted`, and loops to the next milestone until all milestones are `done`.
+  - PASS + clean tree on a `react` / `web` product with no screen review of this commit and round (switch on) → state `stopped`, exit 0, notice `screen-review`, milestone still `delivered`. The supervising `Claude Code` conversation does step 3 of the `verify` skill, then starts the run again.
+  - PASS + clean tree otherwise → regenerates `docs/map.md`, appends `.handoff/quality.csv`, commits `Factory-Accepted: <mid>`, marks `accepted`, and loops to the next milestone until all milestones are `done`.
   - FAIL → writes observable-only `.handoff/verdict.md` and rejects back to Engineering (up to `max_rounds`, then `needs-user`).
 
 ## What a run records and when it stops
@@ -57,6 +58,7 @@ python3 -I <skill-dir>/scripts/factory_tool.py request-research <repo> (--brief-
 python3 -I <skill-dir>/scripts/factory_tool.py answer <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR]
 python3 -I <skill-dir>/scripts/agy_guard.py check <repo> [--scenarios-dir DIR] [--agy PATH] [--json]
 python3 -I <skill-dir>/scripts/agy_guard.py canary <repo> [--scenarios-dir DIR] [--agy PATH] [--model gemini-4-hydrogen-low]
+python3 -I <skill-dir>/scripts/factory_tool.py screen-review <repo> (--pass SUMMARY | --faults FILE)
 python3 -I <skill-dir>/scripts/dispatcher.py run <repo> [--slug SLUG] [--mode headless|interactive]
     [--scenarios-dir DIR] [--claude PATH] [--agy PATH] [--agy-model MODEL] [--agy-fallback-model MODEL]
     [--agy-effort EFFORT] [--agy-settings FILE] [--worker-wrapper CMD] [--no-agy-sandbox] [--skip-canary]
@@ -68,6 +70,7 @@ python3 -I <skill-dir>/scripts/dispatcher.py reset <repo>
 python3 -I <skill-dir>/scripts/staffing.py show <repo>
 python3 -I <skill-dir>/scripts/staffing.py contractor on|off <repo>
 python3 -I <skill-dir>/scripts/staffing.py check-reader on|off <repo>
+python3 -I <skill-dir>/scripts/staffing.py screen-review on|off <repo>
 python3 -I <skill-dir>/scripts/capacity.py show
 python3 -I <skill-dir>/scripts/capacity.py vibe-clear
 ```
@@ -110,8 +113,10 @@ It needs macOS, a `vibe` installed outside the home folder (the lock hides `/Use
  "milestone_points": null, "claude_backup": true, "vibe_auto_sign_in": true,
  "contractor": {"model": "mistral-5-flash", "thinking": "high", "design_thinking": "max", "max_turns": 80, "max_tokens": 8000000, "time_limit_s": null},
  "claude_code": {"time_limit_s": null, "max_decisions": 6},
- "products": {"/absolute/path/to/product": {"contractor": true, "check_reader": false}}}
+ "products": {"/absolute/path/to/product": {"contractor": true, "check_reader": false, "screen_review": true}}}
 ```
+
+`screen_review` is on by default, also with no entry, an older file or an invalid one; it sends nothing anywhere. Switch it off (`staffing.py screen-review off <repo>`) only on the user's word.
 
 A reserve is the share that must stay unused. Both reserves of a worker at 0 switch its check off (the way out if `claude -p /usage` can no longer be read). `milestone_points` is what a new milestone is expected to cost in AGY Gemini's week (0.11 is 11%); `null` means measured from the last accepted ones. `time_limit_s` is the time one order attempt gets: `null` means 1,800 s for a `test` or `test-first` order and 1,200 s for the rest, also when Claude Code stands in as backup, and a number holds for every kind. Orders go to `mistral-5-flash` on `high`. A `design` order (a check of a written design) uses `design_thinking` only on exactly `mistral-5-flash`, else `thinking`, and when Vibe is not available it goes back to Engineering, never to Claude Code; its whole answer is in `.handoff/design-review.md` (`protocol.md`, "Work Orders"); `mistral-5-nano` is not used for building (too weak, user's decision of 2026-12-26). Without a `thinking` key, a Nano model runs on `low`. Mistral refuses `medium` for both: Vibe would then count as unavailable and every order would go back to AGY Gemini.
 

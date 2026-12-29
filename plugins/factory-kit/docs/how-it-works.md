@@ -1,6 +1,6 @@
-# How `factory-kit` 1.7.0 works
+# How `factory-kit` 1.8.0 works
 
-`factory-kit` 1.7.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.8.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.7.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.8.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -60,7 +60,9 @@ flowchart LR
     Spec["spec (Client PM)"] --> Scenarios["scenarios (Client QA)"]
     Scenarios --> Ready["ready-for-engineering"]
     Ready -->|"opaque agy call"| Delivered["delivered"]
-    Delivered -->|"verify PASS"| Accepted["accepted"]
+    Delivered -->|"verify PASS (react / web: and screen review passed)"| Accepted["accepted"]
+    Delivered -->|"verify PASS, no screen review yet: the run stops"| Delivered
+    Delivered -->|"screen review finds faults"| Rejected
     Delivered -->|"verify FAIL (round < max)"| Rejected["rejected"]
     Delivered -->|"verify FAIL (round == max)"| NeedsUser["needs-user"]
     Rejected -->|"opaque agy call"| Delivered
@@ -83,10 +85,10 @@ flowchart LR
      With the check reader on (off by default), `Vibe` then reads those checks once against the spec, and after doubts `Claude Code` (Sonnet) corrects or dismisses each. It is skipped when the reader is off or Vibe cannot be asked, and it never holds the run: on a failure the checks as written are handed over. The one exception: checks that cannot be restored stop the step. A correction that changes the set of scenarios is undone. Details: "Check Reading" in [protocol.md](protocol.md).
    - `ready-for-engineering` / `rejected`: invokes the external Engineering Orchestrator (`agy`) as a single opaque call (in `headless` mode) or pauses with the brief path (in `interactive` mode).
    - `orders-done`: `agy` checks what came back, joins the pieces and delivers, in a new conversation, and leaves a short report in `.handoff/check-report.md`. A batch that held only design checks goes on in the milestone's conversation. The table of `agy`'s jobs: "AGY's Jobs" in [protocol.md](protocol.md).
-   - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets ("Code Rules" in [protocol.md](protocol.md): only new or worsened code fails; `allow` excuses one finding, or with `--present` all that block now), full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail.
+   - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets ("Code Rules" in [protocol.md](protocol.md): only new or worsened code fails; `allow` excuses one finding, or with `--present` all that block now), full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail. A `react` or `web` delivery that passes first waits for `Claude Code` to review its screens (`screen-review`; the milestone stays `delivered` and the run stops until it is started again).
 3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
 4. **The run also stops** if its repo folder or private record is replaced while it runs, and writes nothing more.
-5. **Human wakes up only for** `needs-user`, `step-failed` or `done`. A hold needs nobody: it is notified as `hold`, and `resumed` when it ends.
+5. **Human wakes up only for** `needs-user`, `step-failed`, `screen-review` or `done`. A hold needs nobody: it is notified as `hold`, and `resumed` when it ends.
 
 ## Code Rules
 

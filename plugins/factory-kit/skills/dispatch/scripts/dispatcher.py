@@ -39,10 +39,10 @@ import capacity  # noqa: E402
 import check_reader  # noqa: E402
 import contractor  # noqa: E402
 import hold  # noqa: E402
+import screen_review  # noqa: E402
 import staffing  # noqa: E402
 import vibe_signin  # noqa: E402
-import work_orders  # noqa: E402
-from factory_tool import GIT_ID, run_verify_checks  # noqa: E402
+from factory_tool import GIT_ID, accept_delivery, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
     ANSWERS_FILE,
     BRIEF_FILE,
@@ -72,7 +72,6 @@ from handoff import (  # noqa: E402
 )
 from launchd_common import factory_home, utc_iso  # noqa: E402
 from pause import clear_pause, pause_requested, request_pause  # noqa: E402
-from ratchets import append_quality_csv, generate_map  # noqa: E402
 from tokens import claude_figures  # noqa: E402
 from verify_run import MAX_SCENARIOS, _kill_group, load_manifest, scenarios_root  # noqa: E402
 
@@ -1061,18 +1060,11 @@ def _step_once(
             "passed": len(passed), "failed": failed_lines,
         })
         if summary["ok"] and not summary["dirty"]:
-            atomic_write_text(repo / MAP_PATH, generate_map(repo))
-            rat = summary.get("ratchets", {}) if isinstance(summary.get("ratchets"), dict) else {}
-            append_quality_csv(
-                handoff_dir(repo) / "quality.csv",
-                mid,
-                rnd,
-                rat.get("metrics", {}) if isinstance(rat.get("metrics"), dict) else {},
-            )
-            git(repo, "add", MAP_PATH)
-            git(repo, *GIT_ID, "commit", "-q", "--allow-empty", "-m", f"{mid}: accept milestone", "-m", f"Factory-Accepted: {mid}")
-            store.accept("Automated Client verify passed all checks.")
-            work_orders.archive(repo, mid)
+            waits = screen_review.ask(store, lambda kind, text: _notify(fdir, slug, kind, text))
+            if waits:
+                _write_state(fdir, slug, "stopped", waits)
+                return "waiting"
+            accept_delivery(repo, store, summary, "Automated Client verify passed all checks.")
             print(f"factory: accepted {mid} (round {rnd})")
             return "continue"
         lines = [f"# Client Verdict — {mid} (round {rnd})", "", "**Status:** REJECTED", ""]
