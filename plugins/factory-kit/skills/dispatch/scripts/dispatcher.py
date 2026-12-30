@@ -37,8 +37,12 @@ import agy_guard  # noqa: E402
 import agy_jobs
 import capacity  # noqa: E402
 import check_reader  # noqa: E402
+import claude_review
+import client_verdict
 import contractor  # noqa: E402
 import hold  # noqa: E402
+import less_agy
+import pause
 import screen_review  # noqa: E402
 import staffing  # noqa: E402
 import vibe_signin  # noqa: E402
@@ -71,7 +75,7 @@ from handoff import (  # noqa: E402
     strip_env as worker_env,
 )
 from launchd_common import factory_home, utc_iso  # noqa: E402
-from pause import clear_pause, pause_requested, request_pause  # noqa: E402
+from pause import any_request, clear_pause, clear_stop, pause_requested, request_pause  # noqa: E402
 from tokens import claude_figures  # noqa: E402
 from verify_run import MAX_SCENARIOS, _kill_group, load_manifest, scenarios_root  # noqa: E402
 
@@ -423,6 +427,21 @@ def _apply_decision(
     return dict(decision, until=until)
 
 
+def _limit_reached(fdir: Path, slug: str, mid: str, policy: dict) -> bool:
+    """True, with state and notice written, when the milestone used up its limit of AGY Gemini's week."""
+    said = less_agy.over_limit(_read_runs(fdir), mid, policy)
+    if said:
+        _write_state(fdir, slug, "stopped", said)
+        _notify(fdir, slug, "agy-limit", said)
+    return bool(said)
+
+
+def _new_milestone(m: Mapping[str, object]) -> bool:
+    """AGY has not worked on it yet: its next session is what the expected cost of a milestone is asked of."""
+    return (m["round"] == 1 and m["state"] in ("research", "ready-for-engineering", "ready-for-shop")
+            and not m.get("engineering_conversation_id") and "orders" not in m)
+
+
 def _gate(
     a: argparse.Namespace, repo: Path, fdir: Path, store: MilestoneStore, worker: str,
     guard: Callable[[], None],
@@ -432,6 +451,8 @@ def _gate(
     slug, m = a.slug or store.slug, store.current()
     assert m is not None
     policy = _policy(a, repo)
+    if worker == "agy" and _limit_reached(fdir, slug, str(m["id"]), policy):
+        return "waiting", {}
     now = time.time()
     cap = _capacities(a, fdir, now)
     if cap is None:
@@ -440,10 +461,8 @@ def _gate(
     if worker == "claude":
         decision = staffing.staff_client(cap, policy, now)
     else:
-        new = (m["round"] == 1 and m["state"] in ("research", "ready-for-engineering", "ready-for-shop")
-               and not m.get("engineering_conversation_id") and "orders" not in m)
         expected = staffing.expected_cost(_read_runs(fdir), store.done_ids(), policy)
-        decision = staffing.staff_engineer(cap, policy, now, new_milestone=new, expected=expected)
+        decision = staffing.staff_engineer(cap, policy, now, new_milestone=_new_milestone(m), expected=expected)
         gone = _agy_gone(a, fdir, slug, guard) if decision["who"] == "hold" and cap["agy"] is None else None
         if gone:
             return gone, cap
@@ -468,16 +487,25 @@ def _staff_order(
 
 def _offer(a: argparse.Namespace, repo: Path, fdir: Path, slug: str, m: dict) -> bool:
     """Write or remove contractor.md. State says ready only when the offer was really made."""
-    offered = contractor.offer(repo, m, staffing.load_policy(repo), lambda: _vibe_bin(a),
-                               lambda kind, text: _notify(fdir, slug, kind, text))
+    policy = staffing.load_policy(repo)
+    less_agy.tell(repo, policy, m)
+    offered = contractor.offer(repo, m, policy, lambda: _vibe_bin(a), lambda kind, text: _notify(fdir, slug, kind, text))
     state = _read_json(fdir / "state.json", {}).get("staffing")
     said = state.get("contractor") if isinstance(state, dict) else None
-    if not offered and isinstance(said, dict) and said.get("ready"):
+    if not offered and not less_agy.to_fix(m) and isinstance(said, dict) and said.get("ready"):
         now = time.time()
         held = capacity.gather("", "", os.environ, now)["vibe"]
         held = held or {"kind": "batches", "reason": contractor.NO_BATCH, "until": now}
         _patch_state(fdir, staffing={**state, "contractor": {**said, **held, "ready": False}})
     return offered
+
+
+def _told(a: argparse.Namespace, repo: Path, fdir: Path, slug: str, m: dict) -> agy_jobs.Told:
+    """What AGY's prompt may mention; the offer and the brief are brought up to date on the way."""
+    offered = _offer(a, repo, fdir, slug, m)  # it also removes a findings file that no review wrote
+    reviewed = (handoff_dir(repo) / less_agy.REVIEW_FILE).is_file() and claude_review.batch_reviewed(m)
+    fresh = staffing.load_policy(repo)["fresh_after_design_on"]
+    return agy_jobs.Told((handoff_dir(repo) / ANSWERS_FILE).is_file(), offered, reviewed, fresh)
 
 
 def _contractor_ctx(
@@ -495,9 +523,10 @@ def _contractor_ctx(
         vibe_bin=lambda: _vibe_bin(a),
         run=_run_session,
         claude_bin=lambda: _find_bin(a.claude, "FACTORY_CLAUDE", "claude"),
-        claude=lambda claude_bin, prompt, cwd, timeout_s, write, prefix: _run_claude(
-            claude_bin, prompt, contractor.BACKUP_MODEL, contractor.BACKUP_EFFORT, cwd, timeout_s, write=write,
-            prefix=prefix, sealed=(repo, sroot, factory_home(), contractor.box.checks_root(repo))),
+        claude=lambda claude_bin, prompt, cwd, timeout_s, write, prefix, who=(
+            contractor.BACKUP_MODEL, contractor.BACKUP_EFFORT): _run_claude(
+            claude_bin, prompt, *who, cwd, timeout_s, write=write, prefix=prefix,
+            sealed=(repo, sroot, factory_home(), contractor.box.checks_root(repo))),
         staff=lambda order: _staff_order(a, fdir, slug, policy, guard, order),
         running=lambda message, step: _write_state(fdir, slug, "running", message, step=step),
         tell=lambda run, notice: _tell(fdir, slug, run, notice),
@@ -689,7 +718,8 @@ def _agy_job(repo: Path, m: Dict[str, object], agy_bin: str, cap: dict, key: str
     """What is known of a session before it starts. What an earlier one left for its job is removed first."""
     job = agy_jobs.job_for(m)
     agy_jobs.before(repo, job)
-    return {"job": job, "resumed": agy_jobs.conversation(job, m), "agy_bin": agy_bin, "key": key,
+    resumed = agy_jobs.conversation(job, m, staffing.load_policy(repo)["fresh_after_design_on"])
+    return {"job": job, "resumed": resumed, "agy_bin": agy_bin, "key": key,
             "started": started, "quota_start": (cap["agy_raw"] or {}).get("windows") or {}}
 
 
@@ -782,6 +812,7 @@ def _step_once(
     m = store.current()
     if m is None:
         clear_pause(fdir)
+        clear_stop(fdir)
         done_n = len(store.done_ids())
         _write_state(fdir, slug, "done", f"{done_n} milestones accepted")
         _notify(fdir, slug, "done", f"{done_n} milestones accepted")
@@ -981,8 +1012,7 @@ def _step_once(
                   "attempt": rnd, "started": started},
         )
         session = _agy_job(repo, m, agy_bin, cap, key, started)
-        told = agy_jobs.Told((handoff_dir(repo) / ANSWERS_FILE).is_file(), _offer(a, repo, fdir, slug, m))
-        prompt = session["job"].prompt(repo, m, told)
+        prompt = session["job"].prompt(repo, m, _told(a, repo, fdir, slug, m))
         options = _agy_options(a, sb_prefix, turbo, session["resumed"])
         ok, out, new_cid, tokens = _run_agy(agy_bin, prompt, repo, **options)
         if not ok and a.agy_fallback_model and a.agy_fallback_model != a.agy_model and re.search(
@@ -1048,6 +1078,9 @@ def _step_once(
         return "continue"
 
     if state == "delivered":
+        ctx = _contractor_ctx(a, repo, fdir, store, sroot, guard)
+        if held := claude_review.final(ctx, m):
+            return held
         key = f"{mid}:verify:{rnd}"
         _write_state(fdir, slug, "running", f"verifying {mid} (round {rnd})")
         summary = run_verify_checks(repo, store, sroot, _product_lock(a, repo, fdir, sroot))
@@ -1060,6 +1093,8 @@ def _step_once(
             "passed": len(passed), "failed": failed_lines,
         })
         if summary["ok"] and not summary["dirty"]:
+            if held := claude_review.final(ctx, m):  # the suite can remove what made the tree dirty before it ran
+                return held
             waits = screen_review.ask(store, lambda kind, text: _notify(fdir, slug, kind, text))
             if waits:
                 _write_state(fdir, slug, "stopped", waits)
@@ -1067,24 +1102,7 @@ def _step_once(
             accept_delivery(repo, store, summary, "Automated Client verify passed all checks.")
             print(f"factory: accepted {mid} (round {rnd})")
             return "continue"
-        lines = [f"# Client Verdict — {mid} (round {rnd})", "", "**Status:** REJECTED", ""]
-        if summary["dirty"]:
-            lines += ["## Uncommitted files", "- Commit all changes before delivery."]
-        if summary["tamper"]:
-            lines += ["", "## Tamper violations"] + [f"- {x}" for x in summary["tamper"]]  # type: ignore[union-attr]
-        if summary["package_issues"]:
-            lines += ["", "## package.json issues"] + [f"- {x}" for x in summary["package_issues"]]  # type: ignore[union-attr]
-        if summary["app_error"]:
-            lines += ["", "## app.json error", f"- {summary['app_error']}"]
-        rat = summary.get("ratchets", {})
-        if isinstance(rat, dict) and rat.get("violations"):
-            lines += ["", "## Quality ratchet violations"] + [f"- {x}" for x in rat["violations"]]
-        suite = summary.get("suite", {})
-        if isinstance(suite, dict) and not suite.get("ok"):
-            lines += ["", "## Test suite failures"] + [f"- {x}" for x in suite.get("lines", [])]
-        if failed_lines:
-            lines += ["", "## Hidden acceptance failures"] + [str(x) for x in failed_lines]
-        updated = store.reject("\n".join(lines))
+        updated = store.reject(client_verdict.verdict_text(mid, rnd, summary, failed_lines))
         if updated["state"] == "needs-user":
             msg = f"{mid} reached max rounds ({updated['max_rounds']}); needs-user"
             _write_state(fdir, slug, "needs-user", msg)
@@ -1094,6 +1112,15 @@ def _step_once(
         return "continue"
 
     raise HandoffError(f"unexpected milestone state: {state}")
+
+
+def _ended_by_request(repo: Path, fdir: Path, slug: str) -> bool:
+    """True, with state and notice written, when a pause or a stop after a step ends the run here."""
+    said = pause.take_request(fdir, f"launchd.py resume {repo} --slug {slug}")
+    if said:
+        _write_state(fdir, slug, *said)
+        _notify(fdir, slug, *said)
+    return bool(said)
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -1119,6 +1146,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         failed = _failures(fdir)
         if failed["count"] >= MAX_STEP_FAILURES:
             return _give_up(fdir, slug, repo, str(failed.get("why") or failed["key"]))
+        pause.drop_left_over(fdir, failed["count"])  # it reads the status the last run ended with
         _write_state(fdir, slug, "running", "started")
         def guard() -> None:
             _check_same_repo(repo, fdir, lock, store)
@@ -1127,8 +1155,8 @@ def cmd_run(a: argparse.Namespace) -> int:
             guard()
             _patch_state(fdir, last_beat=time.time())
 
-        def stop() -> bool:
-            return _STOP_REQUESTED or pause_requested(fdir)
+        def stop() -> bool:  # ends a hold; a running work order looks at `_stopping`, which lets it finish
+            return _STOP_REQUESTED or any_request(fdir)
 
         awake.start()
         steps, look, vibe_by = 0, a.mode == "headless", time.time() + VIBE_SIGNIN_WAIT_S
@@ -1137,10 +1165,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             if _STOP_REQUESTED:
                 _write_state(fdir, slug, "stopped", "stopped by signal")
                 return 0
-            if pause_requested(fdir):
-                msg = f"paused — to go on: launchd.py resume {repo} --slug {slug}"
-                _write_state(fdir, slug, "paused", msg)
-                _notify(fdir, slug, "paused", msg)
+            if _ended_by_request(repo, fdir, slug):
                 return 0
             key = _step_key(store)
             try:
@@ -1201,46 +1226,6 @@ def cmd_status(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_pause(a: argparse.Namespace) -> int:
-    repo = Path(a.repo).resolve()
-    fdir = repo / ".factory"
-    state_file = fdir / "state.json"
-    if not state_file.is_file():
-        print(f"factory: no run at {fdir}", file=sys.stderr)
-        return 2
-    state = _read_json(state_file, {})
-    if state.get("pausable") is not True:
-        print("factory: this run's dispatcher is older than 0.5.0 and cannot pause; reinstall its agent first", file=sys.stderr)
-        return 2
-    status = state.get("status")
-    if status == "done":
-        print("nothing to pause: the run is done")
-        return 0
-    request_pause(fdir)
-    step = state.get("step")
-    if status == "running" and isinstance(step, dict) and step.get("kind") in ("order", "check-reading"):
-        print("pause asked: the running session is stopped and the run stops within seconds")
-    elif status == "running" and isinstance(step, dict) and step.get("key"):
-        print(f"pause asked: {step['key']} finishes first, then the run stops")
-    elif status == "sleeping":
-        print("pause asked: the run is waiting and stops within seconds")
-    elif status == "running":
-        print("pause asked: the run stops before its next session or verify")
-    else:
-        print("pause asked: no step is running; the run will not start until resume")
-    return 0
-
-
-def cmd_resume(a: argparse.Namespace) -> int:
-    repo = Path(a.repo).resolve()
-    fdir = repo / ".factory"
-    if clear_pause(fdir):
-        print("pause cleared")
-    else:
-        print("no pause was asked")
-    return 0
-
-
 def cmd_reset(a: argparse.Namespace) -> int:
     repo = Path(a.repo).resolve()
     fdir = _state_dir(repo)
@@ -1280,10 +1265,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--step-timeout-s", type=int, default=1800)
     r.set_defaults(fn=cmd_run)
 
-    for name, fn in (("status", cmd_status), ("pause", cmd_pause), ("resume", cmd_resume), ("reset", cmd_reset)):
+    for name, fn in (("status", cmd_status), ("reset", cmd_reset)):
         sp = sub.add_parser(name)
         sp.add_argument("repo")
         sp.set_defaults(fn=fn)
+    pause.add_parsers(sub)
     return p
 
 

@@ -133,6 +133,9 @@ class Answers(unittest.TestCase):
                 (folder / f"{oid}.json").write_text(text, encoding="utf-8")
             orders, refused = wo.read_orders(Path(tmp))
         self.assertEqual(({}, list(files), ["test"] * 3), (refused, [o.id for o in orders], [o.kind for o in orders]))
+        free = split(order(kind="fix", critical=False), part("tests/a.py"), part("tests/b.py", "tests/c.py", title="Rest"))
+        self.assertEqual([False] * 2, [json.loads(text).get("critical") for text in free.values()])
+        self.assertNotIn("critical", "".join(files.values()))
         long = order(id="03-" + "a" * 39 + "-b", kind="fix", allow=("web/**",))
         self.assertIn("01-" + "a" * 39 + "-1", split(long, part("web/x.ts", "web/y/**"), part("web/z.ts"), used=0))
 

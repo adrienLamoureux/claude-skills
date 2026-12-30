@@ -1,6 +1,6 @@
-# How `factory-kit` 1.8.0 works
+# How `factory-kit` 1.9.0 works
 
-`factory-kit` 1.8.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.9.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.8.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.9.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -65,6 +65,7 @@ flowchart LR
     Delivered -->|"screen review finds faults"| Rejected
     Delivered -->|"verify FAIL (round < max)"| Rejected["rejected"]
     Delivered -->|"verify FAIL (round == max)"| NeedsUser["needs-user"]
+    Delivered -->|"final review with must-fix findings (on, once per round)"| OrdersDone
     Rejected -->|"opaque agy call"| Delivered
     Ready -->|"Engineering writes orders"| OrdersReady["orders-ready"]
     Rejected -->|"Engineering writes orders"| OrdersReady
@@ -109,6 +110,9 @@ A script decides from what each one has left. "Low" means less is left than the 
 | Claude Code's decision about a returned or too large order | Same reserves, never holds: under them a returned piece goes to AGY Gemini and a too large order to Vibe as it is ("Returned Orders" in [protocol.md](protocol.md)) |
 | Any of these, when what is left cannot be read | Holds |
 | Verification | Never held: it uses no model |
+| Claude Code's review of a batch or of the milestone (`claude_reviews`) | Same reserves as a Claude Code step, and it **holds** |
+| Claude Code's build of an order Vibe failed (`claude_orders`) | The same: it **holds**. None of the lines below apply |
+| An AGY Gemini step, with `less_agy.milestone_limit` set | The run ends once the milestone used that much of AGY's week; a started step can pass it |
 
 For each work order, the first line that fits wins:
 
@@ -116,12 +120,14 @@ For each work order, the first line that fits wins:
 2. Vibe can be asked: Vibe does it, also when AGY Gemini is low.
 3. Vibe cannot be asked and it is a design check: AGY Gemini does it. It never waits and never goes to Claude Code.
 4. Vibe cannot be asked and AGY Gemini is low or unreadable: the order waits.
-5. AGY Gemini has under 35% of its week, Claude Code has over 50% of its week (and over its weekly reserve, if that is higher) and its 5-hour limit is not under the reserve: Claude Code (Sonnet, medium effort) does it, as the last backup. It never reviews files it wrote.
+5. AGY Gemini has under 35% of its week, Claude Code has over 50% of its week (and over its weekly reserve, if that is higher) and its 5-hour limit is not under the reserve: Claude Code (Sonnet, medium effort) does it, as the last backup. It never reviews files it wrote. With `claude_orders` on, it changes files only for an order marked `"critical": false`.
 6. Otherwise AGY Gemini does it.
 
 "Wrote" means any order commit of this milestone that touched a file under review, also from before a clarification.
 
 The backup is on unless `claude_backup` is `false` in `staffing.json`, and only for a product where the contractor is on. It works on orders that are already written: while Vibe cannot be asked, no new ones are offered. Its session gets the same kind of copy, change rules, proof and commit as Vibe. If the session itself fails, AGY Gemini gets the order.
+
+With `claude_orders` on, a failed order changes path: instead of going to AGY Gemini, one marked `"critical": false` that is not sensitive goes to `Claude Code`, and to AGY only if that fails too ("Returned Orders" in [protocol.md](protocol.md)). The switches, all off by default: "Less work for AGY" in [the dispatch skill](../skills/dispatch/SKILL.md).
 
 AGY Claude has no rule: it may run out, and Engineering uses AGY Gemini instead. Setting both reserves of a worker to 0 switches its check off.
 

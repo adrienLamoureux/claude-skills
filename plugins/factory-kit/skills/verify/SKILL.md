@@ -15,6 +15,7 @@ Evaluate the Engineering Orchestrator's delivery objectively without assuming ho
    `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py verify <repo>`
 2. Read `<repo>/.handoff/last-verify.json`, `<repo>/.handoff/delivery.md`, and `<repo>/docs/map.md` (if present).
 3. **Screen review** *(`react` / `web`: required unless switched off for the product)*. Do it after the script checks pass. This conversation does it with its own browser tools, never a headless session.
+   - **Reviews by `Claude Code`** (any stack): when `<repo>.logs/reviews/` has a final review whose first line names this round (`<mid>-final-*.md`, the newest), read it and check in the code whether each must-fix is solved. AGY's fix was not reviewed. Tell the user what is left.
    - **Start the app** with the `start` command of `<repo>/.handoff/app.json`, from the repo, under the lock that `verify` or the run left behind with a clean environment and an empty made-up home folder:
      `env -i HOME="$(mktemp -d)" PATH="$PATH" TMPDIR="$TMPDIR" /usr/bin/sandbox-exec -f .factory/product.sb <start>`
      Never give the app the real home folder. When the product's own run sets a data folder, a made-up home or fake tools (its start script or charter says so), set the same ones. If the app still shows the user's real data, stop it and ask the user.

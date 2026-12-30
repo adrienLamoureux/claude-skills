@@ -148,14 +148,14 @@ There are **7 active custom kits** across two repositories (`claude-skills` and 
 
 - **Tier 1 — One ticket:** `dev-kit` (`Claude Code`, human-in-the-loop plan → implement → review).
 - **Tier 2 — One open-ended goal:** `campaign-kit` (`Claude Code`, ReAct rounds until measurable criteria pass).
-- **Tier 3 — Autonomous product Factory:** `factory-kit` 1.8.0 (`Claude Code` Client/PM/QA/Judge + outer loop) paired with `antigravity-skills/plugins/craft-kit` (`AGY-Gemini` Orchestrator as sole Engineering Lead + `AGY-Claude` Staff Reviewer), with `Vibe` as an optional contractor that can also write the tests before the code (its work orders need craft-kit 0.4.0, design orders 0.5.0 and `test-first` orders 0.7.0, none released yet). Before switching it on: keep pay-as-you-go off at Mistral and sign Vibe in with your Mistral plan, not with an API key; a product's code goes there only once switched on for it (`plugins/factory-kit/README.md`).
+- **Tier 3 — Autonomous product Factory:** `factory-kit` 1.9.0 (`Claude Code` Client/PM/QA/Judge + outer loop) paired with `antigravity-skills/plugins/craft-kit` (`AGY-Gemini` Orchestrator as sole Engineering Lead + `AGY-Claude` Staff Reviewer), with `Vibe` as an optional contractor that can also write the tests before the code (its work orders need craft-kit 0.4.0, design orders 0.5.0 and `test-first` orders 0.7.0, none released yet). Before switching it on: keep pay-as-you-go off at Mistral and sign Vibe in with your Mistral plan, not with an API key; a product's code goes there only once switched on for it (`plugins/factory-kit/README.md`).
 - **Utility kits (all in `claude-skills`):** `focus-kit` (attention & inbox), `docs-kit` (twin HTML + MD docs), `career-kit` (résumés).
 
 ```mermaid
 flowchart TB
     Human["Human (approves docs/charter.md, monitors focus-kit inbox & Run Panel)"]
 
-    subgraph CS["claude-skills — factory-kit 1.8.0 (Claude Code, Claude Pro)"]
+    subgraph CS["claude-skills — factory-kit 1.9.0 (Claude Code, Claude Pro)"]
         PM["factory-pm (Opus): writes behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): writes hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel (autonomous outer loop)"]

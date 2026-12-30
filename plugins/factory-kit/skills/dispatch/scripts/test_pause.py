@@ -14,7 +14,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from pause import PAUSE_FILE, clear_pause, pause_path, pause_requested, request_pause  # noqa: E402
+from pause import (PAUSE_FILE, STOPPED, clear_pause, pause_path, pause_requested, request_pause,  # noqa: E402
+                   request_stop, stop_requested, take_request)
 from tokens import claude_figures, compact_tokens  # noqa: E402
 
 
@@ -41,6 +42,17 @@ class PauseTest(unittest.TestCase):
         pause_path(self.dir).write_text('{"t": 1}')
         self.assertFalse(request_pause(self.dir))
         self.assertEqual(json.loads(pause_path(self.dir).read_text()), {"t": 1})
+
+    def test_a_pause_wins_over_a_stop_and_both_use_the_stop_up(self):
+        self.assertIsNone(take_request(self.dir, "go"))
+        request_stop(self.dir)
+        request_pause(self.dir)
+        self.assertEqual(take_request(self.dir, "go"), ("paused", "paused \u2014 to go on: go"))
+        self.assertFalse(stop_requested(self.dir))
+        clear_pause(self.dir)
+        request_stop(self.dir)
+        self.assertEqual(take_request(self.dir, "go"), ("stopped", STOPPED))
+        self.assertEqual(os.listdir(self.dir), [])
 
 
 class TokensTest(unittest.TestCase):

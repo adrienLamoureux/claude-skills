@@ -418,6 +418,21 @@ rounds of work orders.
       plans one batch of work orders per round, two at most.
 - [ ] Measure on the next milestone: AGY points and batches per round.
 
+## AGY does less: factory-kit 1.9.0, craft-kit 0.11.0
+
+**Goal:** about 14 AGY points per milestone (milestone 6: 30.5, unfinished).
+
+- [x] factory-kit 1.9.0 (built, tested with fakes only, not installed): four switches per product, off by
+      default. `Claude Code` reviews each batch and each round, and builds what `Vibe` failed unless it is
+      critical; AGY orders screen tests from `Vibe` and starts anew after the design check. Also
+      `stop-after-step` and an optional points limit per milestone.
+- [x] craft-kit 0.11.0 (in `antigravity-skills`; built, tested with fakes only, not installed): AGY reads
+      the brief for who does what, launches no auditor where `Claude Code` reviews, and reads less code
+      (always on).
+- [ ] Measure on Bridge milestone 8: AGY points against 30.5 and the goal of 14, sessions and cost of role
+      `reviewer`, faults found after a clean review, failed orders `Claude Code` finished, screen tests
+      that ran in the proof's lock.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.
