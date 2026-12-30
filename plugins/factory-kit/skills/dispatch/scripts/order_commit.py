@@ -11,7 +11,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Sequence, Tuple
 
 import contractor_box as box
 import handoff
@@ -47,11 +47,16 @@ def authors(repo: Path, m: dict, order: work_orders.Order) -> List[str]:
     return sorted({"claude" if name.startswith("Claude Code") else "vibe" for name in names})
 
 
-def diff(repo: Path, m: dict, order: work_orders.Order) -> str:
-    base = (m.get("baseline") or {}).get("head")
+def between(repo: Path, base: str, paths: Sequence[str] = ()) -> str:
+    """The diff from `base` to HEAD, of `paths` only when some are given."""
     # An index that does not exist: from a real one git may take a file on disk for the blob it believes it equals.
     env = {**os.environ, "GIT_INDEX_FILE": str(box.box_for(repo).root / "no-index")}
-    return box.git_text(repo, "diff", "--no-ext-diff", "--no-textconv", base, "HEAD", "--", *order.read, env=env) if base else ""
+    return box.git_text(repo, "diff", "--no-ext-diff", "--no-textconv", base, "HEAD", "--", *paths, env=env)
+
+
+def diff(repo: Path, m: dict, order: work_orders.Order) -> str:
+    base = (m.get("baseline") or {}).get("head")
+    return between(repo, base, order.read) if base else ""
 
 
 def recover(ctx: order_sessions.Ctx, m: dict, item: dict, name: str = "Factory-Order") -> str:

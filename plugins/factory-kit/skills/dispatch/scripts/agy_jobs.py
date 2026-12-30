@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Tuple
 
+import less_agy
 import work_orders
 from handoff import (
     ANSWERS_FILE,
@@ -43,6 +44,10 @@ BLOCKED = (
 )
 OFFERED = (" A contractor is offered: it builds first, so order every piece you can describe with a proof, and it can "
            f"check your design before you build: see {HANDOFF_DIR}/{work_orders.CONTRACTOR_FILE}.")
+OWN_LOOK = "Check every change and finding yourself before you rely on it"  # of a batch that nobody reviewed
+REVIEWED = (f"An independent review of these commits is in {HANDOFF_DIR}/{less_agy.REVIEW_FILE}: check its findings, "
+            "fix the real ones, launch no batch auditor for these commits; a security audit that is due stays yours. "
+            "Read a change yourself only where a finding or your own work needs it")
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,8 @@ class Told:
 
     has_answers: bool = False
     offered: bool = False
+    reviewed: bool = False  # .handoff/ holds a review of the commits of this batch
+    fresh: bool = False  # the answer to a design check starts a new conversation
 
 
 @dataclass(frozen=True)
@@ -96,10 +103,12 @@ def _orders_done_prompt(repo: Path, m: Mapping[str, object], told: Told) -> str:
     ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if told.has_answers else ""
     verdict = f" {HANDOFF_DIR}/{VERDICT_FILE}," if int(m["round"]) > 1 else ""
     more = ", more work orders included" if told.offered else ""
+    new = (f" You start fresh, so everything you need is in files: also read docs/architecture.md and "
+           f"{HANDOFF_DIR}/{work_orders.DESIGN_FILE} (if present).") if told.fresh else ""
     return (
         f"Go on with milestone {m['id']} (round {m['round']}) in {repo}: your work orders are back. "
         f"Read {HANDOFF_DIR}/{work_orders.ORDERS_DIR}/{work_orders.RESULTS_FILE}, {HANDOFF_DIR}/{BRIEF_FILE},{verdict} "
-        f"{CHARTER_PATH}, and {SPEC_PATH}.{ans} "
+        f"{CHARTER_PATH}, and {SPEC_PATH}.{ans}{new} "
         f"Work on branch factory/{m['id']}. You own all engineering decisions. "
         "Check every change and finding yourself before you rely on it, do what came back undone; if the batch held "
         f"only a design check, weigh the answer and go on with the milestone{more}, and do not "
@@ -120,13 +129,27 @@ def _check_prompt(repo: Path, m: Mapping[str, object], told: Told) -> str:
         f"Read {orders}/{work_orders.RESULTS_FILE}, {orders}/decisions.md (if present), {HANDOFF_DIR}/{BRIEF_FILE},"
         f"{verdict} docs/architecture.md (if present), {CHARTER_PATH}, and {SPEC_PATH}.{ans} "
         f"Work on branch factory/{m['id']} and do not design again. You own all engineering decisions. "
-        "Check every change and finding yourself before you rely on it and do the pieces that came back to you. "
+        f"{REVIEWED if told.reviewed else OWN_LOOK} and do the pieces that came back to you. "
         f"If pieces are still to be built, go on with them{more} and do not deliver yet; deliver only when every "
         "requirement of the milestone is built. "
         f"Then write {HANDOFF_DIR}/app.json and {HANDOFF_DIR}/delivery.md, commit cleanly, and mark delivered. "
         f"Whatever state you end in, first write {HANDOFF_DIR}/{CHECK_FILE} for the Client, at most 40 lines: what you "
         "checked and in which commits, what you changed, what is still open, who reviewed what."
         f"{BLOCKED}{OFFERED if told.offered else ''}{COMMAND_LIMITS}"
+    )
+
+
+def _review_fixes_prompt(repo: Path, m: Mapping[str, object], told: Told) -> str:
+    ans = f" Also read {HANDOFF_DIR}/{ANSWERS_FILE}." if told.has_answers else ""
+    return (
+        f"Fix the findings of the final review of milestone {m['id']} (round {m['round']}) in {repo}. "
+        "You start fresh, so everything you need is in files. "
+        f"Read {HANDOFF_DIR}/{less_agy.REVIEW_FILE}, {HANDOFF_DIR}/{BRIEF_FILE}, docs/architecture.md (if present), "
+        f"and {SPEC_PATH}.{ans} "
+        f"Work on branch factory/{m['id']} and do not design again. You own all engineering decisions. "
+        "Check each finding in the code and fix every real must-fix one yourself, with a test. "
+        f"Then commit cleanly, update {HANDOFF_DIR}/delivery.md, and mark delivered."
+        f"{BLOCKED}{COMMAND_LIMITS}"
     )
 
 
@@ -137,6 +160,8 @@ def _only_design(m: Mapping[str, object]) -> bool:
 
 JOBS: Tuple[Job, ...] = (
     Job("research", ("research",), False, _research_prompt),
+    # before design: after a question AGY asked while fixing, ready-for-engineering still owes the findings
+    Job("review-fixes", ("orders-done", "ready-for-engineering"), True, _review_fixes_prompt, less_agy.to_fix),
     Job("design", ("ready-for-engineering", "ready-for-shop"), False, _engineering_prompt),
     Job("design-answer", ("orders-done",), False, _orders_done_prompt, _only_design),
     Job("check", ("orders-done",), True, _check_prompt),
@@ -148,9 +173,10 @@ def job_for(m: Mapping[str, object]) -> Optional[Job]:
     return next((job for job in JOBS if m["state"] in job.states and job.when(m)), None)
 
 
-def conversation(job: Job, m: Mapping[str, object]) -> str:
+def conversation(job: Job, m: Mapping[str, object], fresh_design: bool = False) -> str:
     """The conversation the session goes on with, or "" for a new one."""
-    return "" if job.fresh else str(m.get("engineering_conversation_id") or "")
+    new = job.fresh or (fresh_design and job.name == "design-answer")
+    return "" if new else str(m.get("engineering_conversation_id") or "")
 
 
 def before(repo: Path, job: Job) -> None:

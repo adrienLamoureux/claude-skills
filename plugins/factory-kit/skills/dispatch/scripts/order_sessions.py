@@ -17,6 +17,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import capacity
 import contractor_box as box
 import handoff
+import less_agy
 import staffing
 import work_orders
 
@@ -34,6 +35,12 @@ VIBE_ENV = {
     "VIBE_ENABLE_BACKGROUND_PROCESSES": "false",
 }
 MISSING_REASON = "The vibe program was not found."
+CRITICAL_WORK = """## Critical work
+One more key is allowed: `"critical": true` or `"critical": false`, in every order that changes files. Critical = \
+sign-in, personal data, money, data that cannot be restored, a root cause nobody found. Only an order that says `false` \
+goes to Claude Code after the contractor failed; any other comes back to you.
+
+"""  # in contractor.md only while `claude_orders` is on
 
 
 @dataclass
@@ -54,7 +61,7 @@ class Ctx:
     guard: Callable[[], None]  # raises when the repo or the record was replaced
     stop: Callable[[], bool]  # a pause or a signal
     claude_bin: Callable[[], str]  # "" when there is none
-    claude: Callable[..., Tuple[bool, str, dict]]  # (bin, prompt, cwd, timeout_s, write, prefix) -> ok, text, figures
+    claude: Callable[..., Tuple[bool, str, dict]]  # (bin, prompt, cwd, seconds, write, prefix, who)
 
 
 @dataclass
@@ -152,11 +159,12 @@ def signed_out(now: float) -> bool:
 def offer(
     repo: Path, m: dict, policy: dict, vibe_bin: Callable[[], str], notify: Callable[[str, str], None],
 ) -> bool:
-    """Write or remove contractor.md: offered only when on, a batch is left and Vibe is ready."""
+    """Write or remove contractor.md: offered only when on, a batch is left and Vibe is ready. A fix of the findings of
+    a final review is AGY's own, so none is offered for it."""
     for line in policy.get("unknown", []):
         notify("unknown-setting", line)
     left = work_orders.batches_left(m)
-    on = policy["contractor_on"] and left > 0
+    on = policy["contractor_on"] and left > 0 and not less_agy.to_fix(m)
     if on:
         now = time.time()
         on = capacity.gather("", "", os.environ, now)["vibe"] is None  # only what is remembered: no tool is run
@@ -165,7 +173,7 @@ def offer(
             refuse(notify, why, absent_reason(why))
             on = False
     if on or os.path.lexists(handoff.handoff_dir(repo) / work_orders.CONTRACTOR_FILE):
-        work_orders.write_offer(repo, on, left)
+        work_orders.write_offer(repo, on, left, CRITICAL_WORK if policy["claude_orders_on"] else "")
     return on
 
 

@@ -128,10 +128,29 @@ def for_agy(item: Mapping[str, object], order: Optional[work_orders.Order], leve
     return "" if item.get("attempts") else "no attempt was made"
 
 
-def choices(order: work_orders.Order, may_correct: bool) -> Tuple[str, ...]:
+def not_for_claude(item: Mapping[str, object], order: Optional[work_orders.Order], level: str) -> str:
+    """Why a failed order stays with AGY Gemini, or "": then Claude Code may build it."""
+    if order is None:
+        return "its order file is not as it was"
+    if order.kind in READ_ONLY:
+        return f"a `{order.kind}` order is not handed over"
+    why = sensitive(order, level) or ('it does not say `"critical": false`' if order.critical else "")
+    if why:
+        return why
+    if item.get("by") == "claude" or item.get("builder"):
+        return "Claude Code already worked on it"
+    return "" if item.get("attempts") else "no attempt was made"
+
+
+def kept_from_backup(policy: Mapping[str, object], order: work_orders.Order) -> bool:
+    """With failed orders on, critical work is not Claude Code's by any way, the backup for an absent Vibe included."""
+    return bool(policy["claude_orders_on"]) and order.kind not in READ_ONLY and order.critical
+
+
+def choices(order: work_orders.Order, may_correct: bool, claude: bool = False) -> Tuple[str, ...]:
     """What Claude Code may answer."""
     split = len(order.allow) > 1 or any(entry.endswith("/**") for entry in order.allow)
-    offered = (("retry", True), ("test", may_correct), ("split", split), ("agy", True))
+    offered = (("retry", True), ("test", may_correct), ("split", split), ("claude", claude), ("agy", True))
     return tuple(word for word, ok in offered if ok)
 
 
@@ -175,7 +194,8 @@ def _part(data: object) -> dict:
     return data
 
 
-def _last_block(text: str) -> object:
+def last_block(text: str) -> object:
+    """What the ```json block at the end of `text` holds; ValueError says why there is none."""
     fences = list(FENCE_RE.finditer(text))
     block = BLOCK_RE.match(text, fences[-1].end()) if fences else None
     _require(block, "the answer must end with one ```json block")
@@ -187,7 +207,7 @@ def _last_block(text: str) -> object:
 
 def read_answer(text: str, allowed: Sequence[str]) -> Answer:
     """The decision in the last ```json block of `text`; ValueError says why there is none."""
-    data = _last_block(text)
+    data = last_block(text)
     _require(isinstance(data, dict) and set(data) == set(ANSWER_KEYS), "needs exactly " + ", ".join(ANSWER_KEYS))
     decision, parts = data["decision"], data["parts"]
     _require(isinstance(decision, str) and decision in allowed, '"decision" must be one of ' + ", ".join(allowed))
@@ -233,6 +253,7 @@ def part_files(order: work_orders.Order, answer: Answer, used: AbstractSet[int])
         child = dataclasses.replace(order, title=part["title"], allow=tuple(part["allow"]), proof=part["proof"])
         why = too_large(child) or sensitive(child, "")
         _require(not why, f"part {index}: {why}")
-        data = {"version": order.version, "kind": order.kind, **{key: part[key] for key in PART_KEYS}}
+        data = {"version": order.version, "kind": order.kind, **{key: part[key] for key in PART_KEYS},
+                **({} if order.critical else {"critical": False})}
         files[f"{number + index:02d}-{slug}-{index}"] = json.dumps(data, indent=1, ensure_ascii=False) + "\n"
     return files

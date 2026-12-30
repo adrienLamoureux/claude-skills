@@ -3,6 +3,7 @@
 
 The `staff_*` functions and `expected_cost` are pure: everything they judge comes in as plain dicts.
 Usage: staffing.py show <repo> | contractor on|off <repo> | check-reader on|off <repo> | screen-review on|off <repo>
+       staffing.py claude-reviews|claude-orders|screen-tests|fresh-after-design|less-agy on|off <repo>
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -26,6 +27,9 @@ from launchd_common import factory_home  # noqa: E402
 STAFFING_FILE, LOCK_FILE = "staffing.json", "staffing.lock"
 MAX_ATTEMPTS = 2
 APPROVAL = "approval"  # no order kind: Claude Code's yes or no to a corrected test (proof_repair.py)
+CLAUDE_STEP = "claude-step"  # no order kind: a step of Claude Code's own, as staff_client
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+REVIEW_MODEL, REVIEW_EFFORT, REVIEW_TIME_LIMIT_S = "sonnet", "high", 1800
 READ_ONLY = ("review", "design")  # the order kinds that change nothing and answer with text
 NEW_MILESTONE_CAP = 0.80
 DEFAULT_COST, MIN_COST, MAX_COST = 0.11, 0.02, 0.60
@@ -41,6 +45,8 @@ TIME_LIMIT_S, TEST_TIME_LIMIT_S = 1200, 1800  # seconds, when the staffing file 
 SENT = {"contractor": "this product's tracked files",
         "check_reader": "docs/spec.md and the hidden checks of each milestone"}
 CHOICES = ("screen_review",)  # product switches that send nothing and are on by default
+LESS_AGY = ("claude_reviews", "claude_orders", "screen_tests", "fresh_after_design")  # product switches, off by default
+LESS_ALL = "less_agy"  # the command that sets all of LESS_AGY at once
 
 
 def _share(v: object) -> bool:
@@ -55,10 +61,14 @@ def _text(v: object) -> bool:
     return isinstance(v, str) and bool(v.strip())
 
 
+def _effort(v: object) -> bool:
+    return isinstance(v, str) and v in EFFORTS
+
+
 def _products(v: object) -> bool:
     return isinstance(v, dict) and all(
         os.path.isabs(k) and "\0" not in k and isinstance(e, dict)
-        and all(isinstance(e.get(name, False), bool) for name in (*SENT, *CHOICES))
+        and all(isinstance(e.get(name, False), bool) for name in (*SENT, *LESS_AGY, *CHOICES))
         for k, e in v.items())
 
 
@@ -73,6 +83,9 @@ SHAPE = {  # a leaf is (default, what it may hold)
                    "max_turns": (80, _count), "max_tokens": (8000000, _count),
                    "time_limit_s": (None, lambda v: v is None or _count(v))},
     "claude_code": {"time_limit_s": (None, lambda v: v is None or _count(v)), "max_decisions": (6, _count)},
+    "less_agy": {"review_model": (REVIEW_MODEL, _text), "review_effort": (REVIEW_EFFORT, _effort),
+                 "review_time_limit_s": (REVIEW_TIME_LIMIT_S, _count),
+                 "milestone_limit": (None, lambda v: v is None or _share(v))},  # 0.30 = 30 points
     "products": ({}, _products),
 }
 
@@ -123,8 +136,9 @@ def _read(path: Path) -> Tuple[dict, dict, str]:
 
 
 def _switches(found: List[dict]) -> dict:
-    """What a product's entries turn on: a consent needs an entry that says so, a choice holds unless one says no."""
-    consents = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in SENT}
+    """What a product's entries turn on: a consent, or a switch of LESS_AGY, needs an entry that says so; a choice holds
+    unless one says no."""
+    consents = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in (*SENT, *LESS_AGY)}
     return {**consents, **{f"{name}_on": all(e.get(name, True) is True for e in found) for name in CHOICES}}
 
 
@@ -135,14 +149,14 @@ def load_policy(repo: Path, home: Optional[Path] = None) -> dict:
     switches = _switches(found)
     unknown = _unknown(SHAPE, given)
     for entry in given.get("products", {}).values():
-        unknown += _unknown(dict.fromkeys((*SENT, *CHOICES)), entry)
+        unknown += _unknown(dict.fromkeys((*SENT, *LESS_AGY, *CHOICES)), entry)
     if unknown:
         policy = dict(policy, unknown=unknown)
     return dict(policy, **switches, problem=problem)
 
 
-def set_switch(repo: Path, name: str, on: bool, home: Optional[Path] = None) -> None:
-    """Turn one switch of a product on or off; `name` is of SENT or CHOICES, and the others stay as they are."""
+def _set_switches(repo: Path, values: Dict[str, bool], home: Optional[Path]) -> None:
+    """Write these switches of a product in one go; the others stay as they are."""
     home = Path(home or factory_home())
     home.mkdir(parents=True, exist_ok=True)
     with open(home / LOCK_FILE, "a", encoding="utf-8") as lock:
@@ -153,8 +167,13 @@ def set_switch(repo: Path, name: str, on: bool, home: Optional[Path] = None) -> 
         real, entry, products = os.path.realpath(repo), {}, dict(given.get("products", {}))
         for key in [k for k in products if os.path.realpath(k) == real]:
             entry.update(products.pop(key))
-        products[real] = {**entry, name: on}
+        products[real] = {**entry, **values}
         atomic_write_json(home / STAFFING_FILE, {"version": 1, **given, "products": products})
+
+
+def set_switch(repo: Path, name: str, on: bool, home: Optional[Path] = None) -> None:
+    """Turn one switch of a product on or off; `name` is of SENT, LESS_AGY or CHOICES."""
+    _set_switches(repo, {name: on}, home)
 
 
 def set_contractor(repo: Path, on: bool, home: Optional[Path] = None) -> None:
@@ -270,7 +289,25 @@ def _first_choice(cap: dict, policy: dict, kind: str) -> Optional[dict]:
     return None
 
 
+def _agy_short(cap: dict, policy: dict) -> Optional[dict]:
+    """O5 and O6: without Vibe, an order waits while AGY Gemini is under a reserve or cannot be read."""
+    vibe, reading, reserves = cap["vibe"], cap["agy"], policy["reserves"]["agy"]
+    if _gate_off(reserves):
+        return None
+    if not _readable(reading):
+        reason = "Vibe is not available and what AGY Gemini has left cannot be read, so the order waits."
+        return _decision("hold", reason, vibe["until"])  # O5
+    low = _low(reading, reserves)
+    if not low:
+        return None
+    times = [t for t in (_until(reading, low), vibe["until"]) if t is not None]
+    reason = f"Vibe is not available and {_shortfall('agy', reading, reserves, low)}, so the order waits."
+    return _decision("hold", reason, min(times) if times else None)  # O6
+
+
 def staff_order(cap: dict, policy: dict, now: float, order: dict) -> dict:
+    if order["kind"] == CLAUDE_STEP:  # before O1: it needs no contractor, and it holds as a Client session does
+        return staff_client(cap, policy, now)
     if not policy["contractor_on"]:
         return _decision("return", "The contractor is off for this product, so AGY Gemini does it.")  # O1
     if order["attempts"] >= MAX_ATTEMPTS:
@@ -281,18 +318,12 @@ def staff_order(cap: dict, policy: dict, now: float, order: dict) -> dict:
     first = _first_choice(cap, policy, order["kind"])
     if first:
         return first
-    vibe = cap["vibe"]
-    reserves, reading = policy["reserves"]["agy"], cap["agy"]
-    if not _gate_off(reserves):
-        if not _readable(reading):
-            reason = "Vibe is not available and what AGY Gemini has left cannot be read, so the order waits."
-            return _decision("hold", reason, vibe["until"])  # O5
-        low = _low(reading, reserves)
-        if low:
-            times = [t for t in (_until(reading, low), vibe["until"]) if t is not None]
-            reason = f"Vibe is not available and {_shortfall('agy', reading, reserves, low)}, so the order waits."
-            return _decision("hold", reason, min(times) if times else None)  # O6
-    if policy["claude_backup"] and "claude" not in order["authors"] and _backup_fits(cap, policy["reserves"]["claude"]):
+    waits = _agy_short(cap, policy)
+    if waits:
+        return waits
+    reading = cap["agy"]
+    barred = "claude" in order["authors"] or order.get("critical")
+    if policy["claude_backup"] and not barred and _backup_fits(cap, policy["reserves"]["claude"]):
         reason = (f"Vibe is not available, AGY Gemini has {_left(reading['windows']['weekly']['remaining'])}% of its "
                   f"week left and Claude Code has {_left(cap['claude']['windows']['weekly']['remaining'])}%, so "
                   "Claude Code does this order.")
@@ -301,19 +332,37 @@ def staff_order(cap: dict, policy: dict, now: float, order: dict) -> dict:
     return _decision("return", own if "claude" in order["authors"] else "Vibe is not available, so AGY Gemini does it.")  # O8
 
 
-def _points(runs: List[dict], mid: str) -> Optional[float]:
-    """Week of AGY Gemini one milestone used; None when unknown, as when one of its runs crossed a reset."""
-    used = []
+def _readings(runs: List[dict], mid: str) -> Iterator[Tuple[dict, dict]]:
+    """(start, end) of AGY Gemini's week for each run of one milestone that has both."""
     for run in runs:
         if str(run.get("key", "")).split(":")[0] != mid:
             continue
         start, end = ((run.get(k) or {}).get(COST_WINDOW) for k in ("quota_start", "quota_end"))
-        if not (start and end):
-            continue
+        if start and end:
+            yield start, end
+
+
+def _points(runs: List[dict], mid: str) -> Optional[float]:
+    """Week of AGY Gemini one milestone used; None when unknown, as when one of its runs crossed a reset."""
+    used = []
+    for start, end in _readings(runs, mid):
         if start.get("reset_time") != end.get("reset_time"):
             return None
         used.append(max(0.0, start["remaining_fraction"] - end["remaining_fraction"]))
     return sum(used) if used else None
+
+
+def milestone_used(runs: List[dict], mid: str) -> float:
+    """At least this much of AGY Gemini's week one milestone used: a run across a reset counts what it took of the new
+    week, and a run without both readings counts nothing. A reset time also moves by seconds within one week, so it is
+    a reset only when it differs and more is left at the end."""
+    total = 0.0
+    for start, end in _readings(runs, mid):
+        began, left = start["remaining_fraction"], end["remaining_fraction"]
+        if start.get("reset_time") != end.get("reset_time") and left > began:
+            began = 1.0
+        total += max(0.0, began - left)
+    return total
 
 
 def expected_cost(runs: List[dict], accepted: List[str], policy: dict) -> float:
@@ -328,7 +377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="staffing.py", description="factory-kit staffing: who works")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("show").add_argument("repo", type=Path)
-    for name in (*SENT, *CHOICES):
+    for name in (*SENT, *LESS_AGY, *CHOICES, LESS_ALL):
         consent = sub.add_parser(name.replace("_", "-"))
         consent.add_argument("switch", choices=("on", "off"))
         consent.add_argument("repo", type=Path)
@@ -343,7 +392,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if on and not a.repo.is_dir():
             raise HandoffError(f"no such folder: {a.repo}")
-        set_switch(a.repo, name, on)
+        _set_switches(a.repo, dict.fromkeys(LESS_AGY if name == LESS_ALL else (name,), on), None)
     except (HandoffError, OSError) as e:
         print(f"staffing: {e}", file=sys.stderr)
         return 1

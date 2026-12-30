@@ -85,7 +85,7 @@ PROTECTED_FILES = (".mcp.json", "claude.md", "claude.local.md", "gemini.md", "ag
 TEST_DIRS = {"tests", "test", "__tests__"}
 SKIP_DIRS = {".git", ".handoff", ".factory", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 FACTORY_RUNTIME_FILES = frozenset(("state.json", "runs.jsonl", "verify.jsonl", "notify.log", "lock", "pause", ".gitignore", "agy.sb", "agy-guard-verified.json",
-                                  "product.sb", "app-cli", "failures.json", RECORD_FILE))
+                                  "product.sb", "app-cli", "failures.json", "stop-after-step", RECORD_FILE))
 NOTE_RE = re.compile(r"\.factory/note-m[0-9]+\.md")  # the Client's note, written by hand at any time
 
 
@@ -1061,8 +1061,8 @@ class MilestoneStore:
             m["state"] = "ready-for-engineering"
             self.save()
             return m
-        m["round"] = 1
-        m.pop("orders", None)  # the round restarts, and its batches with it
+        m.pop("orders", None)  # the round restarts, with its batches; no review made before is one of the new round
+        m.update({k: [{**r, "verdicts": -1} for r in v] for k, v in m.items() if k == "claude_reviews"}, round=1)
         m["state"] = "rejected" if (handoff_dir(self.repo) / VERDICT_FILE).is_file() else "ready-for-engineering"
         self.save()
         return m

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 import batch_count
+import claude_review
 import contractor_box as box
 import handoff
 import hold
@@ -33,6 +34,7 @@ import proof_run
 import proof_work
 import ratchets
 import returned_orders
+import staffing
 import work_orders
 from order_commit import CHANGED, Stuck
 from order_sessions import (BACKUP_EFFORT, BACKUP_MODEL, MISSING_REASON, SESSION_MARGIN_S, VIBE_ENV, Attempt, Ctx,
@@ -186,8 +188,8 @@ def _facts(item: dict, corrected: str) -> List[str]:
     return lines
 
 
-def _close(ctx: Ctx, m: dict) -> str:
-    decided = returned_orders.decide_batch(ctx, m, lambda oid: _words(ctx, m, oid))
+def _close(ctx: Ctx, m: dict) -> object:
+    decided = returned_orders.decide_batch(ctx, m, lambda oid: _words(ctx, m, oid)) or claude_review.batch(ctx, m)
     if decided:
         return decided
     kept_files.forget_all(ctx.repo)
@@ -459,7 +461,9 @@ def _order(ctx: Ctx, m: dict, item: dict) -> object:
         return split
     authors = order_commit.authors(ctx.repo, m, order) if order.kind in work_orders.READ_ONLY else []
     vibe = order_sessions.program(ctx)
-    decision = ctx.staff({"kind": order.kind, "attempts": item["attempts"], "authors": authors})
+    kind = staffing.CLAUDE_STEP if item.get("builder") == "claude" else order.kind  # handed over: no row for its kind
+    decision = ctx.staff({"kind": kind, "attempts": item["attempts"], "authors": authors,
+                          "critical": order_rules.kept_from_backup(ctx.policy, order)})
     if not isinstance(decision, dict) or decision["who"] == "hold":
         return decision
     return _assigned(ctx, m, item, order, decision, vibe)

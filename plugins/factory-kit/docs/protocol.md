@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.8.0)
+# `.handoff/` Protocol (`factory-kit` 1.9.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -6,7 +6,7 @@
 
 - **Client (`Claude Code` / `factory-kit`)** owns *what* must be built and *whether* it passed: `docs/charter.md`, optional research briefs, `docs/spec.md` (`R1..Rn`), clarification answers, hidden scenarios, independent product/functional UX verification, and accept/reject verdicts.
 - **Engineering Orchestrator (`agy` / `craft-kit`)** owns *who* builds it and *how*: research execution, internal architecture, design reviews, task decomposition, implementation, refactoring, technical UI/a11y checks, and pre-delivery checks.
-- Client NEVER writes internal tickets, file-ownership lists, or role/model assignments into `.handoff/brief.md`, `.handoff/research-brief.md`, or `agy` prompts. The one exception: the parts of a split order ("Returned Orders"), which the Client writes into `.handoff/work-orders/`.
+- Client NEVER writes internal tickets, file-ownership lists, or role/model assignments into `.handoff/brief.md`, `.handoff/research-brief.md`, or `agy` prompts. The one exception: the parts of a split order ("Returned Orders"), which the Client writes into `.handoff/work-orders/`; and, only with a switch of "Less work for AGY" on, the brief's last section.
 
 ## Two-Sided UX Check (UI milestones only)
 
@@ -32,7 +32,7 @@
 | `.handoff/questions.md` | Engineering (optional) | Structured pushback / blockers with 2–3 concrete options |
 | `.handoff/answers.md` | Client (`answer` / `dispatcher`, optional) | PM resolutions or `NEEDS-USER:` escalation; renamed `answers-<mid>.md` when that milestone is accepted |
 | `.handoff/brief.md` | Client (`prepare`/`reject`/`answer`) | Purely behavioral milestone brief. Written anew each time, so text typed into it is lost: the Client's note goes in `.factory/note-<mid>.md` |
-| `.factory/note-<mid>.md` | Client, private (by hand, optional) | A note for the brief of one milestone, such as `note-m4.md`: behaviour only, never hidden checks, roles or models. Copied into every new brief of that milestone as its last section, "Note from the Client". It takes effect at the next `prepare`, `answer` or `reject`, not at once. It is refused while git tracks a file under `.factory/`. Never write one for a product that still runs 1.2.0: there it counts as tampering |
+| `.factory/note-<mid>.md` | Client, private (by hand, optional) | A note for the brief of one milestone, such as `note-m4.md`: behaviour only, never hidden checks, roles or models. Copied into every new brief of that milestone at its end, as "Note from the Client" (only "Who does what" may follow). It takes effect at the next `prepare`, `answer` or `reject`, not at once. It is refused while git tracks a file under `.factory/`. Never write one for a product that still runs 1.2.0: there it counts as tampering |
 | `.handoff/app.json` | Engineering | Build, start/CLI, localhost URL, ready path, and full `suite` command. A product with a server and a command is `"kind": "http"` with `cli` too, and the hidden checks reach both |
 | `.handoff/delivery.md` | Engineering | Summary, requirement-to-test mapping, commands run, optional UX/security notes |
 | `.handoff/ux-evidence/` | Engineering (UI only) | Captured screenshots, console/network logs, and a11y snapshot |
@@ -40,6 +40,7 @@
 | `.handoff/verdict.md` | Client (`accept`/`reject`) | `ACCEPTED` or `REJECTED` with observable `SCENARIO:` lines and ratchet findings |
 | `.handoff/last-verify.json` | Script (`verify`) | Filtered verification report (no hidden scenario source or paths); `ratchets` holds `ok`, `violations`, `metrics` and `warnings` |
 | `.handoff/quality.csv` | Script (`accept`) | Per-milestone numeric quality trend ("Code Rules") |
+| `.handoff/claude-review.md` | Script (`claude_reviews` on) | The findings of the last review by `Claude Code` ("Reviews by Claude Code"); copies in `<repo>.logs/reviews/` |
 | `.handoff/contractor.md` | Script (`dispatcher`) | Exists only while a contractor is offered: its existence **is** the offer. What it may get, the order format, the rules, batches left in this round |
 | `.handoff/work-orders/<nn>-<slug>.json` | Engineering (optional) | One work order each, at most 8 files of 64 KB |
 | `.handoff/work-orders/results.md` | Script | Per order: id, title, status, who, commit and note. Anything the contractor wrote, printed or named is under a "not checked" heading; a long review is in a file of its own, named on an `- answer:` line |
@@ -103,7 +104,7 @@ Two more states serve work orders:
 | State | Who sets it | From | Goes to |
 |---|---|---|---|
 | `orders-ready` | Engineering asks | `ready-for-engineering`, `ready-for-shop`, `rejected`, `orders-done` | `orders-done` |
-| `orders-done` | Script, when no order is waiting or running | `orders-ready` | `delivered`, `needs-clarification`, `orders-ready` |
+| `orders-done` | Script, when no order is waiting or running; or a final review with must-fix findings | `orders-ready`, `delivered` | `delivered`, `needs-clarification`, `orders-ready` |
 
 Engineering writes orders only when `.handoff/contractor.md` exists. The states still run when the contractor is off: the script then returns every order, and another `agy` call follows.
 
@@ -118,12 +119,15 @@ Each `agy` call is one job of a table in `agy_jobs.py`; the first row that fits 
 | Job (`job` in `runs.jsonl`) | Milestone state | Conversation |
 |---|---|---|
 | `research` | `research` | the milestone's |
-| `design` | `ready-for-engineering`, `ready-for-shop` | the milestone's |
-| `design-answer` | `orders-done`, when every order of the batch was a `design` check | the milestone's |
+| `review-fixes` | `orders-done`, or `ready-for-engineering` after a question, while AGY owes an answer to a final review | a new one |
+| `design` | `ready-for-engineering`, `ready-for-shop`, otherwise | the milestone's |
+| `design-answer` | `orders-done`, when every order of the batch was a `design` check | the milestone's; a new one with `fresh_after_design` on |
 | `check` | `orders-done`, otherwise | a new one |
 | `remediate` | `rejected` | the milestone's |
 
 "The milestone's" is the conversation in the record; with none there, `agy` starts one. A `check` never passes `--conversation`: it checks and joins what came back from files alone, so the long conversation of the design is not paid for again. Its conversation becomes the milestone's, so later calls go on in it, not in the old one. A check that fails leaves the record without one.
+
+After a batch that `Claude Code` reviewed, the check is told to act on its findings and to launch no batch auditor for those commits; a security audit that is due stays AGY's. `review-fixes` reads the findings, fixes each real must-fix with a test, designs nothing new, commits, updates `delivery.md` and marks delivered; it gets no contractor offer. If AGY asks a clarification during it, the job after the answer is `review-fixes` again.
 
 A check is asked to write `.handoff/check-report.md` before it ends, in whatever state. The script copies it to `<repo>.logs/agy-checks/` and notifies `agy-check`: `<mid>: the check is in .handoff/check-report.md`, or `<mid>: the check left no report`, which is no failure. No word of the report goes into the notice. The step kind and key stay `engineer` and `<mid>:engineer:<round>` for every job but `research`.
 
@@ -146,6 +150,39 @@ It never holds the run. Vibe missing, signed out, held back, refused or timed ou
 
 `runs.jsonl` gets a line `<mid>:check-reading:<round>` (role `check-reader`, backend `vibe`) and, after doubts, `<mid>:check-fix:<round>` (role `client-qa`, backend `claude`). Notices have kind `check-reader`, in fixed words only: nothing Vibe or a check says.
 
+## Less Work for AGY
+
+Four product switches, off by default ("Staffing" in the dispatch skill). With all off, files, prompts and calls are as in the version before, except that an order may carry the `critical` key. Before each AGY engineering step the script keeps this as the last section of `.handoff/brief.md`, one line per switch that is on (the second and third only with the contractor on; none, no section):
+
+```markdown
+## Who does what in this milestone
+```
+
+It names who reviews, who builds failed orders, who writes screen tests and whether the design check is followed by a new conversation.
+
+## Reviews by Claude Code
+
+With `claude_reviews` on, with or without a contractor:
+
+- **Batch:** before a batch closes, its commits (Vibe's and the builder's). No commit, no review.
+- **Final:** before a delivery is judged, once per round, `quality_base..HEAD`. A tree with uncommitted files is not reviewed before the checks, which reject it; when the test suite removes those files and they pass, it is reviewed then, before it is accepted. With must-fix findings the milestone goes back to `orders-done` for `review-fixes`; `round` does not change. AGY's answer goes to the normal checks and is not reviewed again. Smaller findings are only listed.
+- **The session** (`less_agy.review_model`, `review_effort`: `sonnet`, `high`) gets a fresh copy of `HEAD` without `.handoff/` and the diff (at most 400,000 characters; whole files are left out and named). It never sees hidden checks, verdicts, check reports or the contractor's words, and can write nothing. It is sealed like the backup ("Contractor Lock").
+- **At the reserve** of `Claude Code` the run holds. A session that fails or answers in the wrong form is a failed step: tried again, `needs-user` after 3. A review is never skipped and never given to AGY.
+- **Never repeated:** the answer is saved under its two commits before the record is written, so a finished review survives a stop. A session cut before its answer starts again. A pause lets it finish.
+
+The record is `claude_reviews` of the milestone in `.factory/record.json`, newest last, with no finding text:
+
+```json
+{"kind": "final", "round": 1, "verdicts": 0, "orders": [1, 1], "base": "<sha>", "head": "<sha>",
+ "must_fix": 2, "smaller": 1, "fix": "asked", "t": 0.0}
+```
+
+`kind` is `batch` or `final`; `fix` is `""`, `asked` or `done`. `verdicts` tells a round from the same number after a reopen, which sets it to -1 on earlier records. `claude-review.md` lists the commits, "Must fix" and "Smaller", each as file, line, problem and "Right when". The reviewer is asked for at most 20; all it reports are listed. Findings are claims to check. `<repo>.logs/reviews/<mid>-<kind>-<base>-<head>.md` keeps each page. Notices have kind `claude-review`; `runs.jsonl` has `<mid>:review:<round>`, role `reviewer`.
+
+## Stop Between Steps
+
+`dispatcher.py stop-after-step` writes `.factory/stop-after-step`. The step that runs finishes, a work order included; a hold ends. The run exits 0 with status and notice `stopped`, and no failure is counted. A pause wins. A request left by a run that ended by itself (`waiting`, `needs-user`, `--max-steps`) is dropped by the next start; after a failed step or a crash it stays. `less_agy.milestone_limit` ends a run the same way before an AGY step (notice `agy-limit`), once the milestone's `quota_start` and `quota_end` readings add up to it. It is a lower bound: a step that has started may pass it, a run without readings counts nothing, and interactive mode has no limit.
+
 ## Work Orders
 
 Engineering writes the orders, commits everything, sets `orders-ready` and ends its turn. Exactly these keys:
@@ -161,6 +198,7 @@ Engineering writes the orders, commits everything, sets `orders-ready` and ends 
 - `kind`: `build`, `test`, `test-first`, `fix`, `review` or `design`. `title`: one line, at most 120 characters.
 - `allow`: 1 to 20 entries, each an exact relative file or a folder ending in `/**`. No other wildcard, no `..`, `~`, leading `/`, backslash or bare `**`.
 - `read`: 0 to 20 files tracked by git. `proof`: one command, no `&&`, `||`, `;` or `|`, nothing that deploys or installs without asking.
+- `critical` (optional, `true` or `false`): only exactly `false` lets `Claude Code` build the order while `claude_orders` is on, after a failure or as the backup. `contractor.md` asks for it while `claude_orders` is on: sign-in, personal data, money, data that cannot be restored and a root cause nobody found are critical. A split part keeps `false`.
 - `review`: `allow` is `[]`, `proof` is `""`, `read` has at least one file.
 - `test-first`: new tests, ordered before the code they test ("Tests First").
 - `design`: the same rules as `review`, for a written design before code exists. At most one per batch, by order number: a second one is refused.
@@ -291,6 +329,9 @@ Who decides what happens to a piece: a script first, then at most a short Claude
 - `test`: the same, and Vibe may correct the test; offered only where "A Faulty Test" allows it, and a second session, not told of the first, approves the correction.
 - `split`: 2 to 4 orders that may change only the files of the original, cover all of them and share none. Offered with 2 or more `allow` entries or a `folder/**`. The original is filed under `done/` with status `split`; the parts run in the same batch.
 - `agy`: AGY Gemini does it. Also the outcome of a failed session or an unclear answer.
+- `claude` (only with `claude_orders` on): the order is right but needs a stronger worker.
+
+**Handed to Claude Code** (`claude_orders` on). Wherever a failed order would go to AGY Gemini, also after a failed or unreadable decision, or a last Vibe try after `retry` or `test` that failed, it goes to `Claude Code` instead, unless one of these holds: no order file, `review` or `design`, sensitive, not `"critical": false`, no counted try, or `Claude Code` already worked on it. The `agy` answer stays AGY's. The order waits again with 2 tries (`builder` and `decision` are `claude`), starts from `HEAD`, and is built like the backup's: same copy, rules, proof, commit and "Contractor Lock" (permission rules, no system sandbox, no shell or network tool). At the reserve the run holds. A failed session ends it after 1 try; then AGY does it. A session cut by a crash while deciding still goes to AGY.
 
 An order returned because its tests were not written waits again when a `test-first` order of the batch does.
 
@@ -321,6 +362,9 @@ Vibe, the Claude Code backup and the proof, with what they started, are ended wi
 ## Invariants
 
 - A `react` or `web` milestone is accepted, by the run or by `accept`, only with a passed screen review of that commit and round, unless the product's switch is off.
+- With `claude_reviews` on: one review per batch and one final review per round, each bound to its two commits (commits already reviewed are not reviewed again). A review uses no round, and its findings send work back at most once per round.
+- The reviewer never sees the hidden checks.
+- Critical and sensitive orders stay with AGY: with `claude_orders` on, `Claude Code` builds neither, not after a failure and not as the backup for an absent Vibe. With it off, the backup does not look at `critical`.
 - Engineering only asks for a state: `research -> research-done | needs-clarification`, `ready-for-engineering | ready-for-shop | rejected -> delivered | needs-clarification | orders-ready`, and `orders-done -> delivered | needs-clarification | orders-ready`. The Client ignores every other edit to `.handoff/milestone.json` (accepting a milestone, rounds, baseline, last verify), logs `record-restored`, and writes its own record back. To change a milestone by hand, use `factory_tool.py` or `dispatcher.py reset`, not that file.
 - Engineering NEVER edits `docs/charter.md`, `docs/spec.md`, pre-existing tests, protected agent configs (`.claude/`, `.gemini/`, `.agents/`, `.git/`), or `.factory/`.
 - No deploy/provisioning commands or `npx -y` / `--yes` in `app.json` or `package.json`.

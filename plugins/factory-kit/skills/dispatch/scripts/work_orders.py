@@ -23,8 +23,7 @@ from staffing import MAX_ATTEMPTS, READ_ONLY  # attempts per order
 
 ORDERS_DIR, CONTRACTOR_FILE, RESULTS_FILE = "work-orders", "contractor.md", "results.md"
 DESIGN_FILE = "design-review.md"  # in .handoff/: the whole answer to a `design` order
-MAX_ORDERS = 8
-MAX_BATCHES = 3  # per round
+MAX_ORDERS, MAX_BATCHES = 8, 3  # batches per round
 MAX_FILE_BYTES = 64 * 1024
 MAX_TITLE, MAX_GOAL, MAX_PATHS = 120, 8000, 20
 MAX_NOTE, MAX_WORDS, MAX_DIFF, MAX_LISTED = 500, 6000, 60_000, 400
@@ -126,6 +125,7 @@ class Order:
     read: Tuple[str, ...]
     proof: str
     version: int = 1
+    critical: bool = True  # False only when the file says exactly false
 
 
 # ---- Reading orders -------------------------------------------------------------------------------
@@ -179,7 +179,7 @@ def _check_proof(proof: object, kind: str) -> str:
 
 def _parse(raw: bytes, tracked: Set[str]) -> Dict[str, object]:
     data = json.loads(raw.decode("utf-8"))
-    _require(isinstance(data, dict) and set(data) == KEYS, "needs exactly the keys " + ", ".join(sorted(KEYS)))
+    _require(isinstance(data, dict) and set(data) - {"critical"} == KEYS, "needs exactly the keys " + ", ".join(sorted(KEYS)))
     _require(type(data["version"]) is int and data["version"] == 1, '"version" must be 1')
     _require(data["kind"] in KINDS, '"kind" must be one of ' + ", ".join(KINDS))
     review = data["kind"] in READ_ONLY
@@ -195,6 +195,7 @@ def _parse(raw: bytes, tracked: Set[str]) -> Dict[str, object]:
         _require(data["proof"] == "", f'a {data["kind"]} order needs "proof": ""')
     else:
         _check_proof(data["proof"], data["kind"])
+    data["critical"] = data.get("critical") is not False
     return data
 
 
@@ -368,10 +369,10 @@ def _real_dir(path: Path) -> Path:
     return path
 
 
-def write_offer(repo: Path, offered: bool, left: int) -> None:
+def write_offer(repo: Path, offered: bool, left: int, more: str = "") -> None:
     path = _own_handoff(repo) / CONTRACTOR_FILE
     if offered:
-        handoff.atomic_write_text(path, f"{OFFER}\nBatches left in this round: {left}\n")
+        handoff.atomic_write_text(path, f"{OFFER}\n{more}Batches left in this round: {left}\n")
     elif os.path.lexists(path):
         path.unlink()
 

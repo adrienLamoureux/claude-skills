@@ -32,7 +32,9 @@ def reading(week=0.9, five=0.9, wr=W, fr=F):
 def policy(on=True, backup=False, agy=None, claude=None):
     out = st._merge(st.SHAPE, {}, "test")
     out["reserves"].update({k: v for k, v in (("agy", agy), ("claude", claude)) if v})
-    return dict(out, contractor_on=on, check_reader_on=False, screen_review_on=True, claude_backup=backup, problem="")
+    off = {f"{name}_on": False for name in st.LESS_AGY}
+    return dict(out, **off, contractor_on=on, check_reader_on=False, screen_review_on=True, claude_backup=backup,
+                problem="")
 
 
 def refused(until=V):
@@ -305,6 +307,41 @@ class FileTest(unittest.TestCase):
         for switch, on in (("off", False), ("on", True)):
             code, said = self.run_main("screen-review", switch, str(self.repo))
             self.assertEqual((code, said, now()), (0, f"Screen review {switch} for {real}.\n", (True, False, on)))
+        self.assertNotIn("unknown", st.load_policy(self.repo))
+
+    def on(self):
+        got = st.load_policy(self.repo)
+        return [name for name in st.LESS_AGY if got[f"{name}_on"]]
+
+    def test_an_old_file_and_an_invalid_file_leave_all_four_off(self):
+        real, every = os.path.realpath(self.repo), dict.fromkeys(st.LESS_AGY, True)
+        old = {"version": 1, "products": {real: {"contractor": True}}}
+        for given in (old, {"products": {real: every}, "less_agy": {"review_effort": "max "}},
+                      {"products": {real: every}, "less_agy": {"milestone_limit": 30}},
+                      {"products": {real: {**every, "claude_orders": "yes"}}}):
+            with self.subTest(given=given):
+                self.file.write_text(json.dumps(given))
+                self.assertEqual(self.on(), [])
+        self.file.write_text(json.dumps(old))
+        got = st.load_policy(self.repo)
+        self.assertEqual((got["problem"], got["less_agy"]), ("", {
+            "review_model": "sonnet", "review_effort": "high", "review_time_limit_s": 1800, "milestone_limit": None}))
+        step = {"kind": st.CLAUDE_STEP, "attempts": 0, "authors": []}  # needs no contractor, and holds
+        for left, who in ((reading(), "claude"), (reading(week=0.1), "hold")):
+            self.assertEqual(st.staff_order({"claude": left}, policy(on=False), 0, step)["who"], who)
+
+    def test_less_agy_turns_all_four_on_and_off_and_leaves_the_others(self):
+        real = os.path.realpath(self.repo)
+        others = {"contractor": True, "screen_review": False}
+        self.file.write_text(json.dumps({"version": 1, "products": {real: others}}))
+        for switch, on in (("on", True), ("off", False)):
+            code, said = self.run_main("less-agy", switch, str(self.repo))
+            self.assertEqual((code, said), (0, f"Less agy {switch} for {real}.\n"))
+            self.assertEqual(self.on(), list(st.LESS_AGY) if on else [])
+            self.assertEqual(json.loads(self.file.read_text())["products"][real],
+                             {**others, **dict.fromkeys(st.LESS_AGY, on)})
+        code, said = self.run_main("claude-reviews", "on", str(self.repo))
+        self.assertEqual((code, said, self.on()), (0, f"Claude reviews on for {real}.\n", ["claude_reviews"]))
         self.assertNotIn("unknown", st.load_policy(self.repo))
 
 
