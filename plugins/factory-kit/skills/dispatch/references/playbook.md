@@ -35,6 +35,8 @@ Give `factory-advisor` the question, the options, your recommendation and the fi
 
 The user is like a CEO who is often away. **If it can be undone and stays on this machine, decide, log it and go on.** Never stop on a question while work remains that does not depend on it.
 
+**Heal what you can yourself.** A known fault with a clear fix is work, not a question, also after a milestone is accepted. A kit that has no path for it is a technical matter: take the smallest route that can be undone and keeps an independent check, log it, and list the gap for the next kit release. Never edit the kit's own records by hand.
+
 | The question is about | Do |
 |---|---|
 | Technical matters: causes, faulty checks, retries, cut-off steps, who fixes | Decide and go on |
@@ -51,6 +53,7 @@ How the routine steps are done:
 - A screen review (step 3 of the `verify` skill) with no blocking fault: `screen-review --pass "<line>" --smaller <file>` lists the small faults. Then start the run again.
 - New hidden checks: before Engineering starts, a fresh Claude Code helper tests them against the spec (do their scripts run, do they compare resolved paths, does the spec say every sentence, name and count they demand).
 - The same hidden check fails twice: before the next round, a fresh helper that may read it finds the cause and names who is wrong: the product, the spec or the check. It reports without the check's contents. It may correct a check to match the spec, never to ask less than the spec, after a backup.
+- Small faults still open when a milestone is accepted: fix them at once, within the allowance limits. A helper on Opus fixes them in commits of their own; then all tests, a fresh reviewer and a look at the changed screens. The return page lists them as done, not as a question.
 - A fix to saved data that cannot be restored: a fresh helper checks the commit first; give what it found to `deliver --saved-data-checked "<text>"`. A fix that changes no saved data: `--saved-data no`.
 - An allowance is low: wait for its reset and go on.
 

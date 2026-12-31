@@ -461,6 +461,11 @@ machine: decide; functionality: default now, question later; critical, hosted or
 - [ ] Scripts: a standing go for an unattended run, with what it covers, instead of quoting a word per command.
 - [ ] Scripts: a queue over several milestones: park one, go on with the next that does not depend on it, and turn
   the user's answers into one fix milestone.
+- [x] Playbook text: heal what you can yourself, also after an acceptance and when the kit has no path for it
+  (Bridge milestone 8: six small faults waited for the user twice, once to start the fix and once because the kit
+  cannot add a milestone after an accepted one).
+- [ ] Scripts: a fix milestone can be added after an accepted one, with its own hidden checks, so that open small
+  faults are repaired inside the kit without the user.
 - [ ] Skills `verify`, `spec` and `scenarios` say the same as the playbook.
 - [x] The session that runs the Factory is on Sonnet, to use less of Claude Code's week: an Opus `factory-advisor`
   agent, a "Models" table in the playbook (fixes and check testing on Opus) and a check at the start of a run
