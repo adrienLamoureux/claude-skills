@@ -1,6 +1,6 @@
-# How `factory-kit` 1.9.0 works
+# How `factory-kit` 1.10.0 works
 
-`factory-kit` 1.9.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.10.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.9.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.10.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -65,7 +65,7 @@ flowchart LR
     Delivered -->|"screen review finds faults"| Rejected
     Delivered -->|"verify FAIL (round < max)"| Rejected["rejected"]
     Delivered -->|"verify FAIL (round == max)"| NeedsUser["needs-user"]
-    Delivered -->|"final review with must-fix findings (on, once per round)"| OrdersDone
+    Delivered -->|"claude_reviews on: broken code rules or must-fix findings"| OrdersDone
     Rejected -->|"opaque agy call"| Delivered
     Ready -->|"Engineering writes orders"| OrdersReady["orders-ready"]
     Rejected -->|"Engineering writes orders"| OrdersReady
@@ -95,7 +95,7 @@ flowchart LR
 
 A script judges the code, no model. `verify` compares the delivery with the milestone's `quality_base`, the commit of its first handoff, which an answered question does not move. Each work order is compared with `HEAD` before its commit, and Vibe is told the product's limits in the order.
 
-The limits come from the checker, changed for one product by its optional `.quality.json` (`set-quality`, between milestones). A finding the Client holds for wrong or not worth it is excused with `allow`. Both are kept in `.factory/record.json`, and each accepted milestone adds a row to `.handoff/quality.csv`. Fields, format and columns: "Code Rules" in [protocol.md](protocol.md).
+The limits come from the checker, changed for one product by its optional `.quality.json` (`set-quality`, between milestones). A finding the Client holds for wrong or not worth it is excused with `allow`. Both are kept in `.factory/record.json`, and each accepted milestone adds a row to `.handoff/quality.csv`. A work order whose only fault is these rules gets a second session in the same try to mend them. Fields, format and columns: "Code Rules" in [protocol.md](protocol.md).
 
 ## Who Works (fixed rules, no model)
 
@@ -136,6 +136,10 @@ AGY Claude has no rule: it may run out, and Engineering uses AGY Gemini instead.
 Engineering may order the tests first (`test-first`), from a list of cases: Vibe writes them against committed stubs, and a script keeps them only when every one fails the way a test of missing code fails. The `build` order that follows has them as its proof. A script also runs that proof before the work, and afterwards breaks the new code on purpose to report what no test noticed.
 
 When no correct code could pass a test written after the milestone started, Vibe may correct it in the same session (`build` and `fix` orders run by `unittest` or vitest). A script checks that the test did not get easier in the ways it can see, and one short Claude Code session (Sonnet, medium effort, on the user's Claude Code allowance) approves or refuses: at most 3 per batch. Engineering sees every approved correction in its results and as a commit of its own. Details: "Tests First" and "A Faulty Test" in [protocol.md](protocol.md).
+
+## Autonomy and Hand-Over
+
+With a product's `autonomy` switch on (off by default), the supervising `Claude Code` session takes routine steps and reports afterwards; `factory_tool.py deliver` has its fix or a cut-off delivery checked, and each such step is logged. `track.py hand-over` writes the page a new session starts from. Details: "Autonomy" and "Hand-Over" in [protocol.md](protocol.md).
 
 ## Holds
 

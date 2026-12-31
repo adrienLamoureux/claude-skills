@@ -6,12 +6,14 @@ Subcommands:
   init             <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
   migrate          <repo> [--scenarios-dir DIR] [--max-rounds N]
   request-research <repo> (--brief-file FILE | --question TEXT)
-  prepare          <repo> [--scenarios-dir DIR]
-  answer           <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR]
+  prepare          <repo> [--scenarios-dir DIR] [--on-word TEXT]
+  answer           <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR] [--on-word TEXT]
   verify           <repo> [--scenarios-dir DIR] [--json]
   accept           <repo> [--note TEXT]
   reject           <repo> (--verdict-file FILE | --reason TEXT)
-  screen-review    <repo> (--pass SUMMARY | --faults FILE)
+  screen-review    <repo> (--pass SUMMARY [--smaller FILE] | --faults FILE)
+  deliver          <repo> [--saved-data no | --saved-data-checked TEXT] [--on-word TEXT]
+  asked           <repo> (--question TEXT --recommended TEXT [--picked TEXT] | --count)
   status           <repo> [--json]
   map              <repo>
   allow            <repo> (<key> | --present) --reason TEXT
@@ -58,9 +60,11 @@ from handoff import (  # noqa: E402
     validate_package_scripts,
 )
 import agy_guard  # noqa: E402
+import autonomy
+import deliver
 import screen_review
 import work_orders  # noqa: E402
-from quality_cmds import GIT_ID, add_parsers, dispatcher_holds, print_ratchets
+from quality_cmds import GIT_ID, add_parsers, dispatcher_holds, print_verify
 from ratchets import append_quality_csv, check_ratchets, generate_map, quality_base  # noqa: E402
 from verify_run import failure_lines, load_manifest, run_suite, run_verify, scenarios_root  # noqa: E402
 
@@ -146,12 +150,14 @@ def cmd_answer(a: argparse.Namespace) -> int:
     m = store.current()
     if m is None:
         raise HandoffError("no active milestone")
-    if m.get("state") not in ("needs-clarification", "needs-user"):
-        raise HandoffError(f"cannot answer clarification in state {m.get('state')!r}")
+    autonomy.answerable(m)
     text = Path(a.answers_file).read_text(encoding="utf-8") if a.answers_file else str(a.text or "")
     if not text.strip():
         raise HandoffError("answers must not be empty")
     mid = str(m["id"])
+    if m["state"] == "scenarios":
+        return autonomy.release(store, m, text, a.on_word)
+    locked = autonomy.check_locked(repo, m, a.on_word)
     changed = [p for p in git_changed(repo) if p.startswith("docs/")]
     if changed:
         git(repo, "add", *changed)
@@ -169,6 +175,7 @@ def cmd_answer(a: argparse.Namespace) -> int:
     else:
         next_state = "research"
     baseline = snapshot_baseline(repo)
+    autonomy.did_locked(repo, m, a.on_word, locked)  # before the state: a step is never taken without its line
     updated = store.record_answers(text, requirements=reqs, baseline=baseline, next_state=next_state)
     print(f"answered {mid}: moved to {updated['state']} (round {updated['round']} preserved)")
     if updated["state"] == "ready-for-engineering":
@@ -192,7 +199,9 @@ def cmd_prepare(a: argparse.Namespace) -> int:
         raise HandoffError(f"{SPEC_PATH} must define numbered requirements (e.g. R1, R2, ...)")
     sroot = scenarios_root(repo, a.scenarios_dir)
     mid = str(m["id"])
+    locked = autonomy.check_locked(repo, m, a.on_word)
     load_manifest(sroot / mid)
+    autonomy.did_locked(repo, m, a.on_word, locked)
     changed = [p for p in git_changed(repo) if p.startswith("docs/")]
     if changed:
         git(repo, "add", *changed)
@@ -265,32 +274,6 @@ def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path, lock: Sequ
     return summary
 
 
-def _print_verify_text(summary: Dict[str, object]) -> None:
-    status = "PASS" if summary["ok"] else "FAIL"
-    print(f"verify {summary['milestone']} round {summary['round']}: {status}")
-    if summary["tamper"]:
-        print("tamper:")
-        for line in summary["tamper"]:  # type: ignore[union-attr]
-            print(f"  - {line}")
-    if summary["package_issues"]:
-        print("package.json:")
-        for line in summary["package_issues"]:  # type: ignore[union-attr]
-            print(f"  - {line}")
-    if summary["app_error"]:
-        print(f"app.json: {summary['app_error']}")
-    print_ratchets(summary["ratchets"])
-    suite = summary["suite"]  # type: ignore[assignment]
-    if not suite["ok"]:  # type: ignore[index]
-        print("suite:")
-        for line in suite["lines"]:  # type: ignore[index]
-            print(f"  - {line}")
-    sc = summary["scenarios"]  # type: ignore[assignment]
-    print(f"scenarios: {len(sc['passed'])} passed")  # type: ignore[index]
-    if sc["failed_lines"]:  # type: ignore[index]
-        for line in sc["failed_lines"]:  # type: ignore[index]
-            print(f"  {line}")
-
-
 def cmd_verify(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
     store = _open_store(repo)
@@ -300,7 +283,7 @@ def cmd_verify(a: argparse.Namespace) -> int:
     if a.json:
         print(json.dumps(summary, indent=2))
     else:
-        _print_verify_text(summary)
+        print_verify(summary)
     return 0 if summary["ok"] else 1
 
 
@@ -409,8 +392,20 @@ def cmd_map(a: argparse.Namespace) -> int:
     return 0
 
 
+def _add_answer_parser(sub: "argparse._SubParsersAction") -> None:
+    an = sub.add_parser("answer")
+    an.add_argument("repo")
+    ag = an.add_mutually_exclusive_group(required=True)
+    ag.add_argument("--answers-file")
+    ag.add_argument("--text")
+    an.add_argument("--scenarios-dir")
+    an.add_argument("--on-word", default="", help="what the user said, to change locked files with autonomy on")
+    an.set_defaults(fn=cmd_answer)
+
+
 def _add_accept_parsers(sub: "argparse._SubParsersAction") -> None:
-    """`accept`, and `screen-review` that it can wait for."""
+    """`deliver`, `accept`, and `screen-review` that it can wait for."""
+    deliver.add_parsers(sub)
     ac = sub.add_parser("accept")
     ac.add_argument("repo")
     ac.add_argument("--note")
@@ -422,6 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="factory_tool.py", description="factory-kit Client contract CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
     add_parsers(sub)
+    autonomy.add_parsers(sub)
     cc = sub.add_parser("check-charter")
     cc.add_argument("charter")
     cc.set_defaults(fn=cmd_check_charter)
@@ -449,15 +445,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("prepare")
     pr.add_argument("repo")
     pr.add_argument("--scenarios-dir")
+    pr.add_argument("--on-word", default="", help="what the user said, to change locked files with autonomy on")
     pr.set_defaults(fn=cmd_prepare)
 
-    an = sub.add_parser("answer")
-    an.add_argument("repo")
-    ag = an.add_mutually_exclusive_group(required=True)
-    ag.add_argument("--answers-file")
-    ag.add_argument("--text")
-    an.add_argument("--scenarios-dir")
-    an.set_defaults(fn=cmd_answer)
+    _add_answer_parser(sub)
 
     v = sub.add_parser("verify")
     v.add_argument("repo")

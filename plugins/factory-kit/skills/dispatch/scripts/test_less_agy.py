@@ -93,7 +93,8 @@ class Owed(unittest.TestCase):
         asked = {"kind": "final", "fix": "asked", "round": 1, "verdicts": 0, "orders": []}
         m = {"round": 1, "history": [], "claude_reviews": [asked]}
         self.assertTrue(less_agy.to_fix(m))
-        batched = dict(m, orders={"round": 1, "batch": 1}, claude_reviews=[dict(asked, orders=[1, 1])])
+        self.assertTrue(less_agy.to_fix(dict(m, claude_reviews=[dict(asked, kind="rules")])))  # found by script
+        batched =dict(m, orders={"round": 1, "batch": 1}, claude_reviews=[dict(asked, orders=[1, 1])])
         self.assertTrue(less_agy.to_fix(batched))
         for other in ({"round": 2}, {"history": [{}]}, {"orders": {"round": 1, "batch": 1}}, {"claude_reviews": []},
                       {"claude_reviews": [dict(asked, fix="done")]}, {"claude_reviews": [dict(asked, kind="batch")]},

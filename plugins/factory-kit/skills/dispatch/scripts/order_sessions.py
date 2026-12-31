@@ -62,6 +62,7 @@ class Ctx:
     stop: Callable[[], bool]  # a pause or a signal
     claude_bin: Callable[[], str]  # "" when there is none
     claude: Callable[..., Tuple[bool, str, dict]]  # (bin, prompt, cwd, seconds, write, prefix, who)
+    left: Optional[Tuple[int, int]] = None  # (tokens, seconds) a try's second session may still use; None: its first
 
 
 @dataclass
@@ -207,13 +208,19 @@ def locks(ctx: Ctx, here: box.Box, review: bool, backup: bool) -> List[str]:
     return prefix
 
 
+def _may_use(ctx: Ctx, tokens: int, seconds: int) -> Tuple[int, int]:
+    """(tokens, seconds) of this session: the settings', or what the first session of the try left."""
+    return getattr(ctx, "left", None) or (tokens, seconds)
+
+
 def vibe_command(ctx: Ctx, here: box.Box, vibe: str, kind: str) -> List[str]:
     cfg = ctx.policy["contractor"]
+    tokens, seconds = _may_use(ctx, cfg["max_tokens"], staffing.order_time_limit(cfg, kind))
     argv = [
         vibe, "--prompt-file", str(here.prompt), "--workdir", str(here.copy), "--model", cfg["model"],
         "--thinking", staffing.order_thinking(cfg, kind), "--output", "text", "--output-dir", str(here.out),
-        "--max-turns", str(cfg["max_turns"]), "--max-tokens", str(cfg["max_tokens"]),
-        "--time-limit", str(staffing.order_time_limit(cfg, kind)), "--approval-policy", "accept-edits",
+        "--max-turns", str(cfg["max_turns"]), "--max-tokens", str(tokens),
+        "--time-limit", str(seconds), "--approval-policy", "accept-edits",
     ]
     for tool in ("read_file",) if kind in work_orders.READ_ONLY else ("read_file", "edit", "write_file"):
         argv += ["--enabled-tools", tool]
@@ -265,8 +272,8 @@ def vibe_session(
     # No MISTRAL_* key from here. Vibe still uses one stored in the factory's Vibe home, so how a run is billed depends
     # on how it was signed in there: with the Mistral plan, not with an API key.
     env = {**handoff.strip_env(os.environ), **VIBE_ENV, "VIBE_HOME": str(capacity.vibe_home()), "VIBE_TOKEN_STORE": "file"}
-    limit = staffing.order_time_limit(ctx.policy["contractor"], item["kind"]) + SESSION_MARGIN_S
-    proc = ctx.run(argv, here.copy, env, limit)
+    _, seconds = _may_use(ctx, 0, staffing.order_time_limit(ctx.policy["contractor"], item["kind"]))
+    proc = ctx.run(argv, here.copy, env, seconds + SESSION_MARGIN_S)
     export = read_export(here.out)
     verdict = capacity.classify_vibe(export, proc.returncode)
     figures = capacity.vibe_figures(export)
@@ -283,10 +290,11 @@ def claude_session(ctx: Ctx, here: box.Box, prompt: str, kind: str, claude: str,
                    supervisor: List[str], oid: str = "") -> Tuple[bool, str, dict]:
     """One Claude Code session in the copy: (it ended well, what it said, its figures). Vibe is not touched."""
     write = [] if kind in work_orders.READ_ONLY else [f"{here.copy}/**"]
-    seconds = staffing.claude_time_limit(ctx.policy, kind)
+    setting = staffing.claude_time_limit(ctx.policy, kind)
+    _, seconds = _may_use(ctx, 0, setting)
     # A NUL cannot be passed as an argument, and git shows one that comes late in a file as text.
     ok, text, figures = ctx.claude(claude, prompt.replace("\0", ""), here.copy, seconds + SESSION_MARGIN_S, write,
                                    supervisor)
     if not ok and text.startswith(TIMED_OUT) and not ctx.stop():
-        _limit_hit(ctx, oid or _running_order(ctx), "its time limit", "claude_code.time_limit_s", seconds)
+        _limit_hit(ctx, oid or _running_order(ctx), "its time limit", "claude_code.time_limit_s", setting)
     return ok, text, figures

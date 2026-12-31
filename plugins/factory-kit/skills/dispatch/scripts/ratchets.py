@@ -22,6 +22,11 @@ from handoff import atomic_write_text, read_own
 
 MAP_MAX_LINES = 150
 MAX_TOLD = 20  # findings told about a contractor's change
+HOW_COUNTED = (  # what a worker that cannot run the checker could not otherwise tell
+    "Complexity is 1 per function, plus 1 for each branch, loop, `except`, `with`, conditional expression, "
+    f"comprehension and extra `and`/`or`. {code_rules.COPIED_LINES} equal lines in a row are a copy, a secret in code "
+    "is refused, and a script counts all this at the end."
+)
 QUALITY_FIELDS = (
     "milestone", "round", "changed_code_files", "total_code_lines", "max_complexity", "functions_over_10",
     "duplicates", "violations", "warnings", "exceptions", "magic_numbers", "env_reads", "outside_urls",
@@ -70,9 +75,10 @@ def order_lines(repo: Path, m: Mapping[str, object]) -> Tuple[str, ...]:
     """The product's rules as a work order tells them; the defaults when its policy cannot be read, which
     check_changes() then reports."""
     try:
-        return code_rules.prompt_lines(_policy(repo, m))
+        lines = code_rules.prompt_lines(_policy(repo, m))
     except RulesError:
         return code_rules.prompt_lines()
+    return (*lines[:2], HOW_COUNTED, *lines[2:])  # after the limits it explains
 
 
 def check_changes(repo: Path, m: Mapping[str, object], changes: Mapping[str, Tuple[bytes, bool]]) -> List[str]:

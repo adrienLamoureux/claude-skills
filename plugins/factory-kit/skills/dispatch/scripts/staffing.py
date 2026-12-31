@@ -4,6 +4,7 @@
 The `staff_*` functions and `expected_cost` are pure: everything they judge comes in as plain dicts.
 Usage: staffing.py show <repo> | contractor on|off <repo> | check-reader on|off <repo> | screen-review on|off <repo>
        staffing.py claude-reviews|claude-orders|screen-tests|fresh-after-design|less-agy on|off <repo>
+       staffing.py autonomy on|off <repo>
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ SENT = {"contractor": "this product's tracked files",
 CHOICES = ("screen_review",)  # product switches that send nothing and are on by default
 LESS_AGY = ("claude_reviews", "claude_orders", "screen_tests", "fresh_after_design")  # product switches, off by default
 LESS_ALL = "less_agy"  # the command that sets all of LESS_AGY at once
+OWN_STEPS = ("autonomy",)  # Claude Code takes routine steps itself; off by default, apart from LESS_AGY
 
 
 def _share(v: object) -> bool:
@@ -68,7 +70,7 @@ def _effort(v: object) -> bool:
 def _products(v: object) -> bool:
     return isinstance(v, dict) and all(
         os.path.isabs(k) and "\0" not in k and isinstance(e, dict)
-        and all(isinstance(e.get(name, False), bool) for name in (*SENT, *LESS_AGY, *CHOICES))
+        and all(isinstance(e.get(name, False), bool) for name in (*SENT, *LESS_AGY, *OWN_STEPS, *CHOICES))
         for k, e in v.items())
 
 
@@ -136,9 +138,10 @@ def _read(path: Path) -> Tuple[dict, dict, str]:
 
 
 def _switches(found: List[dict]) -> dict:
-    """What a product's entries turn on: a consent, or a switch of LESS_AGY, needs an entry that says so; a choice holds
-    unless one says no."""
-    consents = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found) for name in (*SENT, *LESS_AGY)}
+    """What a product's entries turn on: a consent, or a switch of LESS_AGY or OWN_STEPS, needs an entry that says so; a
+    choice holds unless one says no."""
+    consents = {f"{name}_on": bool(found) and all(e.get(name) is True for e in found)
+                for name in (*SENT, *LESS_AGY, *OWN_STEPS)}
     return {**consents, **{f"{name}_on": all(e.get(name, True) is True for e in found) for name in CHOICES}}
 
 
@@ -149,7 +152,7 @@ def load_policy(repo: Path, home: Optional[Path] = None) -> dict:
     switches = _switches(found)
     unknown = _unknown(SHAPE, given)
     for entry in given.get("products", {}).values():
-        unknown += _unknown(dict.fromkeys((*SENT, *LESS_AGY, *CHOICES)), entry)
+        unknown += _unknown(dict.fromkeys((*SENT, *LESS_AGY, *OWN_STEPS, *CHOICES)), entry)
     if unknown:
         policy = dict(policy, unknown=unknown)
     return dict(policy, **switches, problem=problem)
@@ -172,7 +175,7 @@ def _set_switches(repo: Path, values: Dict[str, bool], home: Optional[Path]) -> 
 
 
 def set_switch(repo: Path, name: str, on: bool, home: Optional[Path] = None) -> None:
-    """Turn one switch of a product on or off; `name` is of SENT, LESS_AGY or CHOICES."""
+    """Turn one switch of a product on or off; `name` is of SENT, LESS_AGY, OWN_STEPS or CHOICES."""
     _set_switches(repo, {name: on}, home)
 
 
@@ -377,7 +380,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="staffing.py", description="factory-kit staffing: who works")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("show").add_argument("repo", type=Path)
-    for name in (*SENT, *LESS_AGY, *CHOICES, LESS_ALL):
+    for name in (*SENT, *LESS_AGY, *OWN_STEPS, *CHOICES, LESS_ALL):
         consent = sub.add_parser(name.replace("_", "-"))
         consent.add_argument("switch", choices=("on", "off"))
         consent.add_argument("repo", type=Path)

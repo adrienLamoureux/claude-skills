@@ -1,4 +1,4 @@
-# factory-kit (1.9.0)
+# factory-kit (1.10.0)
 
 Autonomous Factory control plane for `Claude Code`:
 
@@ -7,12 +7,13 @@ Autonomous Factory control plane for `Claude Code`:
 - **Contractor (`Vibe`, off by default)**: Engineering (`AGY Gemini`) may hand small, well-described jobs to `Vibe`. A script runs them in a locked copy, checks what comes back, proves and commits it. `Vibe` can write the tests before the code, and may correct a wrong test written after the milestone started (`build` and `fix` with `unittest` or vitest) when a script and then `Claude Code` agree. When the orders are back, `AGY Gemini` checks and joins them in a new, short conversation and leaves a report in `.handoff/check-report.md`.
 - **Staffing by fixed rules**: no model decides who works. When `AGY Gemini` or `Claude Code` runs low the factory holds, and goes on by itself.
 - **Less work for AGY (off by default)**: `Claude Code` reviews the code and builds what `Vibe` failed, `Vibe` writes the screen tests, and a run can be ended between two steps or at a points limit. Nothing has been tried with real sessions yet. See "Less work for AGY" in [skills/dispatch/SKILL.md](skills/dispatch/SKILL.md).
+- **Autonomy (off by default)**: the supervising `Claude Code` session takes routine steps itself (next step, its own fix, one extra check, `factory_tool.py deliver`) and reports afterwards. Scripts check the tree, locked tests, code rules and counts; a raised limit, a push and what a fix touches rest on the [playbook](skills/dispatch/references/playbook.md). `track.py hand-over` writes the page a new session starts from. Built and tested with fakes only.
 - **Autonomous outer loop**: `dispatcher.py`, `agy_guard.py` (macOS Seatbelt sandbox + canary gate), `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel (`hooks/`).
 
 ```mermaid
 flowchart TB
     Human["Human (approves charter, resolves needs-user, Run Panel / inbox)"]
-    Client["factory-kit 1.9.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
+    Client["factory-kit 1.10.0 (Claude Code: research-brief, spec, answers, hidden QA, functional UX verify)"]
     Handoff[".handoff/ (research, questions/answers, brief, app, delivery, ux-evidence, verdict)"]
     Eng["craft-kit (AGY-Gemini Orchestrator + AGY-Claude Partner)"]
 

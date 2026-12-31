@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import autonomy
 import factory_tool
 import handoff
 import screen_review
@@ -141,6 +142,20 @@ class ScreenReview(tc._Case):
         store = handoff.MilestoneStore(p.repo)
         store.mark_state("ready-for-engineering")
         self.refused(p)  # not delivered
+
+    def test_a_pass_keeps_the_smaller_faults_and_logs_it(self) -> None:
+        p = self.waiting()
+        head = p.milestone()["last_verify"]["head"]
+        smaller = p.root / "smaller.md"
+        smaller.write_text(FAULTS, encoding="utf-8")
+        self.refused(p, "--faults", smaller, "--smaller", smaller)
+        self.refused(p, "--pass", "fine", "--smaller", p.root / "none.md")
+        self.assertEqual(autonomy.entries(p.repo), [])
+        self.assertEqual(_tool("screen-review", p.repo, "--pass", "fine", "--smaller", smaller)[0], 0)
+        kept = p.repo.parent / f"{p.repo.name}.logs/reviews/m1-screen-r1-{head[:8]}.md"
+        self.assertEqual(kept.read_text(encoding="utf-8"), FAULTS)
+        self.assertEqual([(e["action"], e["smaller"], e["head"]) for e in autonomy.entries(p.repo, "m1")],
+                         [("screen-pass", str(kept), head)])
 
     def test_accept_needs_the_review_too(self) -> None:
         p = self.waiting()

@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE))
 
 import capacity
 import contractor
+import order_judge
 import order_rules as rules
 import work_orders as wo
 
@@ -72,7 +73,7 @@ class Rules(unittest.TestCase):
     def test_notes_are_read_as_contractor_and_capacity_write_them(self) -> None:
         self.assertEqual(("cannot", ""), rules.case(contractor.IMPOSSIBLE))
         self.assertEqual(("proof", ""), rules.case(contractor.UNFIT))
-        source = inspect.getsource(contractor)
+        source = inspect.getsource(contractor) + inspect.getsource(order_judge)
         for words, kind in (('"the proof failed"', "proof"), ("rule(s) of the work order were broken", "rules"),
                             ("code rule(s) were broken", "rules")):
             self.assertIn(words, source)

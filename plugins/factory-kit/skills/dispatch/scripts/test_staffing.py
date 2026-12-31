@@ -32,7 +32,7 @@ def reading(week=0.9, five=0.9, wr=W, fr=F):
 def policy(on=True, backup=False, agy=None, claude=None):
     out = st._merge(st.SHAPE, {}, "test")
     out["reserves"].update({k: v for k, v in (("agy", agy), ("claude", claude)) if v})
-    off = {f"{name}_on": False for name in st.LESS_AGY}
+    off = {f"{name}_on": False for name in (*st.LESS_AGY, *st.OWN_STEPS)}
     return dict(out, **off, contractor_on=on, check_reader_on=False, screen_review_on=True, claude_backup=backup,
                 problem="")
 
@@ -343,6 +343,20 @@ class FileTest(unittest.TestCase):
         code, said = self.run_main("claude-reviews", "on", str(self.repo))
         self.assertEqual((code, said, self.on()), (0, f"Claude reviews on for {real}.\n", ["claude_reviews"]))
         self.assertNotIn("unknown", st.load_policy(self.repo))
+
+    def test_autonomy_is_off_unless_said_and_less_agy_does_not_touch_it(self):
+        real = os.path.realpath(self.repo)
+        for entry in ({"contractor": True}, {"autonomy": "yes"}):  # an old file, then an invalid one
+            self.file.write_text(json.dumps({"version": 1, "products": {real: entry}}))
+            self.assertFalse(st.load_policy(self.repo)["autonomy_on"])
+        self.file.unlink()
+        self.assertEqual(self.run_main("less-agy", "on", str(self.repo))[0], 0)
+        self.assertFalse(st.load_policy(self.repo)["autonomy_on"])
+        self.assertEqual(self.run_main("autonomy", "on", str(self.repo)), (0, f"Autonomy on for {real}.\n"))
+        self.assertEqual(self.run_main("less-agy", "off", str(self.repo))[0], 0)
+        got = st.load_policy(self.repo)
+        self.assertTrue(got["autonomy_on"])
+        self.assertNotIn("unknown", got)
 
 
 if __name__ == "__main__":

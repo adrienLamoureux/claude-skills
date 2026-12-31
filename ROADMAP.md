@@ -433,6 +433,21 @@ rounds of work orders.
       `reviewer`, faults found after a clean review, failed orders `Claude Code` finished, screen tests
       that ran in the proof's lock.
 
+## Fewer stops at the finish: factory-kit 1.10.0
+
+**Goal:** fewer questions, failed tries and repeated reviews than milestone 6 (9 questions, all answered as
+recommended; 6 of 8 failed Vibe tries on code rules; one round lost on one code rule; a second full review).
+
+- [x] factory-kit 1.10.0 (built, tested with fakes only, not installed): an `autonomy` switch per product,
+      off by default, with `deliver`, a log of questions and a guard on locked tests; a second session in a
+      Vibe or `Claude Code` try whose only fault is the code rules; code rules checked before the review, and
+      only new commits reviewed after a verdict in the same round; a hand-over page from the kit's records; a
+      playbook for the session that runs the Factory.
+- [ ] Measure on Bridge milestone 7: questions asked and how often the recommendation was followed
+      (`asked --count`), share of Vibe tries unfinished (m6: 35%, goal 20%), tries mended in their second
+      session (`rules_found`) and their minutes and tokens, rounds used, AGY Gemini points against 35, faults
+      a partial review missed, notes still written by hand.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.

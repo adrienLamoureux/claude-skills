@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE))
 
 import agy_guard  # noqa: E402
 import agy_jobs
+import autonomy
 import capacity  # noqa: E402
 import check_reader  # noqa: E402
 import claude_review
@@ -42,6 +43,7 @@ import client_verdict
 import contractor  # noqa: E402
 import hold  # noqa: E402
 import less_agy
+import readings
 import pause
 import screen_review  # noqa: E402
 import staffing  # noqa: E402
@@ -225,15 +227,14 @@ def _write_state(
         "status": status,
         "message": message,
         "step": step,
-        "script": None,
+        "script": None, "pausable": True,
         "last_beat": time.time(),
-        "pausable": True,
-        "limits": {},
-        "usage": {},
+        "limits": {}, "usage": {},
         "failures": failures,
         **kept,
     }
     atomic_write_json(fdir / "state.json", payload)
+    readings.note(fdir.parent, step, payload["usage"])
 
 
 def _patch_state(fdir: Path, **fields: object) -> None:
@@ -830,6 +831,10 @@ def _step_once(
         _notify(fdir, slug, "needs-user", msg)
         return "needs-user"
 
+    if why := autonomy.run_waits(repo, m):  # before a session is paid for
+        _contractor_ctx(a, repo, fdir, store, sroot, guard).needs_user(why)
+        return "needs-user"
+
     if state in ("spec", "scenarios", "needs-clarification"):  # the Client's sessions; verify is never gated
         _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")  # a missing program is an error, not a reason to wait
         blocked, _ = _gate(a, repo, fdir, store, "claude", guard)
@@ -1036,28 +1041,21 @@ def _step_once(
     if state == "needs-clarification":
         key = f"{mid}:clarify:{rnd}"
         started = time.time()
-        _write_state(
-            fdir, slug, "running", f"answering clarification for {mid}",
-            step={"key": key, "kind": "clarify", "ticket": mid, "role": "client-pm", "model": "opus",
-                  "effort": "high", "attempt": rnd, "started": started},
-        )
-        claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
+        _write_state(fdir, slug, "running", f"answering clarification for {mid}", step={
+            "key": key, "kind": "clarify", "ticket": mid, "role": "client-pm", "model": "opus",
+            "effort": "high", "attempt": rnd, "started": started})
         ok, out, figures = _run_claude(
-            claude_bin, _clarify_prompt(repo, m), "opus", "high", repo, a.step_timeout_s,
-            write=[str(handoff_dir(repo) / ANSWERS_FILE), str(repo / SPEC_PATH)],
-        )
+            _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude"), _clarify_prompt(repo, m), "opus", "high", repo,
+            a.step_timeout_s, write=[str(handoff_dir(repo) / ANSWERS_FILE), str(repo / SPEC_PATH)])
         guard()
-        _append_jsonl(fdir / "runs.jsonl", {
-            "key": key, "ticket": mid, "role": "client-pm", "backend": "claude", "model": "opus",
-            "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
-            "outcome": "progressed" if ok else "failed", **figures,
-        })
+        _append_jsonl(fdir / "runs.jsonl", {"key": key, "ticket": mid, "role": "client-pm", "backend": "claude",
+            "model": "opus", "effort": "high", "attempt": rnd, "start": started, "end": time.time(),
+            "outcome": "progressed" if ok else "failed", **figures})
         if not ok:
             _write_state(fdir, slug, "stopped", f"clarification failed for {mid}", failures=1)
             _notify(fdir, slug, "step-failed", f"{key}: {out[:160]}")
             return "failed"
-        ans_raw = read_own(handoff_dir(repo) / ANSWERS_FILE, limit=4 << 20)
-        answers_text = ans_raw.decode("utf-8", errors="replace") if ans_raw else ""
+        answers_text = (read_own(handoff_dir(repo) / ANSWERS_FILE, limit=4 << 20) or b"").decode("utf-8", errors="replace")
         if not answers_text.strip():
             _write_state(fdir, slug, "stopped", f"clarification did not write {HANDOFF_DIR}/{ANSWERS_FILE}: {out[:200]}", failures=1)
             return "failed"
@@ -1072,8 +1070,8 @@ def _step_once(
             git(repo, "add", *changed)
             git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec clarification", "-m", f"Factory-Spec-Clarification: {mid}")
         spec_file = repo / SPEC_PATH
-        reqs = extract_requirements(spec_file.read_text(encoding="utf-8")) if spec_file.is_file() else None
-        next_state = "ready-for-engineering" if spec_file.is_file() else "research"
+        reqs, next_state = ((extract_requirements(spec_file.read_text(encoding="utf-8")), "ready-for-engineering")
+                            if spec_file.is_file() else (None, "research"))
         store.record_answers(answers_text, requirements=reqs, baseline=snapshot_baseline(repo), next_state=next_state)
         return "continue"
 

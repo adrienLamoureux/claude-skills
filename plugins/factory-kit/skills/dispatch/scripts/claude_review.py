@@ -1,5 +1,8 @@
 """Claude Code reviews each batch of contractor commits, and each round once at its end.
 
+Before the final review a script applies the code rules to a delivery, and sends a broken one back without a session.
+After a verdict that leaves the round as it was, the next final review is only of the commits since the last one.
+
 A review is one sealed session that writes nothing, over a fresh copy of HEAD and the diff of two commits: it is shown
 no hidden check, verdict, check report or word of the contractor. Its answer is saved under those commits before the
 record says anything, so a finished review is never repeated. The record is `claude_reviews` of the milestone (counts,
@@ -196,13 +199,25 @@ def _answer(ctx: Ctx, m: dict, saved: Path, base: str) -> object:
 # ---- What is written down ------------------------------------------------------------------------
 
 
+def _start(m: Mapping[str, object]) -> str:
+    """The commit from which a milestone's code is new."""
+    return ratchets.quality_base(m) or EMPTY_TREE
+
+
+def _covers(m: Mapping[str, object], kind: str, base: str) -> List[str]:
+    """The line of a final review that did not start where the milestone's code did."""
+    if kind == "final" and base != _start(m):
+        return ["- covers: only the commits since the last final review of this round"]
+    return []
+
+
 def _page(ctx: Ctx, m: dict, kind: str, base: str, head: str, findings: List[dict]) -> str:
     cfg = ctx.policy["less_agy"]
     which = f"batch {m['orders']['batch']}" if kind == "batch" else "final"
     groups = [(title, [f for f in findings if f["level"] == level]) for level, title in LEVELS]
     must = sum(f["level"] == "must-fix" for f in findings)
     lines = [f"# Review by Claude Code: {m['id']} round {m['round']}, {which}", "",
-             f"- commits: {base[:7]}..{head[:7]}",
+             f"- commits: {base[:7]}..{head[:7]}", *_covers(m, kind, base),
              f"- by: Claude Code ({cfg['review_model']}, {cfg['review_effort']}), "
              "in a session that did not write this code",
              f"- must fix: {must}, smaller: {len(findings) - must}", "",
@@ -224,29 +239,41 @@ def _verdicts(m: Mapping[str, object]) -> int:
     return len(m.get("history") or [])
 
 
+def _written(ctx: Ctx, m: dict, page: str, record: dict) -> None:
+    """The page, under its two commits and in .handoff/, then the record of this round; one that asks for a fix also
+    sends the milestone back."""
+    path = _path(ctx.repo, m, record["kind"], record["base"], record["head"], ".md")
+    handoff.atomic_write_text(path, page)
+    handoff.atomic_write_text(handoff.handoff_dir(ctx.repo) / less_agy.REVIEW_FILE, page)
+    mine = {"round": m["round"], "verdicts": _verdicts(m), "orders": _batch_key(m), "t": time.time()}
+    m["claude_reviews"] = [*(m.get("claude_reviews") or []), {**record, **mine}]
+    ctx.guard()
+    if record["fix"]:
+        ctx.store.mark_state("orders-done")  # one save for the record and the way back: a stop cannot part them
+    else:
+        ctx.store.save()
+
+
+def _reviewed(m: Mapping[str, object], kind: str, base: str, head: str) -> bool:
+    """Whether a record already is this review of base..HEAD. A script's check of the rules is none: `allow` can clear
+    its finding without a commit. A batch review is the final one only of a whole milestone, never of the new commits."""
+    none = ("rules", "batch") if kind == "final" and base != _start(m) else ("rules",)
+    return any((r["base"], r["head"]) == (base, head) and r["kind"] not in none for r in m.get("claude_reviews") or [])
+
+
 def _review(ctx: Ctx, m: dict, kind: str, base: str) -> object:
     """Review base..HEAD and record it: "" when recorded or already reviewed, "continue" when a final review sends the
     milestone back to AGY, "interrupted" or a hold."""
     head = handoff.git_head(ctx.repo)
-    reviews = m.get("claude_reviews") or []
-    if any((r["base"], r["head"]) == (base, head) for r in reviews):
+    if _reviewed(m, kind, base, head):
         return ""
     found = _answer(ctx, m, _path(ctx.repo, m, kind, base, head, ".answer.md"), base)
     if not isinstance(found, list):
         return found
-    page = _page(ctx, m, kind, base, head, found)
-    handoff.atomic_write_text(_path(ctx.repo, m, kind, base, head, ".md"), page)
-    handoff.atomic_write_text(handoff.handoff_dir(ctx.repo) / less_agy.REVIEW_FILE, page)
     must = sum(f["level"] == "must-fix" for f in found)
     fix = "asked" if kind == "final" and must else ""
-    m["claude_reviews"] = [*reviews, {
-        "kind": kind, "round": m["round"], "verdicts": _verdicts(m), "orders": _batch_key(m), "base": base,
-        "head": head, "must_fix": must, "smaller": len(found) - must, "fix": fix, "t": time.time()}]
-    ctx.guard()
-    if fix:
-        ctx.store.mark_state("orders-done")  # one save for the record and the way back: a stop cannot part them
-    else:
-        ctx.store.save()
+    _written(ctx, m, _page(ctx, m, kind, base, head, found),
+             {"kind": kind, "base": base, "head": head, "must_fix": must, "smaller": len(found) - must, "fix": fix})
     ctx.notify(NOTICE, f"{m['id']}: Claude Code reviewed {base[:7]}..{head[:7]}: {must} must fix, "
                        f"{len(found) - must} smaller")
     return "continue" if fix else ""
@@ -260,24 +287,72 @@ def batch(ctx: Ctx, m: dict) -> object:
     return _review(ctx, m, "batch", base)
 
 
+def _of_this_round(m: Mapping[str, object], kind: str) -> List[dict]:
+    """The records of one kind made since the last verdict."""
+    mine = (kind, m["round"], _verdicts(m))
+    return [r for r in m.get("claude_reviews") or [] if (r["kind"], r["round"], r["verdicts"]) == mine]
+
+
+def _answered(ctx: Ctx, m: dict) -> None:
+    """The delivery at hand answers what a record of this round asked to have fixed."""
+    for kind, what in (("final", "the final review"), ("rules", "the check of the code rules")):
+        for record in [r for r in _of_this_round(m, kind) if r["fix"] == "asked"]:
+            record["fix"] = "done"
+            ctx.guard()
+            ctx.store.save()
+            did = "has answered" if handoff.git_head(ctx.repo) != record["head"] else "changed nothing after"
+            log = _path(ctx.repo, m, kind, record["base"], record["head"], ".md")
+            ctx.notify(NOTICE, f"{m['id']}: AGY {did} {what} of {record['head'][:7]}: {log}")
+
+
+def _rules_page(m: Mapping[str, object], base: str, head: str, found: List[str]) -> str:
+    """The findings of the script, under the heading of a final review: Engineering fixes them the same way."""
+    told = [f"{n}. {_one_line(text, 'finding')}" for n, text in enumerate(found[:MAX_FINDINGS], 1)]
+    rest = len(found) - len(told)
+    lines = [f"# Review by Claude Code: {m['id']} round {m['round']}, final (code rules, by script)", "",
+             f"- commits: {base[:7]}..{head[:7]}",
+             "- by: a script that applies the product's code rules",
+             f"- must fix: {len(found)}, smaller: 0", "",
+             "A script found these. Every one is fixed before you deliver.", "",
+             "## Must fix", *told, *([f"Not listed: {rest} more, judged by the same rules."] if rest else []), "",
+             "## Smaller", "none"]
+    return "\n".join(lines) + "\n"
+
+
+def _send_back(ctx: Ctx, m: dict, found: List[str]) -> str:
+    """Broken code rules send a delivery back before anyone reviews it, once per round and verdict: "continue". A
+    second time it goes to the checks, which judge it: ""."""
+    if _of_this_round(m, "rules"):
+        return ""
+    base, head = _start(m), handoff.git_head(ctx.repo)
+    _written(ctx, m, _rules_page(m, base, head, found),
+             {"kind": "rules", "base": base, "head": head, "must_fix": len(found), "smaller": 0, "fix": "asked"})
+    ctx.notify(NOTICE, f"{m['id']}: {len(found)} code rule findings in {base[:7]}..{head[:7]}, sent back by script")
+    return "continue"
+
+
+def _due(ctx: Ctx, m: dict) -> object:
+    """The final review this delivery still needs: of the whole milestone, or, after a verdict that left the round as it
+    was, only of what came since the last one."""
+    last = next((r for r in reversed(m.get("claude_reviews") or [])
+                 if (r["kind"], r["round"]) == ("final", m["round"]) and r["verdicts"] >= 0), None)  # -1: reopened
+    if last is None:
+        return _review(ctx, m, "final", _start(m))
+    if last["verdicts"] == _verdicts(m) or last["head"] == handoff.git_head(ctx.repo):
+        return ""
+    grown = handoff.run_git(ctx.repo, "merge-base", "--is-ancestor", last["head"], "HEAD").returncode == 0
+    return _review(ctx, m, "final", last["head"] if grown else _start(m))
+
+
 def final(ctx: Ctx, m: dict) -> object:
     """Before a delivery is judged: what `batch` returns, or "continue" when the milestone went back to orders-done.
-    Once per round; the delivery that answers it goes to the checks."""
+    At most one review for each verdict; the delivery that answers it goes to the checks."""
     # the checks reject a tree with changes; should their suite clean it, the dispatcher asks again before it accepts
     if not ctx.policy["claude_reviews_on"] or handoff.git_changed(ctx.repo):
         return ""
-    record = next((r for r in m.get("claude_reviews") or []
-                   if (r["kind"], r["verdicts"]) == ("final", _verdicts(m))), None)
-    if record is None:
-        return _review(ctx, m, "final", ratchets.quality_base(m) or EMPTY_TREE)
-    if record["fix"] == "asked":
-        record["fix"] = "done"
-        ctx.guard()
-        ctx.store.save()
-        did = "has answered" if handoff.git_head(ctx.repo) != record["head"] else "changed nothing after"
-        log = _path(ctx.repo, m, "final", record["base"], record["head"], ".md")
-        ctx.notify(NOTICE, f"{m['id']}: AGY {did} the final review of {record['head'][:7]}: {log}")
-    return ""
+    _answered(ctx, m)
+    rules = ratchets.check_ratchets(ctx.repo, ratchets.quality_base(m), m.get("quality_exceptions", ()))
+    return _due(ctx, m) if rules.ok else _send_back(ctx, m, rules.violations)
 
 
 def batch_reviewed(m: Mapping[str, object]) -> bool:

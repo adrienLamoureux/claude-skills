@@ -1,7 +1,7 @@
 """The Client's two commands about the code rules: excuse findings, or set a product's `.quality.json`.
 
 Both refuse while a dispatcher holds the repo: its record check would stop it. factory_tool.py adds them to its command
-line. Standard library only, Python 3.9+.
+line. `verify`'s printed summary is here too. Standard library only, Python 3.9+.
 """
 from __future__ import annotations
 
@@ -45,6 +45,33 @@ def print_ratchets(ratchet: Mapping[str, Any]) -> None:
         print("warnings:")
         for line in ratchet["warnings"]:
             print(f"  - {line}")
+
+
+def _print_listed(title: str, lines: Sequence[str]) -> None:
+    print(f"{title}:")
+    for line in lines:
+        print(f"  - {line}")
+
+
+def print_verify(summary: Mapping[str, Any]) -> None:
+    """A whole verify summary, as `verify` prints it."""
+    status = "PASS" if summary["ok"] else "FAIL"
+    print(f"verify {summary['milestone']} round {summary['round']}: {status}")
+    if summary["tamper"]:
+        _print_listed("tamper", summary["tamper"])
+    if summary["package_issues"]:
+        _print_listed("package.json", summary["package_issues"])
+    if summary["app_error"]:
+        print(f"app.json: {summary['app_error']}")
+    print_ratchets(summary["ratchets"])
+    suite = summary["suite"]
+    if not suite["ok"]:
+        _print_listed("suite", suite["lines"])
+    sc = summary["scenarios"]
+    print(f"scenarios: {len(sc['passed'])} passed")
+    if sc["failed_lines"]:
+        for line in sc["failed_lines"]:
+            print(f"  {line}")
 
 
 def free_repo(path: str) -> Path:

@@ -43,7 +43,7 @@ DEPENDENCY_DIRS = ("node_modules", ".venv", "venv")
 FILE_MODES = {b"100644": 0o644, b"100755": 0o755}
 AUTHOR_NAME, AUTHOR_EMAIL = "factory-kit contractor", "contractor@factory-kit.local"
 TEMP_PREFIX = ".factory-write-"  # of the temp files of a write: what is left under this name is the script's own
-VIBE_SETTING_FILES = ("config.toml", "trusted_folders.toml", ".env", "AGENTS.md")
+VIBE_SETTING_FILES = ("config.toml", "trusted_folders.toml", ".env", "AGENTS.md", "hooks.toml")
 VIBE_SETTING_DIRS = ("agents", "skills", "plugins", "hooks", "prompts", "tools", "config.d")
 HIDDEN_ROOTS = ("/Users", "/private/tmp", "/System/Volumes/Data/Users", "/System/Volumes/Data/private/tmp")
 

@@ -14,8 +14,10 @@ from typing import Any, Callable, Dict, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import autonomy
 import staffing
-from handoff import HandoffError, MilestoneStore, git_changed, git_head, read_own
+from handoff import HandoffError, MilestoneStore, atomic_write_text, git_changed, git_head, read_own
+from launchd_common import logs_dir
 from quality_cmds import free_repo
 
 UI_STACKS = ("react", "web")
@@ -120,14 +122,35 @@ def _faults(path: str, repo: Path) -> str:
     return text
 
 
+def _keep(repo: Path, m: Mapping[str, object], text: str) -> Path:
+    """Save the smaller faults of a passed review beside the other reviews."""
+    head = str(m["last_verify"]["head"])
+    path = logs_dir(repo) / "reviews" / f"{m['id']}-screen-r{m['round']}-{head[:8]}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, text)
+    return path
+
+
+def _passed(store: MilestoneStore, a: argparse.Namespace) -> None:
+    """Record a pass; with `--smaller` its faults are kept and the pass is logged."""
+    m = store.current()
+    summary = _summary(a.summary)
+    kept = None if a.smaller is None else _keep(store.repo, m, _faults(a.smaller, store.repo))
+    _write(store, "passed", summary)
+    if kept:
+        autonomy.did(store.repo, m, "screen-pass", smaller=str(kept))
+    print(f"screen review of {m['id']} round {m['round']} ({str(m['last_verify']['head'])[:7]}) recorded: passed")
+
+
 def cmd_screen_review(a: argparse.Namespace) -> int:
     """Record the review of the delivered commit: passed, or rejected with only the faults it found."""
     repo = free_repo(a.repo)
     store = MilestoneStore(repo)
     m = _reviewable(store)
+    if a.faults is not None and a.smaller is not None:
+        raise HandoffError("--smaller goes with --pass only; with --faults, write every fault in that file")
     if a.faults is None:
-        _write(store, "passed", _summary(a.summary))
-        print(f"screen review of {m['id']} round {m['round']} ({str(m['last_verify']['head'])[:7]}) recorded: passed")
+        _passed(store, a)
     else:
         verdict = [f"# Client Verdict — {m['id']} (round {m['round']})", "", "**Status:** REJECTED", "",
                    "## Screen review", _faults(a.faults, repo)]
@@ -143,4 +166,5 @@ def add_parsers(sub: Any) -> None:
     result = review.add_mutually_exclusive_group(required=True)
     result.add_argument("--pass", dest="summary", metavar="SUMMARY")
     result.add_argument("--faults", metavar="FILE")
+    review.add_argument("--smaller", metavar="FILE", help="with --pass: faults that do not block, kept and logged")
     review.set_defaults(fn=cmd_screen_review)

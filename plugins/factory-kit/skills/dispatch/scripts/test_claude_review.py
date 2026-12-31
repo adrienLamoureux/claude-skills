@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agy_jobs
 import claude_review
 import dispatcher
+import factory_tool
 import handoff
 import staffing
 import test_contractor as tc
@@ -37,6 +38,10 @@ def _answer(*findings: dict) -> dict:
 MUST = {"level": "must-fix", "file": "app.py", "line": 1, "problem": "R1 has\nno test.", "right_when": "a test fails"}
 SMALL = dict(MUST, level="smaller", line=0, problem="A name.")
 DELIVER = {"files": {".handoff/delivery.md": "# Delivery\n"}, "milestone_state": "delivered"}
+BRANCHY = "def pick(x):\n" + "".join(f"    if x == {n}:\n        return {n}\n" for n in range(12)) + "    return -1\n"
+NEEDS_FIX = "import os, sys\nsys.exit(0 if os.path.exists(os.path.join(os.environ['FACTORY_REPO'], 'fixed.py')) else 1)\n"
+SINCE = "- covers: only the commits since the last final review of this round\n"
+RULES_PAGE = "# Review by Claude Code: m1 round 1, final (code rules, by script)\n\n- commits: "
 
 
 def _prompt(call: dict) -> str:
@@ -178,6 +183,8 @@ class Final(_Reviews):
         self.assertTrue(_prompt(p.calls("agy")[1]).startswith("Deliver milestone m1"))  # no fix of the old round
         self.assertEqual((p.milestone()["state"], len(_sessions(p))), ("accepted", 2))
         self.assertEqual(_records(p), [("final", 1, "asked"), ("final", 1, "")])
+        self.assertIn('- "app.py"', _prompt(_sessions(p)[1]))  # a full review
+        self.assertNotIn(SINCE, p.text(".handoff/claude-review.md"))
 
     def test_a_change_the_checks_do_not_see_does_not_skip_the_review(self) -> None:
         p = self.reviewing(contractor=False)
@@ -251,6 +258,84 @@ class Final(_Reviews):
         self.assertIn("--safe-mode", argv)
         self.assertEqual([argv[argv.index(o) + 1] for o in ("--model", "--effort")], ["sonnet", "high"])
         self.assertFalse((p.repo.parent / "one.logs/contractor/copy").exists())
+
+
+class Rules(_Reviews):
+    def sent_back(self) -> tc._Product:
+        """A delivery that breaks the code rules, once AGY has marked it delivered."""
+        p = self.reviewing(contractor=False)
+        scenario = td._delivery()
+        scenario["agy"]["files"]["app.py"] = BRANCHY
+        p.scenario({**scenario, "review": _answer()})
+        self.assertEqual(p.run("--max-steps", "4"), 0)
+        self.assertEqual((p.milestone()["state"], p.milestone()["round"]), ("orders-done", 1))
+        self.assertEqual((_records(p), _sessions(p)), ([("rules", 1, "asked")], []))
+        return p
+
+    def test_broken_rules_go_back_before_any_review_and_then_to_the_checks(self) -> None:
+        p = self.sent_back()
+        page = p.text(".handoff/claude-review.md")
+        self.assertTrue(page.startswith(RULES_PAGE), page)
+        self.assertIn("## Must fix\n1. ", page)
+        self.assertIn("app.py", page)
+        self.assertEqual(p.run("--max-steps", "2"), 0)  # AGY mends nothing: the checks judge the delivery
+        self.assertTrue(_prompt(p.calls("agy")[1]).startswith("Fix the findings of the final review of milestone m1"))
+        self.assertEqual((p.milestone()["state"], p.milestone()["round"]), ("rejected", 2))
+        self.assertEqual((_records(p), _sessions(p)), ([("rules", 1, "done")], []))
+        self.assertIn("answered the check of the code rules of ", p.text(".factory/notify.log"))
+
+    def test_a_finding_allowed_without_a_commit_is_reviewed(self) -> None:
+        p = self.sent_back()
+        self.assertEqual(factory_tool.main(["allow", str(p.repo), "--present", "--reason", "fine here"]), 0)
+        handoff.MilestoneStore(p.repo).mark_state("delivered")  # of the two commits the script looked at
+        self.assertEqual(p.run(), 0)
+        self.assertEqual((p.milestone()["state"], len(_sessions(p))), ("accepted", 1))
+        self.assertEqual(_records(p), [("rules", 1, "done"), ("final", 1, "")])
+
+
+class AfterAVerdict(_Reviews):
+    def test_a_batch_review_of_the_new_commits_is_not_the_final_one(self) -> None:
+        p = self.reviewing()
+        store = handoff.MilestoneStore(p.repo)
+        store.current()["max_rounds"] = 1
+        store.save()
+        delivery = td._delivery(NEEDS_FIX)
+        order = tc._order(allow=("fixed.py",), proof='python3 -c "import fixed"')
+        ordered = {"files": {".handoff/work-orders/01-fix.json": order}, "milestone_state": "orders-ready"}
+        calls = [delivery["agy"], ordered, DELIVER, DELIVER]  # AGY commits nothing after its first delivery
+        p.scenario({**delivery, "agy_calls": calls, "review": _answer()})
+        p.run()
+        self.assertEqual((p.milestone()["state"], len(_sessions(p))), ("needs-user", 1))
+        self.assertEqual(factory_tool.main(["answer", str(p.repo), "--text", "go on"]), 0)
+        p.scenario({**delivery, "agy_calls": calls, "vibe": tc._build("FIXED = 1\n", "fixed.py"),
+                    "review": _answer(MUST)})
+        self.assertEqual(p.run(), 0)
+        self.assertEqual((p.milestone()["state"], len(_sessions(p))), ("accepted", 3))
+        self.assertEqual(_records(p), [("final", 1, ""), ("batch", 1, ""), ("final", 1, "done")])
+        self.assertTrue(_prompt(p.calls("agy")[3]).startswith("Fix the findings of the final review of milestone m1"))
+
+    def test_a_review_in_the_same_round_covers_only_the_new_commits(self) -> None:
+        for rewritten in (False, True):
+            with self.subTest(rewritten=rewritten):
+                p = self.reviewing(contractor=False)
+                store = handoff.MilestoneStore(p.repo)
+                store.current()["max_rounds"] = 1
+                store.save()
+                p.scenario({**td._delivery(NEEDS_FIX), "review": _answer()})
+                p.run()
+                self.assertEqual((p.milestone()["state"], len(_sessions(p))), ("needs-user", 1))
+                if rewritten:  # the reviewed commit is no longer part of HEAD
+                    handoff.git(p.repo, *factory_tool.GIT_ID, "commit", "-q", "--amend", "-m", "rewritten")
+                p.put("fixed.py", "FIXED = 1\n")
+                p.commit()
+                self.assertEqual(factory_tool.main(["deliver", str(p.repo), "--on-word", "check it again"]), 0)
+                self.assertEqual(p.run(), 0)
+                self.assertEqual((p.milestone()["state"], len(_sessions(p))), ("accepted", 2))
+                prompt = _prompt(_sessions(p)[1])
+                self.assertIn('- "fixed.py"', prompt)
+                self.assertEqual('- "app.py"' in prompt, rewritten)
+                page = p.text(".handoff/claude-review.md")
+                self.assertEqual(SINCE in page, not rewritten)
 
 
 if __name__ == "__main__":
