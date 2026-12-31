@@ -27,6 +27,7 @@ import handoff
 import hold
 import kept_files
 import order_commit
+import order_judge
 import order_rules
 import order_sessions
 import proof_repair
@@ -34,6 +35,7 @@ import proof_run
 import proof_work
 import ratchets
 import returned_orders
+import rule_fix
 import staffing
 import work_orders
 from order_commit import CHANGED, Stuck
@@ -46,8 +48,6 @@ BACKUP_MISSING = "The claude program was not found, so Claude Code was not start
 # Only these fixed words, a count or an exit code reach a note, the logs or an unmarked prompt. What the contractor
 # wrote, printed or named goes under work_orders.WORDS_HEADING.
 IMPOSSIBLE = "the contractor says the order cannot be done as written, so nothing of it was kept"
-UNCHECKED = "what the contractor wrote could not be checked"
-UNJUDGED = (handoff.HandoffError, ratchets.RulesError, OSError, ValueError)  # what keeps it from being judged
 MAX_ANSWER = 2000  # characters of its answer kept next to why a build, test or fix failed
 UNFIT = "the new tests do not fail as tests of missing code must"
 PROOF_FAILED = "the proof failed"
@@ -208,52 +208,6 @@ def _close(ctx: Ctx, m: dict) -> object:
 # ---- One attempt ---------------------------------------------------------------------------------
 
 
-def _code_rules(ctx: Ctx, m: dict, order: work_orders.Order, changes: box.Changes) -> Tuple[List[str], List[str]]:
-    """(why in our words, the findings) of the code rules; an order that answers with text is not judged."""
-    found = [] if order.kind in work_orders.READ_ONLY else ratchets.check_changes(ctx.repo, m, changes)
-    return [f"{len(found)} code rule(s) were broken"] * bool(found), found
-
-
-class _Unread(list):
-    """Why what the worker wrote could not be read at all: `_judge` then looks at nothing else."""
-
-
-def _collect(a: Attempt, before: Dict[str, str]) -> Tuple[box.Changes, List[str]]:
-    """(what the worker changed in its copy, the breaches that shows)."""
-    try:
-        return box.collect(a.here.copy, before)
-    except UNJUDGED as exc:
-        return {}, _Unread([str(exc)])
-
-
-def _breaches(ctx: Ctx, m: dict, order: work_orders.Order, changes: box.Changes) -> List[str]:
-    """The rules of the work order that `changes` break, and what git would not take from the contractor."""
-    tracked = {p for p in box.git_text(ctx.repo, "ls-files", "-z").split("\0") if p}
-    baseline = set((m.get("baseline") or {}).get("files") or {})
-    problems = work_orders.check_changes(order, changes, baseline_tests=baseline, tracked=tracked)
-    if order.kind not in work_orders.READ_ONLY:  # raises also for a path that goes through a linked folder
-        problems += [f"ignored by git: {path}" for path in box.ignored(ctx.repo, sorted(changes))]
-        problems += [f"a file git does not track is already there: {path}"
-                     for path in box.taken(ctx.repo, changes)]
-    return problems
-
-
-def _judge(a: Attempt, changes: box.Changes, problems: List[str], answer: str) -> Tuple[List[str], List[str]]:
-    """(why the attempt fails in our words, the same in detail). The detail names what the contractor chose."""
-    if isinstance(problems, _Unread):
-        return [UNCHECKED], list(problems)
-    ctx, order = a.ctx, a.order
-    try:
-        problems += _breaches(ctx, a.m, order, changes)
-        broken, found = _code_rules(ctx, a.m, order, changes)
-    except UNJUDGED as exc:
-        return [UNCHECKED], [str(exc)]
-    reasons = [f"{len(problems)} rule(s) of the work order were broken"] if problems else []
-    if order.kind in work_orders.READ_ONLY and not answer.strip():
-        reasons.append(f"the {order.kind} returned no text")
-    return reasons + broken, problems + found
-
-
 def _prove(ctx: Ctx, order: work_orders.Order, here: box.Box, changes: box.Changes) -> Tuple[List[str], List[str]]:
     """(why in our words, what was printed): both empty when the proof passes, or for `test-first` when its tests
     fail as they must."""
@@ -284,8 +238,7 @@ def _to_tell(answer: str, detail: List[str], review: bool) -> str:
 
 
 def _work(a: Attempt) -> Tuple[str, List[str], str, dict]:
-    """The copy, the prompt, the locks and the worker's session: (how the step ends without judging it, or ""; the
-    limit the run broke; its answer; its figures)."""
+    """The copy, the prompt and the first session, with what `_session` returns."""
     ctx, here, kind = a.ctx, a.here, a.order.kind
     review = kind in work_orders.READ_ONLY
     a.head = handoff.git_head(ctx.repo)
@@ -298,6 +251,14 @@ def _work(a: Attempt) -> Tuple[str, List[str], str, dict]:
     extra += returned_orders.section(ctx, a.m, a.item)
     extra += kept_files.restore(a)
     prompt = work_orders.contractor_prompt(a.order, sorted(a.before), earlier, diff, rules, extra)
+    return _session(a, prompt)
+
+
+def _session(a: Attempt, prompt: str) -> Tuple[str, List[str], str, dict]:
+    """The locks and one session of the worker in the copy as it is: (how the step ends without judging it, or ""; the
+    limit the run broke; its answer; its figures)."""
+    ctx, here, kind = a.ctx, a.here, a.order.kind
+    review = kind in work_orders.READ_ONLY
     handoff.atomic_write_text(here.prompt, prompt)
     backup = a.item["by"] == "claude"
     try:
@@ -323,7 +284,7 @@ def _stand_in(a: Attempt, prompt: str, supervisor: List[str]) -> Tuple[str, List
     ok, answer, figures = order_sessions.claude_session(ctx, a.here, prompt, a.order.kind, a.program, supervisor)
     if ctx.stop():
         return _give_back(ctx, a.item), [], "", {}
-    if not ok:  # its error text is its own words
+    if not ok and ctx.left is None:  # its error text is its own words; a second session ends nothing
         return _finish(ctx, a.m, a.item, [BACKUP_FAILED], a.started, figures, answer, final=True), [], "", {}
     return "", [], answer, figures
 
@@ -366,7 +327,7 @@ def _deliver(a: Attempt, before: Dict[str, str], reasons: List[str], answer: str
     """Judge what the worker did, prove it, commit it and record the attempt."""
     ctx, m, item = a.ctx, a.m, a.item
     review = a.order.kind in work_orders.READ_ONLY
-    changes, problems = ({}, []) if reasons else _collect(a, before)
+    changes, problems = ({}, []) if reasons else order_judge.collect(a, before)
     repair, refusal = _repair(a, changes, problems, answer)
     if repair == proof_repair.INTERRUPTED:
         return _give_back(ctx, item)
@@ -375,7 +336,7 @@ def _deliver(a: Attempt, before: Dict[str, str], reasons: List[str], answer: str
         return _finish(ctx, m, item, [IMPOSSIBLE], a.started, figures, blocked, final=True)
     detail: List[str] = []
     if not reasons:
-        reasons, detail = _judge(a, changes, problems, answer)
+        reasons, detail = order_judge.judge(a, changes, problems, answer)
     landed = _land(a, changes, reasons, detail)
     if landed is None:
         return _give_back(ctx, item)
@@ -389,6 +350,8 @@ def _deliver(a: Attempt, before: Dict[str, str], reasons: List[str], answer: str
 def _run_order(ctx: Ctx, m: dict, item: dict, order: work_orders.Order, here: box.Box, program: str) -> str:
     a = Attempt(ctx, m, item, order, here, program, time.time())
     ended, reasons, answer, figures = _work(a)
+    if not ended:
+        ended, reasons, answer, figures = rule_fix.again(a, (reasons, answer, figures), _session)
     return ended or _deliver(a, a.before, reasons, answer, figures)
 
 

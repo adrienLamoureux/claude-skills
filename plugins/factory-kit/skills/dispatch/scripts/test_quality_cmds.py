@@ -232,7 +232,7 @@ class ContractorTests(_Case):
         self.assertEqual(p.run("--max-steps", "1"), 0)
         item = p.items()[0]
         self.assertEqual((item["status"], item["attempts"], item["note"]), ("returned", 2, "1 code rule(s) were broken"))
-        first, second = (call["prompt"] for call in p.calls("vibe"))
+        first, _, second, _ = (call["prompt"] for call in p.calls("vibe"))  # each try has its second session
         for line in (*code_rules.prompt_lines()[:2], "Import only downwards: pages to atoms."):
             self.assertIn(f"- {line}", first)
         self.assertNotIn("function-length", first)

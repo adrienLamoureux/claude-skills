@@ -1,5 +1,5 @@
 """What AGY leaves to others in a milestone: the brief's section that says so, the limit on its week, and whether it
-owes an answer to a final review.
+owes an answer to a final review or to the code rules checked before one.
 
 The section is always the last one of .handoff/brief.md and names only what is switched on; with nothing on, the brief
 is as the Client wrote it. Standard library only, Python 3.9+.
@@ -23,9 +23,9 @@ LEAD = "This goes before what the contract above says about reviews and building
 # (the switch, only while the contractor is on too, the line of the section)
 BULLETS = (
     ("claude_reviews_on", False,
-     "- **Reviews: Claude Code.** It reviews each batch of contractor commits, and the whole milestone once per round "
-     f"after you mark it delivered. Findings: `.handoff/{REVIEW_FILE}`. Launch no auditor of your own for a batch audit "
-     "or a pre-delivery side review."),
+     "- **Reviews: Claude Code.** It reviews each batch of contractor commits, and the milestone after you mark it "
+     f"delivered (after a rejection in the same round, only the new commits). Findings: `.handoff/{REVIEW_FILE}`. "
+     "Launch no auditor of your own for a batch audit or a pre-delivery side review."),
     ("claude_orders_on", True,
      "- **Failed orders: Claude Code.** It builds an order the contractor failed when that order says "
      '`"critical": false`. Every other failed order is yours.'),
@@ -88,14 +88,13 @@ def over_limit(runs: List[dict], mid: str, policy: dict) -> str:
 
 
 def to_fix(m: Mapping[str, object]) -> bool:
-    """AGY owes an answer to a final review (record: contract C4): the last record is `final` with fix "asked", of this
-    round (its number and the verdicts before it, so not that of before a reopen), and no batch of work orders was
-    opened since."""
+    """AGY owes an answer to a final review (record: contract C4): the last record is `final`, or `rules` (the code
+    rules checked by script before a review), with fix "asked", of this round (its number and the verdicts before it, so
+    not that of before a reopen), and no batch of work orders was opened since."""
     reviews = m.get("claude_reviews")
     if not (isinstance(reviews, list) and reviews and isinstance(reviews[-1], dict)):
         return False
     orders = m.get("orders")
     batch = [orders.get("round"), orders.get("batch")] if isinstance(orders, dict) else []
-    owed = {"kind": "final", "fix": "asked", "round": m.get("round"), "verdicts": len(m.get("history") or []),
-            "orders": batch}
-    return all(reviews[-1].get(key) == value for key, value in owed.items())
+    owed = {"fix": "asked", "round": m.get("round"), "verdicts": len(m.get("history") or []), "orders": batch}
+    return reviews[-1].get("kind") in ("final", "rules") and all(reviews[-1].get(k) == v for k, v in owed.items())

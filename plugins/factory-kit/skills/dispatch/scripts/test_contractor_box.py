@@ -516,7 +516,7 @@ class SeatbeltTests(_Home):
         inside = [str(self.box.copy / "a.py"), str(self.box.out / "o")]
         own = self.home / ".vibe/factory-kit"
         tokens = str(self.secrets[3])  # Vibe must be able to save a renewed sign-in, there and only there
-        refused = [str(d / n) for d in (own, own.parent) for n in ("config.toml", ".env", "hooks")]
+        refused = [str(d / n) for d in (own, own.parent) for n in ("config.toml", ".env", "hooks", "hooks.toml")]
         refused += [str(own.parent / "oidc_tokens.json"), str(self.secrets[2]), str(self.home / "Library/Keychains/new")]
         refused += [str(self.repo / "b"), str(self.root / "elsewhere")]
         spec = {"read": [*(s for s in map(str, self.secrets) if s != tokens), str(self.box.copy / "out-link"), tokens, inside[0]],

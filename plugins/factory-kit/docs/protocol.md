@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.9.0)
+# `.handoff/` Protocol (`factory-kit` 1.10.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -15,7 +15,7 @@
 
 **The screen review is required** for a product whose stack has `react` or `web`, unless `screen_review` is `false` for it in `staffing.json`. A delivery that passes the script checks without one is not accepted: the run writes state `stopped` and notifies `screen-review` once per round and commit: `<mid> round <n> passed the script checks and waits for a screen review of <sha7> by Claude Code (verify skill, step 3)`. The milestone stays `delivered` and no failure is counted. A failing delivery is rejected without a review.
 
-`factory_tool.py screen-review <repo> (--pass SUMMARY | --faults FILE)` records it. `--pass` takes one line of at most 200 characters. `--faults` takes at most 16 KB of UTF-8 text that does not name the hidden checks, and rejects the milestone with only those faults. It exits 2 and writes nothing when refused (a dispatcher holds the repo, not `delivered`, a dirty tree, no passing verify of this commit and round, or no review needed). The record is `screen_review` of the milestone in `.factory/record.json`: `{"round", "head", "state": "asked" | "passed", "summary", "t"}`.
+`factory_tool.py screen-review <repo> (--pass SUMMARY [--smaller FILE] | --faults FILE)` records it. `--smaller` (faults that do not block; checked like a faults file) is kept as `<repo>.logs/reviews/<mid>-screen-r<round>-<head8>.md` and logged as `screen-pass` ("Autonomy"). `--pass` takes one line of at most 200 characters. `--faults` takes at most 16 KB of UTF-8 text that does not name the hidden checks, and rejects the milestone with only those faults. It exits 2 and writes nothing when refused (a dispatcher holds the repo, not `delivered`, a dirty tree, no passing verify of this commit and round, or no review needed). The record is `screen_review` of the milestone in `.factory/record.json`: `{"round", "head", "state": "asked" | "passed", "summary", "t"}`.
 
 ## Files
 
@@ -49,12 +49,15 @@
 | `.handoff/design-review.md` | Script (a `design` order that ends `done`); Engineering may add to it or write its own | The whole answer to a design check |
 | `.handoff/check-report.md` | Engineering (the `check` job, "AGY's Jobs") | For the Client, at most 40 lines: what was checked and in which commits, what was changed, what is still open, who reviewed what. The script removes an old one before each check |
 | `<repo>.logs/agy-checks/<mid>-r<round>-b<batch>.md` | Script | Outside the repo, closed to `agy`: a copy of that report, at most its first 20,000 characters |
+| `<repo>.logs/autonomy.jsonl` | Script (`factory_tool.py`), append-only | Outside the repo and the record: questions asked and steps taken without asking ("Autonomy") |
+| `<repo>.logs/readings.jsonl` | Script (`dispatcher`), append-only | What AGY and Claude Code had used at the start of each step ("Hand-Over") |
+| `<repo>.logs/start-command`, `hand-over.md` | Script (`track.py hand-over`) | How the run is started, and the last page |
 | `<repo>.scenarios/<mid>/` | Client (QA) | Outside the repo: `scenarios.json` + stdlib black-box scripts |
 | `<repo>.logs/checks/` | Script (check reader, only with its consent) | Outside the repo: the reading's folder, a copy of the checks, progress, doubts and answer ("Check Reading") |
 
 ## Code Rules
 
-`code_rules.py` judges code with one table of limits, printed by `code_rules.py limits` and the same in every kit. Only new or worsened code breaks a rule. `verify` fails on a blocking finding and shows warnings, which fail nothing. A work order gets the same check before its commit, and the contractor is told the product's limits.
+`code_rules.py` judges code with one table of limits, printed by `code_rules.py limits` and the same in every kit. Only new or worsened code breaks a rule. `verify` fails on a blocking finding and shows warnings, which fail nothing. A work order gets the same check before its commit, and the contractor is told the product's limits, how complexity is counted, how many equal lines are a copy, and that a secret is refused. With `claude_reviews` on, a script also applies the rules to a delivery before anyone reviews it ("Reviews by Claude Code").
 
 **Old code** is that of the milestone's `quality_base`: the commit of its first handoff. It never moves, while `baseline.head` does with each answered question. A record without it is read with `baseline.head`. A work order is judged against `HEAD`, by the rules of `quality_base`. A file that was unreadable at the start gets no function limits in that milestone: a new function of any length passes there.
 
@@ -104,7 +107,9 @@ Two more states serve work orders:
 | State | Who sets it | From | Goes to |
 |---|---|---|---|
 | `orders-ready` | Engineering asks | `ready-for-engineering`, `ready-for-shop`, `rejected`, `orders-done` | `orders-done` |
-| `orders-done` | Script, when no order is waiting or running; or a final review with must-fix findings | `orders-ready`, `delivered` | `delivered`, `needs-clarification`, `orders-ready` |
+| `orders-done` | Script, when no order is waiting or running; or a final review with must-fix findings, or broken code rules found before it | `orders-ready`, `delivered` | `delivered`, `needs-clarification`, `orders-ready` |
+
+`factory_tool.py deliver` also sets `delivered`, from `orders-done`, `rejected` or `needs-user` ("Autonomy").
 
 Engineering writes orders only when `.handoff/contractor.md` exists. The states still run when the contractor is off: the script then returns every order, and another `agy` call follows.
 
@@ -165,7 +170,8 @@ It names who reviews, who builds failed orders, who writes screen tests and whet
 With `claude_reviews` on, with or without a contractor:
 
 - **Batch:** before a batch closes, its commits (Vibe's and the builder's). No commit, no review.
-- **Final:** before a delivery is judged, once per round, `quality_base..HEAD`. A tree with uncommitted files is not reviewed before the checks, which reject it; when the test suite removes those files and they pass, it is reviewed then, before it is accepted. With must-fix findings the milestone goes back to `orders-done` for `review-fixes`; `round` does not change. AGY's answer goes to the normal checks and is not reviewed again. Smaller findings are only listed.
+- **Code rules first:** before a final review, a script applies the rules to the delivery. Broken: a `rules` record and a page headed `# Review by Claude Code: <mid> round <n>, final (code rules, by script)`, state `orders-done`, no session and no round used. Once per round and verdict; broken a second time, no review is made and the checks judge. The page is `<repo>.logs/reviews/<mid>-rules-<base8>-<head8>.md`, and its findings are owed like must-fix findings.
+- **Final:** before a delivery is judged, at most one per verdict. A batch review of the same two commits stands for it only when it covers the whole milestone (from `quality_base`), never only the new commits. The first of a round is of `quality_base..HEAD`. After a verdict that left the round as it was (the last round, rejected, then `answer` or an extra check), it is only of the commits since the last final review (`covers: only the commits since ...` on the page); nothing new, no review; that commit no longer behind `HEAD`, the whole again. After a reopen it is the whole. A tree with uncommitted files is not reviewed before the checks, which reject it; when the test suite removes those files and they pass, it is reviewed then, before it is accepted. With must-fix findings the milestone goes back to `orders-done` for `review-fixes`; `round` does not change. AGY's answer goes to the normal checks and is not reviewed again. Smaller findings are only listed.
 - **The session** (`less_agy.review_model`, `review_effort`: `sonnet`, `high`) gets a fresh copy of `HEAD` without `.handoff/` and the diff (at most 400,000 characters; whole files are left out and named). It never sees hidden checks, verdicts, check reports or the contractor's words, and can write nothing. It is sealed like the backup ("Contractor Lock").
 - **At the reserve** of `Claude Code` the run holds. A session that fails or answers in the wrong form is a failed step: tried again, `needs-user` after 3. A review is never skipped and never given to AGY.
 - **Never repeated:** the answer is saved under its two commits before the record is written, so a finished review survives a stop. A session cut before its answer starts again. A pause lets it finish.
@@ -177,7 +183,40 @@ The record is `claude_reviews` of the milestone in `.factory/record.json`, newes
  "must_fix": 2, "smaller": 1, "fix": "asked", "t": 0.0}
 ```
 
-`kind` is `batch` or `final`; `fix` is `""`, `asked` or `done`. `verdicts` tells a round from the same number after a reopen, which sets it to -1 on earlier records. `claude-review.md` lists the commits, "Must fix" and "Smaller", each as file, line, problem and "Right when". The reviewer is asked for at most 20; all it reports are listed. Findings are claims to check. `<repo>.logs/reviews/<mid>-<kind>-<base>-<head>.md` keeps each page. Notices have kind `claude-review`; `runs.jsonl` has `<mid>:review:<round>`, role `reviewer`.
+`kind` is `batch`, `final` or `rules` (same keys); `fix` is `""`, `asked` or `done`. `verdicts` tells a round from the same number after a reopen, which sets it to -1 on earlier records. `claude-review.md` lists the commits, "Must fix" and "Smaller", each as file, line, problem and "Right when". The reviewer is asked for at most 20; all it reports are listed. Findings are claims to check. `<repo>.logs/reviews/<mid>-<kind>-<base>-<head>.md` keeps each page. Notices have kind `claude-review`; `runs.jsonl` has `<mid>:review:<round>`, role `reviewer`.
+
+## Autonomy
+
+A product switch of its own, off by default (`staffing.py autonomy on|off <repo>`; `less-agy` does not touch it). The dispatcher does not read it; `factory_tool.py deliver` and `answer` and the hand-over page do. What the supervising session may then do unasked: `references/playbook.md` of the dispatch skill.
+
+**`factory_tool.py deliver <repo> [--saved-data no | --saved-data-checked TEXT] [--on-word TEXT]`** exits 0 with `<mid> round <n>: delivered (<action>); start the run again to have it checked`, or 2 with one reason per line and nothing written. It is refused while a dispatcher holds the repo, and without the switch or `--on-word`. Every case needs a clean tree, an empty tamper check, a valid `app.json` and the code rules.
+
+| Action | State | Also needs |
+|---|---|---|
+| `finish-delivery` | `orders-done`, nothing owed to a review | This round's batch closed; a `contractor` line of this round in `runs.jsonl`; `delivery.md` naming the milestone, and it and `check-report.md` newer than that line's end; a commit since the batch opened without a `Factory-Order:` or `Factory-Repair:` trailer |
+| `own-fix` | `orders-done` owing a review fix, or `rejected` | A commit after the judged one. Without `--on-word`: a saved-data flag, and every `Critical:` line of `docs/architecture.md` and `.handoff/delivery.md` is `no`, with at least one present |
+| `extra-check` | `needs-user` after a rejection of this round | As `own-fix`; and without `--on-word`: fewer than 1 earlier extra check in the milestone, no question waiting for the user (`.handoff/answers.md` starting `NEEDS-USER:`), and a last verify of this round that failed on the code rules only |
+
+It marks the findings owed `done`, sets `delivered` without a new round, and records an extra check as `m["extra_checks"] = [{"round": 3, "head": "<sha>", "t": 0.0}]` (absent means none). A failed extra check ends at `needs-user` again.
+
+**Locked tests.** With the switch on and a recorded baseline, nothing takes a new baseline over a tamper line other than the changed `docs/spec.md`, or the changed test would become the rule. `factory_tool.py answer` and `prepare` refuse without `--on-word`. The dispatcher, before it writes the hidden checks or answers a clarification, stops instead: run status `needs-user`, the milestone still `scenarios` or `needs-clarification`, no session and no failure counted. In each case ask the user, then run `factory_tool.py answer <repo> --text TEXT --on-word TEXT` (or `prepare` with `--on-word`, if that is what refused); in `scenarios`, `answer` only takes the new baseline.
+
+**The log**, `<repo>.logs/autonomy.jsonl`, one JSON object per line:
+
+```json
+{"t": 0.0, "milestone": "m7", "round": 1, "kind": "asked", "question": "…", "recommended": "…", "picked": "…", "followed": true}
+{"t": 0.0, "milestone": "m7", "round": 3, "kind": "did", "action": "extra-check", "head": "<sha>", "on_word": "", "saved_data": "no"}
+```
+
+`action` is `finish-delivery`, `own-fix`, `extra-check`, `locked-tests` (with `changed`) or `screen-pass` (with `smaller`, the kept file). `factory_tool.py asked` adds the questions and never writes the record; `--count` prints one line per milestone. `on_word` and `saved_data` are what was said, logged and not proven.
+
+## Hand-Over
+
+`track.py hand-over <repo> [--start COMMAND]` builds a page from the record, `runs.jsonl`, `state.json`, `staffing.json` and the two logs, prints it and writes `<repo>.logs/hand-over.md`. It never copies `state.json`'s message, `notify.log`, a finding, a question, a run's `why` or a tool's output. `--start` is kept in `<repo>.logs/start-command`, its `--max-steps` removed.
+
+`<repo>.logs/readings.jsonl` gets one line when a step starts, also with every switch off (it is then the only new file of a run), shares used: `{"t": 0.0, "key": "m7:order:1", "agy": {"gemini-weekly": 0.35}, "claude": {"seven_day": 0.16}}`. The page's Claude Code figure is the sum of the rises between them (a fall counts as a reset): at least that much, other sessions included.
+
+**Limits.** `Claude Code`'s own fix is checked by the scripts and hidden checks but not reviewed again by anyone else; only its effect on saved data is checked, by a fresh helper, as the playbook asks.
 
 ## Stop Between Steps
 
@@ -213,6 +252,8 @@ An order ends `done` (committed, or reviewed), `returned` (Engineering does it) 
 - Any other end of a try deletes them: `done`, a broken rule, a limit, `CANNOT DO:`, a proof that could not run, a changed repository, a crash. The next try starts clean.
 - A try given back (pause, signal, Vibe not available) did not count and leaves them.
 - They wait in `<repo>.logs/contractor/kept-<mid>-r<round>-b<batch>-<id>`, outside the record. Vibe can neither read nor write that file, and a proof cannot write it. An order `returned` after its last failed proof keeps it until Claude Code has decided. A batch that opens or closes deletes every one.
+
+**A second session in the same try.** When the only fault of a try is the code rules, the same worker gets one more session in the same copy, told what the script found, within what the first left of the try's time and tokens. It needs: no limit broken by the first; an order that writes files; no `CANNOT DO:` or test-correction request; no other broken rule (a first session may have left settings in the copy); at least 120 s left, and for Vibe 200,000 tokens. It does not count as another attempt. Then the copy is judged and proven as after one session. `runs.jsonl` has one line, with `rules_found` and both sessions' tokens. A second session that is stopped, refused or paused gives the try back, as a first one does: one refused by the allowance loses the first session's files.
 
 A `design` order runs on Vibe only, with its own effort on `mistral-5-flash` ("Staffing" in the dispatch skill). When Vibe is not available it is returned: it never waits and never goes to Claude Code.
 
@@ -303,6 +344,8 @@ The contractor's folder is compared file by file with what it was given; whole f
 
 A `build`, `test` or `fix` must then pass its `proof`; the proof of a `test-first` order must fail as "Tests First" says. The script commits the files itself, with the trailers `Factory-Order: <mid>/r<round>/b<batch>/<id>` and `Factory-Contractor: Vibe (<model>)` or `Factory-Contractor: Claude Code (sonnet)`.
 
+In the copy, the lock also refuses a write to `hooks.toml`, as to Vibe's other setting files: a hook there would run commands in a later session.
+
 Nobody reviews their own work. A review or design check goes to neither worker when an order commit of this milestone by Vibe touched a file it reads, also one made before a clarification or before the file was renamed (when git cannot say who wrote it, Vibe counts as the author); such a commit by Claude Code keeps the review from Claude Code. These rules, the proof and the commit are the same for both workers. A Claude Code session that fails returns the order at once.
 
 ## What the Contractor Says
@@ -362,7 +405,7 @@ Vibe, the Claude Code backup and the proof, with what they started, are ended wi
 ## Invariants
 
 - A `react` or `web` milestone is accepted, by the run or by `accept`, only with a passed screen review of that commit and round, unless the product's switch is off.
-- With `claude_reviews` on: one review per batch and one final review per round, each bound to its two commits (commits already reviewed are not reviewed again). A review uses no round, and its findings send work back at most once per round.
+- With `claude_reviews` on: one review per batch and at most one final review per verdict, each bound to its two commits (commits already reviewed are not reviewed again). A review uses no round; its findings send work back at most once per verdict, and so do broken code rules found before it.
 - The reviewer never sees the hidden checks.
 - Critical and sensitive orders stay with AGY: with `claude_orders` on, `Claude Code` builds neither, not after a failure and not as the backup for an absent Vibe. With it off, the backup does not look at `critical`.
 - Engineering only asks for a state: `research -> research-done | needs-clarification`, `ready-for-engineering | ready-for-shop | rejected -> delivered | needs-clarification | orders-ready`, and `orders-done -> delivered | needs-clarification | orders-ready`. The Client ignores every other edit to `.handoff/milestone.json` (accepting a milestone, rounds, baseline, last verify), logs `record-restored`, and writes its own record back. To change a milestone by hand, use `factory_tool.py` or `dispatcher.py reset`, not that file.

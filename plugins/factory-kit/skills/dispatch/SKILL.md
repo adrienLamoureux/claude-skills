@@ -1,15 +1,17 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.9.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.10.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.9.0)
+# dispatch (`factory-kit` 1.10.0)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
 **Role boundary:** `Claude Code` never assumes, assigns, or supervises internal Engineering roles, models, or stages. The Engineering Orchestrator owns all architecture, design, review, decomposition, implementation, and testing decisions. The one exception: with a switch of "Less work for AGY" on, the end of the brief says which work someone else does.
+
+**A session that runs the Factory for the user reads [references/playbook.md](references/playbook.md) at every start:** how to step through a run, what it may do without asking, and what it always asks.
 
 `<skill-dir>` below is this skill's folder. Protocol details: `<plugin-root>/docs/protocol.md`. Migration from pre-1.0: `<plugin-root>/docs/portage.md`.
 
@@ -19,7 +21,8 @@ effort: low
 [research -> research-done ->] spec -> scenarios -> ready-for-engineering <-> needs-clarification -> delivered -> accepted | rejected -> needs-user
 ready-for-engineering | ready-for-shop | rejected | orders-done -> orders-ready -> orders-done
 orders-done -> delivered | needs-clarification
-delivered -> orders-done   (only the final review, when on)
+delivered -> orders-done   (with claude_reviews on: the code rules or the final review)
+orders-done | rejected | needs-user -> delivered   (factory_tool.py deliver)
 ```
 
 - **`research`** *(optional)*: `agy` investigates `.handoff/research-brief.md` without editing product code, writes `.handoff/research.md`, and transitions to `research-done` (or `needs-clarification` if blocked).
@@ -32,7 +35,7 @@ delivered -> orders-done   (only the final review, when on)
 - **`orders-ready`**: the script runs the work orders one at a time with Vibe, or with Claude Code (Sonnet) as its last backup (see Staffing; never a `design` order) (locked copy, checks, proof, commit; for `test-first` the new tests must fail; in a `build` or `fix` with `unittest` or vitest, a wrong test written after the milestone started may be corrected, only with Claude Code's approval), then writes `.handoff/work-orders/results.md` and sets `orders-done`. Order steps do not count toward `--max-steps`. Engineering writes orders only when a contractor is offered; with the contractor off, the script returns any order it finds. A dirty tree refuses the whole batch (`commit your work first`). Sensitive work never reaches Vibe; an order too large for one try, or returned by Vibe, may be split or tried once more on a short Claude Code decision (`protocol.md`, "Returned Orders"; `.handoff/work-orders/decisions.md` says what was decided). With `claude_reviews` on, `Claude Code` reviews the batch's commits before it closes; with `claude_orders` on, an order Vibe failed may go to `Claude Code` first.
 - **`orders-done`**: a new `agy` call checks every change and finding, does what came back undone, then delivers (or writes a next batch; 3 per round, and a batch counts as used however the milestone left `orders-ready`; a third batch of work in one round gives the notice `third-batch` and still runs, its reason should be in `.handoff/check-report.md`, and a batch of `design` orders only does not count). It starts a **new conversation** and works from files, and later calls of the milestone go on in that one; only a batch of `design` orders alone goes on in the conversation that asked. Such a check writes `.handoff/check-report.md`, copied to `<repo>.logs/agy-checks/` (notice `agy-check`): read it after the step. The table of `agy`'s jobs: `protocol.md`, "AGY's Jobs".
 - **`needs-clarification`**: `claude -p` (`opus`, `high`) answers `.handoff/questions.md` into `.handoff/answers.md` (amending `docs/spec.md` if needed) **without burning a rejection round**, or escalates to `needs-user` if the answer starts with `NEEDS-USER:`.
-- **`delivered`**: with `claude_reviews` on, `Claude Code` first reviews the milestone's commits, once per round; must-fix findings put it back to `orders-done` (job `review-fixes`, no round used). Then it runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
+- **`delivered`**: with `claude_reviews` on, a script first applies the code rules (broken: back to `orders-done` once, before any review session), then `Claude Code` reviews the milestone's commits: all of them the first time in a round, only the new ones after a verdict that left the round as it was. Must-fix findings put it back to `orders-done` (job `review-fixes`, no round used). Then it runs `factory_tool.py verify` (tamper check, `package.json`, `app.json`, quality ratchets, full test suite, hidden scenarios).
   - PASS + clean tree on a `react` / `web` product with no screen review of this commit and round (switch on) → state `stopped`, exit 0, notice `screen-review`, milestone still `delivered`. The supervising `Claude Code` conversation does step 3 of the `verify` skill, then starts the run again.
   - PASS + clean tree otherwise → regenerates `docs/map.md`, appends `.handoff/quality.csv`, commits `Factory-Accepted: <mid>`, marks `accepted`, and loops to the next milestone until all milestones are `done`.
   - FAIL → writes observable-only `.handoff/verdict.md` and rejects back to Engineering (up to `max_rounds`, then `needs-user`).
@@ -45,7 +48,7 @@ delivered -> orders-done   (only the final review, when on)
 - **Engineering steps:** `job` names the row of `agy`'s jobs table (`research`, `design`, `review-fixes`, `design-answer`, `check`, `remediate`). `tokens` is this step's share of `agy`'s total, `tokens_total` that total for the conversation so far. Both cover the main conversation's input and output only, with no cache reads or helper agents (`tokens_scope`). `tokens` is null when an earlier total of a resumed conversation is missing, and a step that follows a failed one includes its tokens.
 - **Engineering quota:** `quota_start` and `quota_end`, every window of `agy usage --json` before and after the step.
 - **Test approvals:** one line `<mid>:test-approval:<round>` (role `test-approver`, `claude`, `sonnet`, `medium`) per session that judged a corrected test; `why` is `corrected` or `refused`.
-- **Contractor attempts:** one line per finished order attempt, with `role: "contractor"`, the backend that did it, `order`, `batch` and `why`. A Vibe that cannot be asked writes no line here, only `~/.factory-kit/vibe-ledger.jsonl` and `notify.log`.
+- **Contractor attempts:** one line per finished order attempt, with `role: "contractor"`, the backend that did it, `order`, `batch` and `why`. A try whose only fault was the code rules may get a second session in the same try; its line then has `rules_found`, and its tokens and minutes cover both. A Vibe that cannot be asked writes no line here, only `~/.factory-kit/vibe-ledger.jsonl` and `notify.log`.
 - **Check reader:** one line `<mid>:check-reading:<round>` (role `check-reader`, `vibe`, `mistral-5-flash`, `high`) and, after doubts, one `<mid>:check-fix:<round>` (role `client-qa`, `claude`, `sonnet`, `medium`). Vibe's doubts and Claude Code's answer stay in `<repo>.logs/checks/<mid>/`.
 - **Claude Code reviews:** one line `<mid>:review:<round>` (role `reviewer`, `claude`), failed sessions too.
 
@@ -57,10 +60,14 @@ The dispatcher stops, writing nothing more, if the repo folder is replaced or re
 
 ```bash
 python3 -I <skill-dir>/scripts/factory_tool.py request-research <repo> (--brief-file FILE | --question TEXT)
-python3 -I <skill-dir>/scripts/factory_tool.py answer <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR]
+python3 -I <skill-dir>/scripts/factory_tool.py answer <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR] [--on-word TEXT]
 python3 -I <skill-dir>/scripts/agy_guard.py check <repo> [--scenarios-dir DIR] [--agy PATH] [--json]
 python3 -I <skill-dir>/scripts/agy_guard.py canary <repo> [--scenarios-dir DIR] [--agy PATH] [--model gemini-4-hydrogen-low]
-python3 -I <skill-dir>/scripts/factory_tool.py screen-review <repo> (--pass SUMMARY | --faults FILE)
+python3 -I <skill-dir>/scripts/factory_tool.py screen-review <repo> (--pass SUMMARY [--smaller FILE] | --faults FILE)
+python3 -I <skill-dir>/scripts/factory_tool.py deliver <repo> [--saved-data no | --saved-data-checked TEXT] [--on-word TEXT]
+python3 -I <skill-dir>/scripts/factory_tool.py asked <repo> --question TEXT --recommended TEXT [--picked TEXT]
+python3 -I <skill-dir>/scripts/factory_tool.py asked <repo> --count
+python3 -I <skill-dir>/scripts/track.py hand-over <repo> [--start COMMAND]
 python3 -I <skill-dir>/scripts/dispatcher.py run <repo> [--slug SLUG] [--mode headless|interactive]
     [--scenarios-dir DIR] [--claude PATH] [--agy PATH] [--agy-model MODEL] [--agy-fallback-model MODEL]
     [--agy-effort EFFORT] [--agy-settings FILE] [--worker-wrapper CMD] [--no-agy-sandbox] [--skip-canary]
@@ -76,6 +83,7 @@ python3 -I <skill-dir>/scripts/staffing.py check-reader on|off <repo>
 python3 -I <skill-dir>/scripts/staffing.py screen-review on|off <repo>
 python3 -I <skill-dir>/scripts/staffing.py claude-reviews|claude-orders|screen-tests|fresh-after-design on|off <repo>
 python3 -I <skill-dir>/scripts/staffing.py less-agy on|off <repo>
+python3 -I <skill-dir>/scripts/staffing.py autonomy on|off <repo>
 python3 -I <skill-dir>/scripts/capacity.py show
 python3 -I <skill-dir>/scripts/capacity.py vibe-clear
 ```
@@ -105,7 +113,7 @@ Four switches per product, **all off by default**, switched on or off only on th
 
 | Switch (command) | What moves |
 |---|---|
-| `claude_reviews` (`claude-reviews`) | A `Claude Code` session reviews each batch of commits, and the whole milestone once per round after delivery, in place of AGY's own auditors. Needs no contractor |
+| `claude_reviews` (`claude-reviews`) | A `Claude Code` session reviews each batch of commits, and the milestone after delivery (the whole of it first; after a verdict in the same round, only the new commits), in place of AGY's own auditors. A script sends broken code rules back before it. Needs no contractor |
 | `claude_orders` (`claude-orders`) | An order Vibe failed, marked `"critical": false`, goes to `Claude Code` instead of AGY. Needs the contractor |
 | `screen_tests` (`screen-tests`) | AGY orders component tests for screens from Vibe (a line in the brief only). Needs the contractor |
 | `fresh_after_design` (`fresh-after-design`) | The answer to a design check by the contractor starts a new AGY conversation |
@@ -134,7 +142,7 @@ It needs macOS, a `vibe` installed outside the home folder (the lock hides `/Use
 
 **Who approves a corrected test** (only where the contractor is on): a `claude -p` session (`sonnet`, `medium`) that changes nothing, on the user's Claude Code allowance and held to its reserves (25% of the week, 20% of the 5-hour limit, unless changed). Under them nothing is approved: the test stays and the batch goes on, without a hold. At most 3 per batch, one per order (`protocol.md`, "A Faulty Test").
 
-**Change reserves** by editing `~/.factory-kit/staffing.json`, on the user's word. Missing keys take these defaults; a file that is not valid gives all defaults with the contractor, the check reader and the four switches of "Less work for AGY" off.
+**Change reserves** by editing `~/.factory-kit/staffing.json`, on the user's word. Missing keys take these defaults; a file that is not valid gives all defaults with the contractor, the check reader, the four switches of "Less work for AGY" and `autonomy` off.
 
 ```json
 {"version": 1,
@@ -144,7 +152,8 @@ It needs macOS, a `vibe` installed outside the home folder (the lock hides `/Use
  "claude_code": {"time_limit_s": null, "max_decisions": 6},
  "less_agy": {"review_model": "sonnet", "review_effort": "high", "review_time_limit_s": 1800, "milestone_limit": null},
  "products": {"/absolute/path/to/product": {"contractor": true, "check_reader": false, "screen_review": true,
-   "claude_reviews": false, "claude_orders": false, "screen_tests": false, "fresh_after_design": false}}}
+   "claude_reviews": false, "claude_orders": false, "screen_tests": false, "fresh_after_design": false,
+   "autonomy": false}}}
 ```
 
 `screen_review` is on by default, also with no entry, an older file or an invalid one; it sends nothing anywhere. Switch it off (`staffing.py screen-review off <repo>`) only on the user's word.
@@ -156,6 +165,26 @@ A reserve is the share that must stay unused. Both reserves of a worker at 0 swi
 **Sign-in.** When `state.json` has a non-empty `signin` (`agy`, `vibe`), give the user the command in `message` (`agy login`, or the factory's Vibe command). The user signs in; the run then goes on by itself within 30 seconds, with no `resume`. For Vibe the run first opens Mistral's page in the browser by itself (notice `sign-in`): only what that page asks for is left to the user. Never fill in or approve that page yourself.
 
 **Clear a Vibe stop.** `capacity.py show` says why Vibe is not asked and until when. Most stops end by themselves; one about the sign-in ends when the user has signed in again with the command it shows (a waiting run notices within 30 minutes). A stop about money (any pay-as-you-go wording), or about an unreadable `capacity.json`, lasts until `capacity.py vibe-clear`: check first that pay-as-you-go is off.
+
+## Autonomy
+
+A switch of its own, **off by default**, apart from `less-agy`: `staffing.py autonomy on|off <repo>`, only on the user's word. On, the supervising `Claude Code` session takes the routine steps itself and reports afterwards; the two lists are in [references/playbook.md](references/playbook.md). The run itself works the same.
+
+- **`deliver`** marks the milestone `delivered`, so that the next run has it checked. It needs the switch or `--on-word "<what the user said>"`, and refuses a dirty tree, changed locked files, a bad `app.json` or a broken code rule whatever is said. Three cases, told apart by the record:
+  - *A cut-off delivery* (`orders-done`): a batch of this round closed, `delivery.md` naming the milestone and, with `check-report.md`, newer than the last work order, and a commit that is not an order's. So it needs a round in which the contractor worked.
+  - *An own fix* (`rejected`, or `orders-done` with must-fix findings owed): a commit after the judged one. Without `--on-word` also `--saved-data no` or `--saved-data-checked TEXT`, and every `Critical:` line of `docs/architecture.md` and `.handoff/delivery.md` says `no`, with at least one present.
+  - *One extra check* (`needs-user` after a rejection of this round): as an own fix, and without `--on-word` only once per milestone, after a verify that failed on the code rules alone, and not while a question waits for the user.
+- **Locked files** (other than `docs/spec.md`) changed, with the switch on: `answer` and `prepare` refuse without `--on-word`, and the run stops before it writes the hidden checks or answers a clarification. Each would take a new baseline. Ask the user, then give `--on-word TEXT` to the command that refused, or to `factory_tool.py answer <repo> --text TEXT` when the run stopped.
+- **`screen-review --pass ... --smaller FILE`** keeps faults that do not block in `<repo>.logs/reviews/` and logs the pass.
+- **`asked`** logs a question put to the user (also while a run is on); `asked --count` gives the number per milestone and how often the recommendation was followed.
+
+The log is `<repo>.logs/autonomy.jsonl`. `--on-word` and `--saved-data-checked` are statements that are logged, not proven. No script sees a raised limit, a push, or what a fix really touches.
+
+## Hand-over page
+
+`track.py hand-over <repo>` prints where the product stands (state, who is waited for, the next command, open findings, switches and limits, allowances, readings per step, questions and unasked actions) and writes it to `<repo>.logs/hand-over.md`. It holds ids, counts, states, times, paths, your own start command and the kit's own words, never a finding's or a message's text. `--start '<command>'` keeps how this product's run is started (one line, without `--max-steps`; the page adds `--max-steps 1` at its end, so a wrapper script must pass its arguments on). Allowances are lower bounds, and Vibe's week is only on Mistral's page.
+
+**From a hand-written hand-over page:** run it once with `--start`, and compare the two pages. General rules are in the playbook. Move what is about the product into the product (charter, `.factory/note-<mid>.md`). Keep in a short note only what the kit cannot know: the user's own stop limits, their usage screenshots and open decisions. Then stop updating the old page.
 
 ## Background (`launchd`), Tracking, and Run Panel
 

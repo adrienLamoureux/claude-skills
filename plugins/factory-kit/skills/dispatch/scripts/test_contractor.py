@@ -425,7 +425,7 @@ class TimeLimits(_Case):
 
     def test_the_backup_is_given_the_time_of_the_kind(self) -> None:
         asked = []
-        ctx = mock.Mock(policy={"contractor": {"time_limit_s": None}},
+        ctx = mock.Mock(policy={"contractor": {"time_limit_s": None}}, left=None,
                         claude=lambda *a: asked.append((a[3], a[4])) or (True, "", {}))
         here = mock.Mock(copy=Path("/copy"))
         for kind in ("test", "review"):
