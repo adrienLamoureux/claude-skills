@@ -147,7 +147,7 @@ PM_BUILTINS = frozenset((
 ))
 SEPARATOR_CHARS = set(";&|()")
 # A repo can name programs for git to run. These settings win over the repo's own; the lock keeps Engineering from
-# writing the rest (.git/config, .git/hooks, nested .git folders), see agy_guard.git_rules().
+# writing the rest (.git/config, .git/hooks), see agy_guard.git_rules(); nested_repos refuses a repository moved in.
 GIT_SAFE = (
     "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
     "-c", "diff.ignoreSubmodules=all",

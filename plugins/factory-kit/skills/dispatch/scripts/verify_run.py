@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import nested_repos
 from handoff import AppConfig, HandoffError, _write_own_bytes, strip_env
 
 MAX_SCENARIOS = 12
@@ -253,6 +254,8 @@ def run_command(folder: Path, cmd: str, timeout_s: float, lock: Sequence[str] = 
         return None, f"suite timed out after {timeout_s:g} s"
     except OSError as exc:
         return None, f"suite could not start: {exc}"
+    finally:
+        nested_repos.refuse(folder)
     return proc.returncode, _text(proc.stdout)
 
 
@@ -321,6 +324,7 @@ def run_verify(
         if app.kind == "http":
             proc, problem = _start_app(repo, app, runs, round_num, build_timeout_s, lock)
             env["FACTORY_APP_URL"] = app.url
+            nested_repos.refuse(repo)  # the build and the start ran: a check may call git
         if app.cli:
             env["FACTORY_APP_CLI"] = _cli_command(repo, app, lock)
         if problem:
@@ -331,6 +335,7 @@ def run_verify(
                 (mdir / "runs").mkdir(parents=True, exist_ok=True)
                 for sc in scenarios:
                     lines = _run_scenario(mdir, sc.run, env, scenario_timeout_s, mdir / "runs" / f"{sc.id}-{round_num}.log")
+                    nested_repos.refuse(repo)  # the check ran the product
                     if lines is None:
                         passed.append(f"{mid}/{sc.id}")
                     else:
@@ -342,6 +347,7 @@ def run_verify(
                 proc.wait(timeout=5)
             except (subprocess.TimeoutExpired, OSError):
                 pass
+        nested_repos.refuse(repo)
     result = VerifyResult(ok=not failed, passed=passed, failed=failed)
     (runs / f"verify-{round_num}.json").write_text(
         json.dumps({"round": round_num, "ok": result.ok, "passed": passed, "failed": failed}, indent=2) + "\n",

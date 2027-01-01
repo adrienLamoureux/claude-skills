@@ -48,6 +48,7 @@ import contractor  # noqa: E402
 import fix_milestone
 import hold  # noqa: E402
 import less_agy
+import nested_repos
 import readings
 import pause
 import screen_review  # noqa: E402
@@ -669,7 +670,10 @@ def _run_agy(
         argv.extend(["--settings", settings])
     if conversation_id:
         argv.extend(["--conversation", conversation_id])
-    proc = _run_session(argv, repo, worker_env(os.environ), timeout_s)
+    try:
+        proc = _run_session(argv, repo, worker_env(os.environ), timeout_s)
+    finally:
+        nested_repos.refuse(repo)  # before any git: the session may have moved a repository in
     if proc.returncode != 0:
         return False, (proc.stderr or proc.stdout).strip()[:2000], conversation_id, None
     new_cid = conversation_id
@@ -1147,6 +1151,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                 return 0
             key = _step_key(store)
             try:
+                nested_repos.refuse(repo)  # one left by a run that was cut short
                 current = store.current()
                 look = look and current is not None and current["state"] != "needs-user"
                 outcome = _sign_ins(a, repo, fdir, slug, guard, vibe_by) if look else None
@@ -1156,6 +1161,11 @@ def cmd_run(a: argparse.Namespace) -> int:
                 outcome = outcome or _step_once(a, repo, fdir, store, sroot, guard)
             except RepoChanged:
                 raise
+            except nested_repos.NestedRepo as exc:
+                guard()
+                _write_state(fdir, slug, "needs-user", str(exc))
+                _notify(fdir, slug, "needs-user", str(exc)[:160])
+                return 0
             except (HandoffError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 guard()  # a replaced repo can be why the step raised
                 _write_state(fdir, slug, "stopped", f"{key}: {str(exc)[:400]}")

@@ -1,11 +1,11 @@
 ---
 name: dispatch
-description: "Start, read, pause, resume, or reset the factory-kit 1.11.0 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
+description: "Start, read, pause, resume, or reset the factory-kit 1.11.1 autonomous loop that coordinates Client research briefs/specs/clarifications/scenarios/verification with the external Engineering Orchestrator via .handoff/, supports launchd, tracking, a live run panel, staffing reserves and the Vibe contractor. Use when an approved charter must run unattended, be paused, or stopped halfway."
 argument-hint: "run|status|reset|pause|resume <repo> [--slug <slug>] [--mode headless|interactive]"
 effort: low
 ---
 
-# dispatch (`factory-kit` 1.11.0)
+# dispatch (`factory-kit` 1.11.1)
 
 `dispatcher.py` is a plain Python loop (no LLM in the loop itself) that runs the **Client** side of the Factory (`Claude Code`: optional research briefs, spec, clarifications, hidden black-box scenarios, verification, accept/reject) and invokes the **Engineering Orchestrator** (`agy`) as a single opaque call per round via `.handoff/`.
 
@@ -94,7 +94,9 @@ python3 -I <skill-dir>/scripts/capacity.py show
 python3 -I <skill-dir>/scripts/capacity.py vibe-clear
 ```
 
-`--min-quota F` sets both AGY Gemini reserves for this run (share left, 0 to 1). `--hold wait` (default) waits in the process and goes on by itself; `--hold exit` exits 0 at once. `--vibe` (or `FACTORY_VIBE`) names the Vibe program. A pause, a signal or the dispatcher dying ends Vibe, the Claude Code backup and the proof within seconds (limits: "Contractor Lock" in `protocol.md`). If the run stops at `needs-user` because an interrupted write was not undone, compare the paths under `applying` in `.factory/record.json` with `git status`.
+`--min-quota F` sets both AGY Gemini reserves for this run (share left, 0 to 1). `--hold wait` (default) waits in the process and goes on by itself; `--hold exit` exits 0 at once. `--vibe` (or `FACTORY_VIBE`) names the Vibe program. A pause, a signal or the dispatcher dying ends Vibe, the Claude Code backup and the proof within seconds (limits: "Contractor Lock" in `protocol.md`). If the run stops at `needs-user` because an interrupted write was not undone, compare the paths under `applying` in `.factory/record.json` with `git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.ignoreSubmodules=all status`.
+
+A run that stops at `needs-user` because repositories inside the product were set aside: locked code moved them in. Do not move them back. The message names where each `.git` went.
 
 `pause` stops a running work order within seconds. `stop-after-step` lets the step that runs finish, a work order or review included, then ends the run (state and notice `stopped`, exit 0, no failure counted); a waiting run stops within seconds. It is refused with exit 2 unless the run is `running` or `sleeping`, and `--cancel` takes it back. Start the run again to go on. A request still pending when a run ends by itself (`waiting`, `needs-user`, `--max-steps`) is dropped by the next start; after a failed step or a crash it stays.
 

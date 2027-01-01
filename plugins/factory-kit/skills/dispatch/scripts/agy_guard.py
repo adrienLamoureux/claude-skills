@@ -320,6 +320,7 @@ def git_rules(iso: AgyIsolation) -> List[str]:
     """Git runs programs named in its config and hooks, and the Client runs git outside the lock.
 
     Commits, branches and refs stay writable; config, hooks, submodule folders and any nested .git do not.
+    A folder that holds a .git can still be renamed in: see nested_repos.
     """
     names = "|".join(_any_case(n) for n in ("config", "commondir", "gitdir"))
     out = [f'(deny file-write* (regex #"^{_regex(_q_raw(str(iso.repo))[1:-1])}/.+/{_any_case(".git")}(/.*)?$"))']
