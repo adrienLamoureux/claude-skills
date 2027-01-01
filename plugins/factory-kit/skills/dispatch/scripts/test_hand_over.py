@@ -10,6 +10,7 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Tuple
@@ -22,6 +23,7 @@ import hand_over
 import handoff
 import readings
 import staffing
+import standing_go
 import test_contractor as tc
 import test_dispatcher as td
 import track
@@ -144,6 +146,27 @@ class Page(tc._Case):
         self.assertEqual((logs_dir(p.repo) / "hand-over.md").read_text(encoding="utf-8"), page)
         self.assertEqual(_track("hand-over", p.repo, "--start", "a\nb")[0], 2)
 
+    def test_the_stored_start_command_names_the_milestone_at_work(self) -> None:
+        p = self.product(on=False)
+        for stored, shown in (("run.sh --milestone m7 go", "run.sh --milestone m1 go"),
+                              ("run.sh --milestone=m7", "run.sh --milestone=m1"),
+                              ("run.sh --milestone-note m7", "run.sh --milestone-note m7")):
+            with self.subTest(stored=stored):
+                hand_over.keep_start(p.repo, stored)
+                page = hand_over.build(p.repo, 0)
+                self.assertIn(f"    {shown} --max-steps 1", _section(page, "Next command"))
+
+    def test_the_standing_go_is_shown_without_the_users_word(self) -> None:
+        p = self.product(on=False)
+        staffing.set_switch(p.repo, "autonomy", True)
+        self.assertIn("- standing go: none", _section(hand_over.build(p.repo, 0), "Switches and limits"))
+        standing_go.give(p.repo, MARKER, ["spec-gaps"], time.time() + 60)
+        autonomy.did(p.repo, handoff.MilestoneStore(p.repo).current(), "spec-gap", go=1.0)
+        page = hand_over.build(p.repo, 0)
+        self.assertIn("- standing go: spec-gaps until 2", _section(page, "Switches and limits"))
+        self.assertIn("on the standing go", _section(page, "Questions and what was done without asking"))
+        self.assertNotIn(MARKER, page)
+
     def test_free_text_never_reaches_the_page(self) -> None:
         p = self.product(on=False)
         _set(p, state="delivered", last_verify={"ok": False, "round": 1, "app_error": MARKER, "tamper": [MARKER],
@@ -201,6 +224,27 @@ class LockedQuestion(tc._Case):
         page = hand_over.build(p.repo, 0)
         self.assertIn("a locked test was changed", _section(page, "Waits for"))
         self.assertIn(f"factory_tool.py answer {p.repo} --text TEXT --on-word TEXT", _section(page, "Next command"))
+
+    def test_a_go_that_covers_the_change_is_named_instead_of_the_users_word(self) -> None:
+        p = self.asked(on=True)
+        answer = f"factory_tool.py answer {p.repo} --text TEXT"
+        standing_go.give(p.repo, MARKER, ["spec-gaps"], time.time() + 60)  # does not cover a locked test
+        self.assertIn(f"{answer} --on-word TEXT", _section(hand_over.build(p.repo, 0), "Next command"))
+        standing_go.give(p.repo, MARKER, ["locked-tests"], time.time() + 60)
+        for state in ("needs-clarification", "scenarios"):
+            with self.subTest(state=state):
+                _set(p, state=state)
+                page = hand_over.build(p.repo, 0)
+                self.assertIn("Claude Code: the standing go covers", _section(page, "Waits for"))
+                self.assertIn(f"{answer} --critical no", _section(page, "Next command"))
+                self.assertNotIn("--on-word", page)
+                self.assertNotIn(MARKER, page)
+        _set(p, state="needs-user")
+        p.put(".handoff/answers.md", f"NEEDS-USER: {MARKER}\n")
+        page = hand_over.build(p.repo, 0)
+        self.assertIn("the user: a question waits", _section(page, "Waits for"))
+        self.assertIn(f"{answer} --critical no", _section(page, "Next command"))
+        self.assertNotIn(MARKER, page)
 
     def test_the_checks_are_not_written_over_a_changed_locked_test(self) -> None:
         p = self.asked(on=True)

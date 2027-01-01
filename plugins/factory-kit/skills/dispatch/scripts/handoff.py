@@ -811,6 +811,12 @@ def _first_base(m: Mapping[str, object], *baselines: Optional[Mapping[str, objec
     return str(m.get("quality_base") or next(filter(None, (b.get("head") for b in baselines if b)), ""))
 
 
+def new_milestone(mid: str, outcome: str, max_rounds: int) -> Dict[str, object]:
+    """A milestone of the record before anything was done on it."""
+    return {"id": mid, "outcome": outcome, "state": "spec", "round": 1, "max_rounds": max_rounds,
+            "requirements": [], "baseline": {}, "last_verify": None, "history": [], "engineering_conversation_id": ""}
+
+
 class MilestoneStore:
     """The Client's record of every milestone, kept in .factory/record.json.
 
@@ -865,21 +871,7 @@ class MilestoneStore:
     def init(cls, repo: Path, charter: Charter, max_rounds: int = DEFAULT_MAX_ROUNDS) -> "MilestoneStore":
         repo = Path(repo).resolve()
         ensure_handoff_gitignore(repo)
-        items = [
-            {
-                "id": mid,
-                "outcome": outcome,
-                "state": "spec",
-                "round": 1,
-                "max_rounds": max_rounds,
-                "requirements": [],
-                "baseline": {},
-                "last_verify": None,
-                "history": [],
-                "engineering_conversation_id": "",
-            }
-            for mid, outcome in charter.milestones
-        ]
+        items = [new_milestone(mid, outcome, max_rounds) for mid, outcome in charter.milestones]
         data = {
             "version": 1,
             "slug": charter.slug,

@@ -6,14 +6,16 @@ Subcommands:
   init             <charter.md> <dest> [--scenarios-dir DIR] [--max-rounds N]
   migrate          <repo> [--scenarios-dir DIR] [--max-rounds N]
   request-research <repo> (--brief-file FILE | --question TEXT)
-  prepare          <repo> [--scenarios-dir DIR] [--on-word TEXT]
-  answer           <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR] [--on-word TEXT]
+  prepare          <repo> [--scenarios-dir DIR] [--on-word TEXT] [--critical no]
+  answer           <repo> (--answers-file FILE | --text TEXT) [--scenarios-dir DIR] [--on-word TEXT] [--critical no]
   verify           <repo> [--scenarios-dir DIR] [--json]
   accept           <repo> [--note TEXT]
   reject           <repo> (--verdict-file FILE | --reason TEXT)
   screen-review    <repo> (--pass SUMMARY [--smaller FILE] | --faults FILE)
   deliver          <repo> [--saved-data no | --saved-data-checked TEXT] [--on-word TEXT]
+  add-fix          <repo> --outcome TEXT --faults FILE [--critical no] [--on-word TEXT]
   asked           <repo> (--question TEXT --recommended TEXT [--picked TEXT] | --count)
+  standing-go      <repo> (--word TEXT --covers spec-gaps[,locked-tests] [--hours N] | --show | --end)
   status           <repo> [--json]
   map              <repo>
   allow            <repo> (<key> | --present) --reason TEXT
@@ -62,6 +64,7 @@ from handoff import (  # noqa: E402
 import agy_guard  # noqa: E402
 import autonomy
 import deliver
+import fix_milestone
 import screen_review
 import work_orders  # noqa: E402
 from quality_cmds import GIT_ID, add_parsers, dispatcher_holds, print_verify
@@ -144,6 +147,14 @@ def cmd_request_research(a: argparse.Namespace) -> int:
     return 0
 
 
+def commit_docs(repo: Path, subject: str, trailer: str) -> None:
+    """Commit the changed files under docs/, if there are any."""
+    changed = [p for p in git_changed(repo) if p.startswith("docs/")]
+    if changed:
+        git(repo, "add", *changed)
+        git(repo, *GIT_ID, "commit", "-q", "-m", subject, "-m", trailer)
+
+
 def cmd_answer(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
     store = _open_store(repo)
@@ -156,12 +167,9 @@ def cmd_answer(a: argparse.Namespace) -> int:
         raise HandoffError("answers must not be empty")
     mid = str(m["id"])
     if m["state"] == "scenarios":
-        return autonomy.release(store, m, text, a.on_word)
-    locked = autonomy.check_locked(repo, m, a.on_word)
-    changed = [p for p in git_changed(repo) if p.startswith("docs/")]
-    if changed:
-        git(repo, "add", *changed)
-        git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec clarification", "-m", f"Factory-Spec-Clarification: {mid}")
+        return autonomy.release(store, m, text, a.on_word, a.critical)
+    locked = autonomy.check_locked(repo, m, a.on_word, critical=a.critical)
+    commit_docs(repo, f"{mid}: client spec clarification", f"Factory-Spec-Clarification: {mid}")
     spec_file = repo / SPEC_PATH
     reqs: Optional[List[str]] = None
     if spec_file.is_file():
@@ -199,13 +207,11 @@ def cmd_prepare(a: argparse.Namespace) -> int:
         raise HandoffError(f"{SPEC_PATH} must define numbered requirements (e.g. R1, R2, ...)")
     sroot = scenarios_root(repo, a.scenarios_dir)
     mid = str(m["id"])
-    locked = autonomy.check_locked(repo, m, a.on_word)
+    closed = bool(m.get("requirements"))  # handed over once: a changed spec is now a gap being closed
+    locked = autonomy.check_locked(repo, m, a.on_word, critical=a.critical, spec_closed=closed)
     load_manifest(sroot / mid)
     autonomy.did_locked(repo, m, a.on_word, locked)
-    changed = [p for p in git_changed(repo) if p.startswith("docs/")]
-    if changed:
-        git(repo, "add", *changed)
-        git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec", "-m", f"Factory-Spec: {mid}")
+    commit_docs(repo, f"{mid}: client spec", f"Factory-Spec: {mid}")
     baseline = snapshot_baseline(repo)
     updated = store.prepare_handoff(reqs, baseline)
     print(f"prepared {mid} ({updated['state']}): {len(reqs)} requirement(s), baseline {str(baseline['head'])[:7]}")
@@ -399,13 +405,14 @@ def _add_answer_parser(sub: "argparse._SubParsersAction") -> None:
     ag.add_argument("--answers-file")
     ag.add_argument("--text")
     an.add_argument("--scenarios-dir")
-    an.add_argument("--on-word", default="", help="what the user said, to change locked files with autonomy on")
+    autonomy.add_word(an)
     an.set_defaults(fn=cmd_answer)
 
 
 def _add_accept_parsers(sub: "argparse._SubParsersAction") -> None:
     """`deliver`, `accept`, and `screen-review` that it can wait for."""
     deliver.add_parsers(sub)
+    fix_milestone.add_parsers(sub)
     ac = sub.add_parser("accept")
     ac.add_argument("repo")
     ac.add_argument("--note")
@@ -445,7 +452,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("prepare")
     pr.add_argument("repo")
     pr.add_argument("--scenarios-dir")
-    pr.add_argument("--on-word", default="", help="what the user said, to change locked files with autonomy on")
+    autonomy.add_word(pr)
     pr.set_defaults(fn=cmd_prepare)
 
     _add_answer_parser(sub)

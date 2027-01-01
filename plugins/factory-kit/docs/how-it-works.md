@@ -1,6 +1,6 @@
-# How `factory-kit` 1.10.0 works
+# How `factory-kit` 1.11.0 works
 
-`factory-kit` 1.10.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
+`factory-kit` 1.11.0 unifies the autonomous outer loop (`dispatcher.py`, `launchd.py`, `pause.py`, `track.py`, `report.py`, and the live Run Panel) with the strict black-box Client ↔ Engineering Orchestrator `.handoff/` protocol.
 
 ## Architecture & Role Boundary
 
@@ -8,7 +8,7 @@
 flowchart TB
     Human["Human (approves docs/charter.md, wakes on needs-user / done)"]
 
-    subgraph Client["claude-skills — factory-kit 1.10.0 (Claude Code)"]
+    subgraph Client["claude-skills — factory-kit 1.11.0 (Claude Code)"]
         PM["factory-pm (Opus): behavioral docs/spec.md (R1..Rn)"]
         QA["factory-qa (Sonnet): hidden checks in repo.scenarios/"]
         Loop["dispatcher.py + launchd + Run Panel"]
@@ -84,9 +84,10 @@ flowchart LR
    - `spec`: `Claude Code` (Opus, high) writes behavioral requirements (`R1..Rn`).
    - `scenarios`: `Claude Code` (Sonnet, medium) writes at most 12 hidden acceptance scripts into `<repo>.scenarios/<mid>/`; a refused manifest is retried once.
      With the check reader on (off by default), `Vibe` then reads those checks once against the spec, and after doubts `Claude Code` (Sonnet) corrects or dismisses each. It is skipped when the reader is off or Vibe cannot be asked, and it never holds the run: on a failure the checks as written are handed over. The one exception: checks that cannot be restored stop the step. A correction that changes the set of scenarios is undone. Details: "Check Reading" in [protocol.md](protocol.md).
+     With `autonomy` on, `Claude Code` (Opus) then tests the new checks before Engineering starts ("Testing the Hidden Checks" in [protocol.md](protocol.md)).
    - `ready-for-engineering` / `rejected`: invokes the external Engineering Orchestrator (`agy`) as a single opaque call (in `headless` mode) or pauses with the brief path (in `interactive` mode).
    - `orders-done`: `agy` checks what came back, joins the pieces and delivers, in a new conversation, and leaves a short report in `.handoff/check-report.md`. A batch that held only design checks goes on in the milestone's conversation. The table of `agy`'s jobs: "AGY's Jobs" in [protocol.md](protocol.md).
-   - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets ("Code Rules" in [protocol.md](protocol.md): only new or worsened code fails; `allow` excuses one finding, or with `--present` all that block now), full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail. A `react` or `web` delivery that passes first waits for `Claude Code` to review its screens (`screen-review`; the milestone stays `delivered` and the run stops until it is started again).
+   - `delivered`: runs tamper checks, `package.json`/`app.json` guards, quality ratchets ("Code Rules" in [protocol.md](protocol.md): only new or worsened code fails; `allow` excuses one finding, or with `--present` all that block now), full test suite, and hidden scenarios. Accepts and advances automatically on pass, or rejects with observable-only feedback on fail. A `react` or `web` delivery that passes first waits for `Claude Code` to review its screens (`screen-review`; the milestone stays `delivered` and the run stops until it is started again). With `autonomy` on, a check that failed twice is first compared with the spec by `Claude Code`: a corrected one is verified again without using a round.
 3. **A step that fails 3 times in a row stops the run** (`needs-user`, exit 0, so launchd does not start it again). A step over `--step-timeout-s` counts as a failure, and everything it started is stopped. Fix the cause, then `dispatcher.py reset <repo>`.
 4. **The run also stops** if its repo folder or private record is replaced while it runs, and writes nothing more.
 5. **Human wakes up only for** `needs-user`, `step-failed`, `screen-review` or `done`. A hold needs nobody: it is notified as `hold`, and `resumed` when it ends.
@@ -110,6 +111,8 @@ A script decides from what each one has left. "Low" means less is left than the 
 | Claude Code's decision about a returned or too large order | Same reserves, never holds: under them a returned piece goes to AGY Gemini and a too large order to Vibe as it is ("Returned Orders" in [protocol.md](protocol.md)) |
 | Any of these, when what is left cannot be read | Holds |
 | Verification | Never held: it uses no model |
+| The test of new hidden checks (`autonomy`) | Part of the scenarios step: no reserve check of its own, and a failed session never holds the run |
+| The look at a check that failed twice (`autonomy`) | Same reserves as a Claude Code step, and it **holds** |
 | Claude Code's review of a batch or of the milestone (`claude_reviews`) | Same reserves as a Claude Code step, and it **holds** |
 | Claude Code's build of an order Vibe failed (`claude_orders`) | The same: it **holds**. None of the lines below apply |
 | An AGY Gemini step, with `less_agy.milestone_limit` set | The run ends once the milestone used that much of AGY's week; a started step can pass it |
@@ -139,7 +142,7 @@ When no correct code could pass a test written after the milestone started, Vibe
 
 ## Autonomy and Hand-Over
 
-With a product's `autonomy` switch on (off by default), the supervising `Claude Code` session takes routine steps and reports afterwards; `factory_tool.py deliver` has its fix or a cut-off delivery checked, and each such step is logged. `track.py hand-over` writes the page a new session starts from. Details: "Autonomy" and "Hand-Over" in [protocol.md](protocol.md).
+With a product's `autonomy` switch on (off by default), the supervising `Claude Code` session takes routine steps and reports afterwards; `factory_tool.py deliver` has its fix or a cut-off delivery checked, and each such step is logged. The run then also tests new hidden checks and looks at one that failed twice. `factory_tool.py add-fix` adds a milestone that only repairs an accepted one, and `standing-go` keeps the user's word for gaps in the spec or changed tests for a set time. `track.py hand-over` writes the page a new session starts from. Details: "Autonomy", "Fix Milestones", "Standing Go" and "Hand-Over" in [protocol.md](protocol.md).
 
 ## Holds
 

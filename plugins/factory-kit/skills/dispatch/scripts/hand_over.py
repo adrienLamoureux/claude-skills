@@ -7,6 +7,7 @@ the output of a tool. Standard library only, Python 3.9+.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 import time
@@ -23,6 +24,7 @@ import deliver
 import less_agy
 import readings
 import staffing
+import standing_go
 import work_orders
 from dispatcher import FAILURES_FILE, MAX_STEP_FAILURES
 from handoff import (ANSWERS_FILE, HANDOFF_DIR, QUESTIONS_FILE, STATES, VERDICT_FILE, HandoffError, MilestoneStore,
@@ -37,6 +39,7 @@ AGY_STATES = ("research", "ready-for-engineering", "ready-for-shop", "rejected",
 SWITCHES = ("contractor", "check_reader", "screen_review", *staffing.LESS_AGY, *staffing.OWN_STEPS)
 CLAUDE_WINDOW = "seven_day"
 FIX_STATES = ("orders-done", "ready-for-engineering")  # where AGY answers a review
+MILESTONE_FLAG = re.compile(r"(?<!\S)(--milestone(?:=|\s+))\S+")  # in a stored start command
 Step = Tuple[str, str, str]  # (who is waited for, the command, a note or "")
 
 
@@ -75,6 +78,7 @@ def _start(f: Facts) -> str:
         line = (logs_dir(f.repo) / START_FILE).read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         line = ""
+    line = MILESTONE_FLAG.sub(lambda found: f"{found.group(1)}{f.m.get('id')}", line)  # the one now at work
     return f"{line or _tool('dispatcher.py', 'run', f.repo, '--slug', f.slug)} --max-steps 1"
 
 
@@ -114,30 +118,48 @@ def _failed_thrice(f: Facts) -> Optional[Step]:
             "Fix the cause first.")
 
 
-def _locked_changed(f: Facts) -> bool:
-    """Whether an answer would be refused for a changed locked file, as autonomy.py decides it."""
+def _locked_changed(f: Facts, critical: str = "") -> bool:
+    """Whether an answer would be refused for a changed locked file, as autonomy.py decides it. With `critical` "no",
+    a standing go that covers the change lets it through."""
     try:
-        autonomy.check_locked(f.repo, f.m, "")
+        autonomy.check_locked(f.repo, f.m, "", critical=critical)
     except HandoffError:
         return True
     return False
 
 
+def _waits_on(passed_on: bool, locked: bool, covered: bool, state: object) -> str:
+    """Who the question row waits for. A go never settles a question the run passed on to the user."""
+    if covered and not passed_on:
+        return "Claude Code: the standing go covers the changed locked test"
+    if state == "scenarios":
+        return "the user: a locked test was changed"
+    if locked and not covered:
+        return "the user: a locked test was changed and a question waits"
+    return "the user: a question waits for them"
+
+
+def _flag(locked: bool, covered: bool) -> str:
+    """What `answer` needs beside the text."""
+    if covered:
+        return " --critical no"
+    return " --on-word TEXT" if locked else ""
+
+
 def _question(f: Facts) -> Optional[Step]:
-    """A question only the user can settle: one the run's answer passed on, or one asked beside a changed locked file."""
+    """A question only the user can settle: one the run's answer passed on, or one asked beside a changed locked file.
+    A changed locked file that the standing go covers does not wait for the user."""
     state = f.m.get("state")
     passed_on = state == "needs-user" and deliver.question_waits(f.repo)
     locked = (passed_on or state in autonomy.RUN_STATES) and _locked_changed(f)
     if not (passed_on or locked):
         return None
-    command = f"{_tool('factory_tool.py', 'answer', f.repo)} --text TEXT"
+    covered = locked and not _locked_changed(f, "no")
+    note = f"Read {HANDOFF_DIR}/{ANSWERS_FILE if passed_on else QUESTIONS_FILE} first."
     if state == "scenarios":
-        return ("the user: a locked test was changed", f"{command} --on-word TEXT",
-                "Look at the changed locked files first (git log).")
-    read = f"Read {HANDOFF_DIR}/{ANSWERS_FILE if passed_on else QUESTIONS_FILE} first."
-    if not locked:
-        return "the user: a question waits for them", command, read
-    return "the user: a locked test was changed and a question waits", f"{command} --on-word TEXT", read
+        note = "Look at the changed locked files first (git log)."
+    command = f"{_tool('factory_tool.py', 'answer', f.repo)} --text TEXT{_flag(locked, covered)}"
+    return _waits_on(passed_on, locked, covered, state), command, note
 
 
 def _screens_asked(f: Facts) -> Optional[Step]:
@@ -269,6 +291,15 @@ def _finding_lines(f: Facts) -> List[str]:
     return found or ["- none on record"]
 
 
+def _go_line(f: Facts) -> str:
+    """The standing go that counts now, by the kit's own names; never the user's word."""
+    go = standing_go.read(f.repo, time.time()) if f.policy["autonomy_on"] else None
+    if not go:
+        return "- standing go: none"
+    names = ", ".join(name for name in standing_go.COVERS if name in go["covers"])
+    return f"- standing go: {names} until {_when(go['until'])}"
+
+
 def _setting_lines(f: Facts) -> List[str]:
     policy, limit = f.policy, f.policy["less_agy"]["milestone_limit"]
     on = ", ".join(f"{name.replace('_', '-')} {'on' if policy[f'{name}_on'] else 'off'}" for name in SWITCHES)
@@ -278,7 +309,7 @@ def _setting_lines(f: Facts) -> List[str]:
         for who, held in policy["reserves"].items() if who in staffing.NAMES)
     points = "none" if limit is None else f"{limit * less_agy.POINTS:g} points"
     bad = ["- the settings file is not valid, so the default rules apply"] if policy["problem"] else []
-    return [f"- switches: {on}", f"- AGY Gemini limit per milestone: {points}", f"- reserves: {reserves}", *bad]
+    return [f"- switches: {on}", f"- AGY Gemini limit per milestone: {points}", f"- reserves: {reserves}", _go_line(f), *bad]
 
 
 def _spent(run: dict) -> Tuple[float, int]:
@@ -318,7 +349,8 @@ def _reading_lines(rows: List[dict]) -> List[str]:
 
 def _did_line(entry: dict) -> str:
     action = entry.get("action") if entry.get("action") in autonomy.ACTIONS else "another step"
-    word = "on the user's word" if entry.get("on_word") else "without asking"
+    without = "on the standing go" if entry.get("go") else "without asking"
+    word = "on the user's word" if entry.get("on_word") else without
     return (f"- {_when(entry.get('t'))} {action}, round {entry.get('round')}, at "
             f"{str(entry.get('head'))[:SHORT_SHA]}, {word}")
 
