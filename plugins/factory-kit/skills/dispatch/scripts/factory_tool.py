@@ -62,6 +62,7 @@ from handoff import (  # noqa: E402
     validate_package_scripts,
 )
 import agy_guard  # noqa: E402
+import nested_repos  # noqa: E402
 import autonomy
 import deliver
 import fix_milestone
@@ -282,6 +283,7 @@ def run_verify_checks(repo: Path, store: MilestoneStore, sroot: Path, lock: Sequ
 
 def cmd_verify(a: argparse.Namespace) -> int:
     repo = _check_product_repo(Path(a.repo))
+    nested_repos.refuse(repo)
     store = _open_store(repo)
     sroot = scenarios_root(repo, a.scenarios_dir)
     lock = [] if a.no_sandbox else agy_guard.product_lock(repo, scenarios_dir=sroot)

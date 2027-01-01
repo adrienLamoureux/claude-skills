@@ -20,7 +20,7 @@ Give `factory-advisor` the question, the options, your recommendation and the fi
 
 ## Before a run
 
-1. `git -C <repo> status --short` is empty and no dispatcher holds the product.
+1. `python3 -I <dispatch-skill-dir>/scripts/nested_repos.py <repo>` exits `0` (`1`: it set a nested repository aside; tell the user), then `git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.ignoreSubmodules=all -C <repo> status --short` is empty and no dispatcher holds the product. Use these settings for every git call in a product.
 2. Note the usage: `agy usage --json` and your own usage. Ask the user for what only they can see (Vibe's week is on Mistral's page), and for their limits for this milestone.
 3. `python3 -I <skill-dir>/scripts/track.py hand-over <repo>`: where the product stands and what comes next.
 4. If you are not on Sonnet, say so once and offer a session that is: in the desktop app, `start_session` with a Sonnet model, medium effort and the hand-over page in its brief; elsewhere, ask the user to pick Sonnet in a new session. If they would rather go on here, go on.

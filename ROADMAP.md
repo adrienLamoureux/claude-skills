@@ -469,6 +469,17 @@ machine: decide; functionality: default now, question later; critical, hosted or
 - [ ] Measure on the next Bridge milestone: hidden checks corrected before Engineering, rounds saved by the second
   look, Opus sessions of role `check-tester` and their cost, AGY Gemini points of a fix milestone.
 
+## A repository moved into the product: factory-kit 1.11.1
+
+Found by the 1.11.0 review, older than it: both locks let a repository made in a temp folder be renamed into the
+product, and plain `git status` then ran the program its settings name.
+
+- [x] Nested repositories are set aside and the run stops for the user, after every `agy` session and locked
+  command; the `verify` skill and playbook use guarded git calls (built, tested with fakes only, not installed).
+- [x] Decided 2027-01-01: no lock rule against `git init` or `git clone` (harden and detect).
+- [ ] Still exposed: plain git (yours or an editor's) between the moving and the next check, and a process a locked
+  run leaves behind that moves a repository in later.
+
 ## Waiting: factory-kit 1.12.0
 
 - [ ] Scripts: assumptions, parked pieces and questions as records, and a command that writes the return page.

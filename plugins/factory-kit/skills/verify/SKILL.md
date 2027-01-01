@@ -28,7 +28,7 @@ Evaluate the Engineering Orchestrator's delivery objectively without assuming ho
      - a narrow window;
      - the console.
    - Do **not** take Engineering's `.handoff/ux-review.md` at face value. Brand or taste trade-offs: with the product's `autonomy` switch off, ask the user; on (`staffing.py show <repo>`), take the best default that fits the charter, note it as an assumption for the return page and go on.
-   - **Stop the app.** `git status --porcelain` must be empty: a dirty tree fails the next check.
+   - **Stop the app.** Before any git call, run `python3 -I <dispatch-skill-dir>/scripts/nested_repos.py <repo>`: the app may have moved a repository into the product, whose programs plain git would run. Exit `1`: it has set them aside; tell the user and stop. Then `git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.ignoreSubmodules=all status --porcelain` must be empty: a dirty tree fails the next check. Never run git there without those settings.
    - **Record the result.** With no browser tool that can open the page, say so and record nothing.
      - Nothing found: `python3 -I <dispatch-skill-dir>/scripts/factory_tool.py screen-review <repo> --pass "<one line>"`
      - Switch on, no blocking fault: do not ask. Write the small faults to a file outside the repo and run `screen-review <repo> --pass "<one line>" --smaller <file>`. After the acceptance they all go into one fix milestone (`factory_tool.py add-fix <repo> --outcome "<one line>" --faults <file> --critical no`; the dispatch skill's playbook).
