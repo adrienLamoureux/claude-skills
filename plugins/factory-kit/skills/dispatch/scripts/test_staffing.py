@@ -215,6 +215,17 @@ class FileTest(unittest.TestCase):
         self.assertEqual(got["reserves"]["agy"], {"weekly": 0.5, "five_hour": 0.15})
         self.assertEqual((got["contractor_on"], got["problem"]), (True, ""))
 
+    def test_the_check_tester_and_unattended_settings(self):
+        got = st.load_policy(self.repo)
+        self.assertEqual((got["checks"], got["unattended"]), (
+            {"model": "opus", "effort": "medium"}, {"fixes_in_a_row": 1, "go_hours": 24, "go_max_hours": 72}))
+        for given in ({"checks": {"model": " "}}, {"checks": {"effort": "huge"}}, {"checks": []},
+                      {"unattended": {"fixes_in_a_row": 0}}, {"unattended": {"go_hours": 1.5}},
+                      {"unattended": {"go_max_hours": True}}):
+            with self.subTest(given=given):
+                self.file.write_text(json.dumps(given))
+                self.assertIn("is not valid", st.load_policy(self.repo)["problem"])
+
     def test_effort_follows_the_model_unless_the_file_names_one(self):
         for given, effort in (({}, "high"), ({"model": "mistral-5-flash"}, "high"), ({"model": "mistral-5-nano"}, "low"),
                               ({"model": "mistral-5-nano", "thinking": "high"}, "high")):

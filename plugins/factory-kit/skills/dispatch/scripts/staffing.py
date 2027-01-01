@@ -88,6 +88,8 @@ SHAPE = {  # a leaf is (default, what it may hold)
     "less_agy": {"review_model": (REVIEW_MODEL, _text), "review_effort": (REVIEW_EFFORT, _effort),
                  "review_time_limit_s": (REVIEW_TIME_LIMIT_S, _count),
                  "milestone_limit": (None, lambda v: v is None or _share(v))},  # 0.30 = 30 points
+    "checks": {"model": ("opus", _text), "effort": ("medium", _effort)},  # who tests hidden checks
+    "unattended": {"fixes_in_a_row": (1, _count), "go_hours": (24, _count), "go_max_hours": (72, _count)},
     "products": ({}, _products),
 }
 

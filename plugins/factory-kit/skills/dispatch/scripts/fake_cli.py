@@ -135,9 +135,11 @@ def _vibe(argv: list, scenario: dict, scenario_path: str) -> int:
 
 def _claude_key(prompt: str) -> str:
     """Which scenario a Claude Code prompt asks for."""
-    return (
-        "review" if prompt.startswith("You review code that another worker wrote.")  # looked for first: these three
-        else "decide" if "You decide what happens to one piece of work" in prompt  # quote others' words or names
+    return (  # the first four are looked for first: they quote others' words or names
+        "trial" if prompt.startswith("You test hidden checks before a product is built against them.")
+        else "twice" if prompt.startswith("You find out who is wrong when a hidden check failed twice.")
+        else "review" if prompt.startswith("You review code that another worker wrote.")
+        else "decide" if "You decide what happens to one piece of work" in prompt
         else "fix" if "doubts about your hidden checks" in prompt
         else "clarify" if "questions.md" in prompt
         else "spec" if "Client PM/BA" in prompt

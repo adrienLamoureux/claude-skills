@@ -104,7 +104,7 @@ def _summary(text: str) -> str:
     return line
 
 
-def _faults(path: str, repo: Path) -> str:
+def faults_text(path: str, repo: Path) -> str:
     """The faults file, refused when it could not be shown to Engineering."""
     raw = read_own(Path(path).expanduser(), limit=MAX_FAULTS_BYTES + 1)
     if raw is None:
@@ -135,7 +135,7 @@ def _passed(store: MilestoneStore, a: argparse.Namespace) -> None:
     """Record a pass; with `--smaller` its faults are kept and the pass is logged."""
     m = store.current()
     summary = _summary(a.summary)
-    kept = None if a.smaller is None else _keep(store.repo, m, _faults(a.smaller, store.repo))
+    kept = None if a.smaller is None else _keep(store.repo, m, faults_text(a.smaller, store.repo))
     _write(store, "passed", summary)
     if kept:
         autonomy.did(store.repo, m, "screen-pass", smaller=str(kept))
@@ -153,7 +153,7 @@ def cmd_screen_review(a: argparse.Namespace) -> int:
         _passed(store, a)
     else:
         verdict = [f"# Client Verdict — {m['id']} (round {m['round']})", "", "**Status:** REJECTED", "",
-                   "## Screen review", _faults(a.faults, repo)]
+                   "## Screen review", faults_text(a.faults, repo)]
         print(rejected_line(store.reject("\n".join(verdict))))
     print("start the run again to go on")
     return 0

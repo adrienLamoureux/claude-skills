@@ -13,7 +13,6 @@ import dataclasses
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 import capacity
+import check_files
 import contractor
 import contractor_box as box
 import handoff
@@ -42,7 +42,6 @@ CORRECTION = {"kind": "check-fix", "role": "client-qa", "backend": "claude",  # 
 REMEMBERED = ("money", "plan", "rate", "limit", "signin")  # `setup` and `unknown` can come from the tighter lock
 PHASES = ("read", "fix", "done")
 PROGRESS, BEFORE, DOUBTS, ANSWER = "progress.json", "before", "doubts.md", "answer.md"
-RUNS = "runs"  # the top folder of a milestone's checks that is no part of them
 
 # The only texts of a notice: no word of Vibe, of a check or of an exception.
 NOT_READ = "the checks were not read ({}); going on without it"
@@ -84,39 +83,6 @@ Answer with one line per claim: what you corrected, or why you dismissed it.
 # ---- The checks as files --------------------------------------------------------------------------
 
 
-def _raise(error: OSError) -> None:
-    raise error
-
-
-def _files(folder: Path) -> List[str]:
-    """Every file of the checks in `folder`. A link, or what is no plain file, is a HandoffError."""
-    found: List[str] = []
-    for root, dirs, files in os.walk(folder, onerror=_raise):
-        if Path(root) == folder and RUNS in dirs:
-            dirs.remove(RUNS)
-        for path in (Path(root) / name for name in [*dirs, *files]):
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
-                raise handoff.HandoffError(f"not a plain file or folder: {path}")
-        found += [(Path(root) / name).relative_to(folder).as_posix() for name in files]
-    return sorted(found)
-
-
-def _hashes(folder: Path) -> Dict[str, str]:
-    return {rel: handoff.sha256_file(folder / rel) for rel in _files(folder)}
-
-
-def _copy(src: Path, dest: Path) -> None:
-    """The checks of `src`, bytes and modes, in the place of those of `dest`, whose runs/ stays. Also the restore."""
-    names = _files(src)  # nothing is removed unless the source can be read
-    dest.mkdir(parents=True, exist_ok=True)
-    for path in list(dest.iterdir()):
-        if path.name != RUNS:
-            box._remove(path)
-    for rel in names:
-        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(src / rel, dest / rel)
-
-
 def _spec(repo: Path) -> bytes:
     data = handoff.read_own(repo / handoff.SPEC_PATH)
     if data is None:
@@ -145,13 +111,13 @@ def resume(repo: Path, mid: str, mdir: Path) -> bool:
         try:
             if progress["spec"] == hashlib.sha256(_spec(repo)).hexdigest():
                 if progress["phase"] == "fix":
-                    _copy(state / BEFORE, mdir)
-                if _hashes(mdir) == progress["checks"]:
+                    check_files.copy(state / BEFORE, mdir)
+                if check_files.hashes(mdir) == progress["checks"]:
                     load_manifest(mdir)
                     return True
         except (handoff.HandoffError, OSError, ValueError) as exc:
             print(f"factory: {exc}", file=sys.stderr)
-    box._remove(state)
+    box.remove(state)
     return False
 
 
@@ -169,10 +135,10 @@ class _Step:
     def open(self) -> None:
         self.progress = _load(self.state)
         if self.progress is None or self.progress["phase"] == "read":  # nothing has written in the checks yet
-            _copy(self.mdir, self.state / BEFORE)  # whole before the first progress.json
+            check_files.copy(self.mdir, self.state / BEFORE)  # whole before the first progress.json
         if self.progress is None:
             self.progress = {"version": 1, "spec": hashlib.sha256(_spec(self.ctx.repo)).hexdigest(),
-                             "checks": _hashes(self.state / BEFORE), "phase": "read", "starts": 0, "told": []}
+                             "checks": check_files.hashes(self.state / BEFORE), "phase": "read", "starts": 0, "told": []}
             self.save()
         for run, notice in self.progress["told"]:  # a kill can have come between the two
             self.ctx.tell(run, notice)
@@ -232,7 +198,7 @@ def _read(step: _Step) -> bool:
         return False
     here = box.reading_box(ctx.repo)
     box.wipe_reading(ctx.repo)
-    _copy(step.mdir, here.copy / "checks")
+    check_files.copy(step.mdir, here.copy / "checks")
     (here.copy / handoff.SPEC_PATH).parent.mkdir(parents=True)
     (here.copy / handoff.SPEC_PATH).write_bytes(_spec(ctx.repo))
     # Vibe has no tool that lists a folder, so the prompt names the files.
@@ -302,18 +268,6 @@ def _judge(step: _Step, here: box.Box, proc: subprocess.CompletedProcess, starte
     return False
 
 
-def _accepted(mdir: Path, before: Path) -> Tuple[Dict[str, str], str]:
-    """(the hashes of the corrected checks, ""), or why the correction may not be kept."""
-    try:
-        ids = {s.id for s in load_manifest(mdir)}
-        checks = _hashes(mdir)
-    except (handoff.HandoffError, OSError, ValueError):
-        return {}, "the checks no longer load"
-    if ids != {s.id for s in load_manifest(before)}:
-        return {}, "the set of scenarios changed"
-    return checks, ""
-
-
 def _correct(step: _Step, fix: Callable[[str], Tuple[bool, str, dict]]) -> bool:
     """The correction. True when a pause or a signal cut it."""
     ctx, before = step.ctx, step.state / BEFORE
@@ -328,9 +282,9 @@ def _correct(step: _Step, fix: Callable[[str], Tuple[bool, str, dict]]) -> bool:
     started = step.begin(CORRECTION, "Claude Code is looking at the doubts about the checks")
     ok, answer, figures = fix(prompt)
     ctx.guard()
-    checks, why = _accepted(step.mdir, before) if ok else ({}, contractor.BACKUP_FAILED)
+    checks, why = check_files.accepted(step.mdir, before) if ok else ({}, contractor.BACKUP_FAILED)
     if why:
-        _copy(before, step.mdir)
+        check_files.copy(before, step.mdir)
         if not ok and ctx.stop():
             step.end(CORRECTION, started, False, figures)
             return True
@@ -349,7 +303,7 @@ def _give_up(step: _Step, error: Exception) -> bool:
     print(f"factory: {error}", file=sys.stderr)
     phase = step.progress["phase"] if step.progress else "read"
     if phase == "fix":
-        _copy(step.state / BEFORE, step.mdir)  # a failure goes up: broken checks must not be handed over
+        check_files.copy(step.state / BEFORE, step.mdir)  # a failure goes up: broken checks must not be handed over
     if step.ctx.stop():
         return True
     if phase != "done":
@@ -362,7 +316,7 @@ def _tidy(step: _Step, *folders: Path) -> None:
     """Remove the reading's folder, and `folders`. The locks hide what is left, so nothing here stops the step."""
     for folder in folders:
         try:
-            box._remove(folder)
+            box.remove(folder)
         except OSError as exc:
             print(f"factory: {exc}", file=sys.stderr)
     try:

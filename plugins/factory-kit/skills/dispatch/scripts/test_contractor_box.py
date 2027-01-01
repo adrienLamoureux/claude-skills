@@ -110,7 +110,7 @@ class CopyTests(_Repo):
             _put(self.box.copy / f"f{i:02}")
         changes, problems = cb.collect(self.box.copy, {})
         self.assertEqual((len(changes), problems), (40, ["41 files changed, over the limit of 40"]))
-        cb._remove(self.box.copy)
+        cb.remove(self.box.copy)
         for i in range(5):
             _put(self.box.copy / f"f{i}", "x" * 250_000)
         self.assertEqual(cb.collect(self.box.copy, {})[1], ["the changed files are over 1024 KB together"])
@@ -404,7 +404,7 @@ class NotAsCommittedTests(_Repo):
                          ["a.py/x", "link", "sub", "sub/x.py"])
 
     def test_a_repository_that_names_objects_by_sha256(self) -> None:
-        cb._remove(self.repo / ".git")
+        cb.remove(self.repo / ".git")
         git(self.repo, "init", "-q", "--object-format=sha256")
         git(self.repo, "config", "user.name", "t")
         git(self.repo, "config", "user.email", "t@example.invalid")

@@ -102,7 +102,7 @@ def dirty(repo: Path) -> bool:
     return bool(_git(repo, "status", "--porcelain", "--untracked-files=normal"))
 
 
-def _remove(path: Path) -> None:
+def remove(path: Path) -> None:
     """Delete a file, link or folder without following links; folders a run made read-only are opened first."""
     if path.is_symlink() or path.is_file():
         path.unlink()
@@ -118,7 +118,7 @@ def _remove(path: Path) -> None:
 def clean(box: Box) -> None:
     for path in (box.copy, box.out, box.proof):
         try:
-            _remove(path)
+            remove(path)
         except OSError:
             pass  # fresh_copy removes it again before the next attempt, and fails loudly there
 
@@ -127,7 +127,7 @@ def wipe_reading(repo: Path) -> None:
     """Remove the whole folder of a reading, which holds hidden checks; HandoffError when it is still there."""
     root = reading_box(repo).root
     try:
-        _remove(root)
+        remove(root)
     except OSError as exc:
         raise HandoffError(f"cannot remove {root}: {exc}") from exc
     if os.path.lexists(root):
@@ -200,7 +200,7 @@ def fresh_copy(repo: Path, dest: Path) -> Dict[str, str]:
     files = [(rel, FILE_MODES[mode], oid) for rel, (mode, oid) in _head(repo).items()
              if mode in FILE_MODES and not (_bad_name(rel) or is_protected_path(rel)
                                             or {".", "..", ".vibe"} & set(rel.lower().split("/")))]
-    _remove(dest)
+    remove(dest)
     dest.mkdir(parents=True)
     before: Dict[str, str] = {}
     for (rel, mode, _), data in zip(files, _blobs(repo, [oid for _, _, oid in files])):

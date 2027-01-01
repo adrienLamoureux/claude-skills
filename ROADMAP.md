@@ -454,22 +454,28 @@ The user works like a CEO who is often away: one principle instead of a list of 
 machine: decide; functionality: default now, question later; critical, hosted or restricted: park it).
 
 - [x] Playbook text: the principle, tested hidden checks, a separate checker after a repeated failure, the return
-  page (written, not released; the version is bumped with the scripts below).
-- [ ] Scripts: the run tests new hidden checks before Engineering starts, and starts the separate checker by itself
-  when a check fails twice (Bridge milestone 7: 3 of 4 failing checks were faulty, and AGY spent a round on them).
-- [ ] Scripts: assumptions, parked pieces and questions as records, and a command that writes the return page.
-- [ ] Scripts: a standing go for an unattended run, with what it covers, instead of quoting a word per command.
-- [ ] Scripts: a queue over several milestones: park one, go on with the next that does not depend on it, and turn
-  the user's answers into one fix milestone.
-- [x] Playbook text: heal what you can yourself, also after an acceptance and when the kit has no path for it
-  (Bridge milestone 8: six small faults waited for the user twice, once to start the fix and once because the kit
-  cannot add a milestone after an accepted one).
-- [ ] Scripts: a fix milestone can be added after an accepted one, with its own hidden checks, so that open small
-  faults are repaired inside the kit without the user.
-- [ ] Skills `verify`, `spec` and `scenarios` say the same as the playbook.
+  page; heal what you can yourself, also after an acceptance and when the kit has no path for it.
+- [x] Scripts: with `autonomy` on, the run tests new hidden checks before Engineering starts, and starts a separate
+  checker by itself when a check fails twice (Bridge milestone 7: 3 of 4 failing checks were faulty, and AGY spent
+  a round on them) (built, tested with fakes only, not installed).
+- [x] Scripts: a standing go for an unattended run, for gaps in the spec and locked tests, for a set time
+  (built, tested with fakes only, not installed).
+- [x] Scripts: `add-fix` adds a fix milestone after an accepted one, with its own hidden checks (Bridge milestone 8:
+  six small faults waited for the user twice) (built, tested with fakes only, not installed).
+- [x] Skills `verify`, `spec` and `scenarios` say the same as the playbook (built, not installed).
 - [x] The session that runs the Factory is on Sonnet, to use less of Claude Code's week: an Opus `factory-advisor`
-  agent, a "Models" table in the playbook (fixes and check testing on Opus) and a check at the start of a run
-  (written, not released, ships with 1.11.0). Unproven: one week of Opus share and reversed decisions decides.
+  agent, a "Models" table in the playbook and a check at the start of a run (built, not installed). Unproven: one
+  week of Opus share and reversed decisions decides.
+- [ ] Measure on the next Bridge milestone: hidden checks corrected before Engineering, rounds saved by the second
+  look, Opus sessions of role `check-tester` and their cost, AGY Gemini points of a fix milestone.
+
+## Waiting: factory-kit 1.12.0
+
+- [ ] Scripts: assumptions, parked pieces and questions as records, and a command that writes the return page.
+  Waits because parked pieces need the queue's parked state, and the page is written by hand today without harm.
+- [ ] Scripts: a queue over several milestones: park one, go on with the next that does not depend on it. Waits
+  because it changes what "current milestone" means in about 8 readers, and dependencies between milestones are
+  recorded nowhere. Its last part is covered: the user's answers can become one fix milestone (`add-fix`).
 
 ## Factory — still open (0.4.x and later)
 

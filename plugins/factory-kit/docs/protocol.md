@@ -1,4 +1,4 @@
-# `.handoff/` Protocol (`factory-kit` 1.10.0)
+# `.handoff/` Protocol (`factory-kit` 1.11.0)
 
 `factory-kit` (Client: PM / BA / Independent QA / Judge) and the external Engineering Orchestrator (e.g., `craft-kit` in `antigravity-skills`) communicate strictly through files in `<repo>/.handoff/` (git-ignored) and repository docs. Hidden acceptance checks live outside the repo in `<repo>.scenarios/<mid>/`.
 
@@ -11,7 +11,7 @@
 ## Two-Sided UX Check (UI milestones only)
 
 - **Engineering** runs technical UI/a11y checks (rendering, console/network errors, responsive layout, keyboard/ARIA) into `.handoff/ux-evidence/` and `.handoff/ux-review.md` before delivering.
-- **Client** independently evaluates product/functional UX (user journeys, copy clarity, loading/empty/error states) during verification and never rubber-stamps `.handoff/ux-review.md`. Subjective brand/aesthetic choices escalate to the human.
+- **Client** independently evaluates product/functional UX (user journeys, copy clarity, loading/empty/error states) during verification and never rubber-stamps `.handoff/ux-review.md`. Subjective brand/aesthetic choices escalate to the human; with the product's `autonomy` switch on, the supervising session takes a default, notes it and asks at the end.
 
 **The screen review is required** for a product whose stack has `react` or `web`, unless `screen_review` is `false` for it in `staffing.json`. A delivery that passes the script checks without one is not accepted: the run writes state `stopped` and notifies `screen-review` once per round and commit: `<mid> round <n> passed the script checks and waits for a screen review of <sha7> by Claude Code (verify skill, step 3)`. The milestone stays `delivered` and no failure is counted. A failing delivery is rejected without a review.
 
@@ -149,11 +149,48 @@ It never holds the run. Vibe missing, signed out, held back, refused or timed ou
 |---|---|
 | `reading/` | The Vibe session's folder; wiped at the start and end of the step and before every work order |
 | `<mid>/before/` | Byte copies of the checks that loaded; removed at the end of the step |
-| `<mid>/progress.json` | Spec and check hashes, phase (`read`, `fix`, `done`), starts, what is still to be told |
+| `<mid>/progress.json` | Spec and check hashes, phase (`read`, `fix`, `done`), starts, what is still to be told. A pause or signal that cuts the trial's step also writes it, adding `tested` (whether the trial had finished), also with the reader off; with the reader off it is removed at the handover |
 | `<mid>/doubts.md` | Vibe's answer, when it had doubts (kept for you) |
 | `<mid>/answer.md` | Claude Code's answer (kept for you) |
 
 `runs.jsonl` gets a line `<mid>:check-reading:<round>` (role `check-reader`, backend `vibe`) and, after doubts, `<mid>:check-fix:<round>` (role `client-qa`, backend `claude`). Notices have kind `check-reader`, in fixed words only: nothing Vibe or a check says.
+
+## Testing the Hidden Checks
+
+Only with the product's `autonomy` switch on. Both steps use one kind of session of Claude Code (`checks` in `staffing.json`: `opus`, `medium`; run role `check-tester`). It reads and writes with permission rules only, never reads the product, and may write only in the folders of the checks it is given. What it leaves is kept only when the session succeeds, every `scenarios.json` loads with the same scenario ids, every scenario that ran a script still names one and every script parses; otherwise every folder is put back byte for byte. No session starts when the folders cannot be copied first (a check left a link there, say; the trial removes such links before its session). A session that was killed is put back by the next run. No script can prove that a corrected check still asks enough.
+
+**Trial** (state `scenarios`, after any check reading, before the spec is committed and handed over):
+
+1. A script notes what costs nothing: scripts Python cannot parse and, once a milestone is accepted, how the new checks do against the product as it is (a check that passes before the work, one that ended without saying what it saw, or a product that did not start). That run is kept as round 0.
+
+   The product runs on a throwaway copy in the temp folder, deleted afterwards: ignored files and `.git` included; not `.factory/`, sockets, pipes or a `.git` that is not a folder. Under the Factory's lock, the real folder and its git folders (also one kept elsewhere) are closed to writing, and the copy's `.factory/` to reading and writing. As in the real folder, the product cannot write git's settings there (`config`, `commondir`, `gitdir`, `hooks/`, `modules/`, a nested `.git`) or move `.git`: git runs programs named in them, and the checks run unlocked. Nor can it write beside the copy, or make a `.git` or `HEAD` in any folder above it. Without a lock (`--no-agy-sandbox`, or not macOS and no wrapper), only the copy protects: code that holds the real folder's absolute path can still write there. With `--worker-wrapper`, no product is run on the copy, and the session is told that no check was run. A killed run can leave the copy behind.
+2. One session gets these notes as claims, with the charter, the spec and the checks, and corrects a check only to match the spec.
+3. What the spec leaves open goes to `<repo>.logs/spec-gaps/<mid>.md` (at most 20 lines).
+
+A failed or refused session never holds the run. A script that still cannot be parsed is never handed over: a failed step, and the next run writes the checks again.
+
+**Twice** (state `delivered`, after a failed verify). A check has failed twice when the last failed verify of the milestone and its latest earlier one of another commit both name it, with no passed verify in between; checks of earlier milestones count. The source is `.factory/verify.jsonl`, whose lines now carry `head`; a line without it counts as another commit. A `verify` by hand writes no line. Before the session, Claude Code's reserves are asked and **hold** the run. The session reads the spec, each failing check with its log and, for a check of an earlier milestone, the spec at that milestone's acceptance; the present spec wins where it changes an earlier one on purpose. It names each check `product`, `spec` or `check`.
+
+- A corrected check is verified again at once: the milestone stays `delivered`, no round and no `agy` call.
+- Otherwise the milestone is rejected as before. `.handoff/verdict.md` gets `## Checked twice`: for `product`, that the product is wrong; for `spec`, to ask in `.handoff/questions.md` first. These lines stay in later verdicts while the check fails.
+- Each check is looked at once in a milestone, also when the session failed. One that was stopped is not counted.
+
+| File in `<repo>.logs/` | What it holds |
+|---|---|
+| `checks/<mid>/check-trial-was/`, `check-twice-was/` | The checks as they were, when something was changed. A later session of the same kind only adds the folders not there yet |
+| `checks/<mid>/check-trial-answer.md`, `check-twice-answer.md` | The session's answer |
+| `checks/<mid>/check-trial-before/`, `check-twice-before/` | The copies while a session runs |
+| `checks/<mid>/twice.json` | Which checks were looked at, in which round, and the fault named |
+| `checks/<mid>/specs/` | Specs of earlier milestones, for the session |
+| `spec-gaps/<mid>.md` | Gaps in the spec the trial found, in the spec's words |
+
+Writing the checks again clears `checks/<mid>/`. They are not written again while they still stand: after a reading, or after a pause or signal cut the trial's step (a finished trial is then not repeated). Notices have kind `check-trial` and `check-twice`: fixed words, counts, ids and paths, never a word of a check or of the session.
+
+## Fix Milestones
+
+`factory_tool.py add-fix <repo> --outcome TEXT --faults FILE [--critical no] [--on-word TEXT]` adds a milestone that only repairs faults of the latest accepted one, and prints `added <mid> (fixes <mid>): <outcome>; start the run again to go on`. Its id is the highest number plus 1, its place directly before the first milestone that is not accepted (else last), and it carries `"kind": "fix"` and `"fixes"`. The charter is not changed. The faults are copied to `<repo>.logs/fixes/<mid>.md`, which Engineering cannot open; the spec writer reads them, writes at least one requirement for each and adds nothing else. From there it is a milestone like any other.
+
+Refused with exit 2 and nothing written: a dispatcher holds the repo; the switch is off and there is no `--on-word`; a dirty tree; no accepted milestone; the current milestone has started; an outcome that is not one line of 1 to 200 characters; a faults file that is unreadable, empty, too large, not UTF-8 or names the hidden checks; and without `--on-word`, no `--critical no`, or `unattended.fixes_in_a_row` (1) repairs already waiting or last accepted.
 
 ## Less Work for AGY
 
@@ -187,7 +224,7 @@ The record is `claude_reviews` of the milestone in `.factory/record.json`, newes
 
 ## Autonomy
 
-A product switch of its own, off by default (`staffing.py autonomy on|off <repo>`; `less-agy` does not touch it). The dispatcher does not read it; `factory_tool.py deliver` and `answer` and the hand-over page do. What the supervising session may then do unasked: `references/playbook.md` of the dispatch skill.
+A product switch of its own, off by default (`staffing.py autonomy on|off <repo>`; `less-agy` does not touch it). It is read by the dispatcher (testing the hidden checks, the guard on locked files), by `factory_tool.py deliver`, `add-fix`, `prepare`, `answer` and `standing-go`, and by the hand-over page. What the supervising session may then do unasked: `references/playbook.md` of the dispatch skill.
 
 **`factory_tool.py deliver <repo> [--saved-data no | --saved-data-checked TEXT] [--on-word TEXT]`** exits 0 with `<mid> round <n>: delivered (<action>); start the run again to have it checked`, or 2 with one reason per line and nothing written. It is refused while a dispatcher holds the repo, and without the switch or `--on-word`. Every case needs a clean tree, an empty tamper check, a valid `app.json` and the code rules.
 
@@ -199,7 +236,7 @@ A product switch of its own, off by default (`staffing.py autonomy on|off <repo>
 
 It marks the findings owed `done`, sets `delivered` without a new round, and records an extra check as `m["extra_checks"] = [{"round": 3, "head": "<sha>", "t": 0.0}]` (absent means none). A failed extra check ends at `needs-user` again.
 
-**Locked tests.** With the switch on and a recorded baseline, nothing takes a new baseline over a tamper line other than the changed `docs/spec.md`, or the changed test would become the rule. `factory_tool.py answer` and `prepare` refuse without `--on-word`. The dispatcher, before it writes the hidden checks or answers a clarification, stops instead: run status `needs-user`, the milestone still `scenarios` or `needs-clarification`, no session and no failure counted. In each case ask the user, then run `factory_tool.py answer <repo> --text TEXT --on-word TEXT` (or `prepare` with `--on-word`, if that is what refused); in `scenarios`, `answer` only takes the new baseline.
+**Locked tests.** With the switch on and a recorded baseline, nothing takes a new baseline over a tamper line other than the changed `docs/spec.md`, or the changed test would become the rule. Once a milestone was handed over, `prepare` counts the changed spec too: it is a gap being closed. `factory_tool.py answer` and `prepare` refuse without `--on-word` or a standing go with `--critical no` ("Standing Go"). The dispatcher, before it writes the hidden checks or answers a clarification, stops instead: run status `needs-user`, the milestone still `scenarios` or `needs-clarification`, no session and no failure counted. In each case ask the user, then run `factory_tool.py answer <repo> --text TEXT --on-word TEXT` (or `prepare` with `--on-word`, if that is what refused); in `scenarios`, `answer` only takes the new baseline.
 
 **The log**, `<repo>.logs/autonomy.jsonl`, one JSON object per line:
 
@@ -208,11 +245,30 @@ It marks the findings owed `done`, sets `delivered` without a new round, and rec
 {"t": 0.0, "milestone": "m7", "round": 3, "kind": "did", "action": "extra-check", "head": "<sha>", "on_word": "", "saved_data": "no"}
 ```
 
-`action` is `finish-delivery`, `own-fix`, `extra-check`, `locked-tests` (with `changed`) or `screen-pass` (with `smaller`, the kept file). `factory_tool.py asked` adds the questions and never writes the record; `--count` prints one line per milestone. `on_word` and `saved_data` are what was said, logged and not proven.
+`action` is `finish-delivery`, `own-fix`, `extra-check`, `locked-tests` or `spec-gap` (with `changed`; `spec-gap` when the spec is among them), `add-fix` (with `fixes` and `faults`) or `screen-pass` (with `smaller`, the kept file). A step taken under a standing go has `"go": <its time>` and an empty `on_word`; a go given or ended is a line of its own:
+
+```json
+{"t": 0.0, "milestone": "m7", "round": 1, "kind": "go", "word": "…", "covers": ["spec-gaps"], "until": 0.0}
+```
+
+`factory_tool.py asked` adds the questions and never writes the record; `--count` prints one line per milestone. `on_word` and `saved_data` are what was said, logged and not proven.
+
+## Standing Go
+
+One word of the user that holds for a set time, for an unattended run.
+
+```
+factory_tool.py standing-go <repo> --word TEXT --covers spec-gaps[,locked-tests] [--hours N]
+factory_tool.py standing-go <repo> (--show | --end)
+```
+
+It is kept in `<repo>.logs/standing-go.json` (`version`, `t`, `until`, `covers`, `word`), outside the repo and the record, so it can be given while a run is on. One at a time: a new one replaces it. It ends at `until` (`unattended.go_hours`, 24, at most `go_max_hours`, 72) or by `--end`, and counts only with `autonomy` on.
+
+It lets `prepare` and `answer` through only with `--critical no` on the command, and only when it covers every change: `spec-gaps` the changed spec, `locked-tests` changed tests. Never the charter, a deleted file or a protected config, a push, a higher limit, a critical matter, and nothing of `deliver`. The run itself never uses it. `--critical no` and the word are logged, not proven.
 
 ## Hand-Over
 
-`track.py hand-over <repo> [--start COMMAND]` builds a page from the record, `runs.jsonl`, `state.json`, `staffing.json` and the two logs, prints it and writes `<repo>.logs/hand-over.md`. It never copies `state.json`'s message, `notify.log`, a finding, a question, a run's `why` or a tool's output. `--start` is kept in `<repo>.logs/start-command`, its `--max-steps` removed.
+`track.py hand-over <repo> [--start COMMAND]` builds a page from the record, `runs.jsonl`, `state.json`, `staffing.json` and the two logs, prints it and writes `<repo>.logs/hand-over.md`. It never copies `state.json`'s message, `notify.log`, a finding, a question, a run's `why` or a tool's output. `--start` is kept in `<repo>.logs/start-command`, its `--max-steps` removed. A `--milestone` value in it is shown as the current milestone's id. The page says which standing go counts (its names and end, never the word) and marks a step taken on it.
 
 `<repo>.logs/readings.jsonl` gets one line when a step starts, also with every switch off (it is then the only new file of a run), shares used: `{"t": 0.0, "key": "m7:order:1", "agy": {"gemini-weekly": 0.35}, "claude": {"seven_day": 0.16}}`. The page's Claude Code figure is the sum of the rises between them (a fall counts as a reset): at least that much, other sessions included.
 
@@ -421,6 +477,6 @@ In headless mode on macOS, `dispatcher.py` runs `agy` inside a fail-closed Seatb
 - **Accessible:** `<repo>` (read/write, including commits and branches such as `factory/<mid>`), `~/.gemini` (read; write only for `agy`'s own state, see below), temp dirs and `/dev`, `~/Library` and `~/Applications` (read-only for toolchains, minus sensitive paths above), and `~/Library/Keychains` (read-only, write-denied for `agy` OAuth).
 - **Git settings are read-only:** `.git/config*`, `.git/hooks`, `commondir`, submodule folders and any nested `.git`. Git starts programs named there, and the Client runs git outside the lock. So `git config`, `git worktree add`, `git submodule add` and branch tracking fail for Engineering. The Client's own git calls also switch off `core.fsmonitor`, hooks, commit signing and submodules.
 - **Antigravity settings are read-only:** in `~/.gemini`, `agy` writes only `antigravity-cli/{brain,cache,conversations,crashes,implicit,log,media_cas,presence,scratch}` and its summary, log and id files. MCP servers, plugins, skills, settings and helper programs stay as you left them, because your own unlocked `agy` loads them later. Install or update plugins such as craft-kit yourself, outside a run. The desktop app's folder (`~/.gemini/antigravity`) is not readable.
-- **The product's build, tests and app run locked too:** `/verify` and the dispatcher start `build`, `suite`, `start` and `cli` from `.handoff/app.json` in a stricter lock (no `~/.gemini`, no Keychains) without your credentials. Hidden checks get `FACTORY_APP_CLI` as a script that applies that lock; they must not start the app's files directly. If the lock cannot be prepared on macOS, nothing runs. On other systems, or with `--no-agy-sandbox` (`factory_tool.py verify --no-sandbox`), they run without a lock. With `--worker-wrapper`, that wrapper is the lock, and it must keep the git settings above read-only itself.
+- **The product's build, tests and app run locked too:** `/verify` and the dispatcher start `build`, `suite`, `start` and `cli` from `.handoff/app.json` in a stricter lock (no `~/.gemini`, no Keychains) without your credentials. Hidden checks get `FACTORY_APP_CLI` as a script that applies that lock; they must not start the app's files directly. If the lock cannot be prepared on macOS, nothing runs. On other systems, or with `--no-agy-sandbox` (`factory_tool.py verify --no-sandbox`), they run without a lock. With `--worker-wrapper`, that wrapper is the lock, and it must keep the git settings above read-only itself. The trial of new hidden checks cannot close such a wrapper around its copy, so it runs no product then ("Testing the Hidden Checks").
 - **Client sessions:** each `claude -p` step can only read and write files (no shell), and writes only its own: `docs/spec.md`, the milestone's scenarios folder, or `.handoff/answers.md` plus the spec. It loads no project settings or hooks. The check correction is one of them: it reads only the charter, the spec and the milestone's scenarios folder, and writes only that folder. The Claude Code backup of a work order is held more tightly (see "Contractor Lock").
 - **Canary gate:** before the first headless run against a repo/profile/version fingerprint, run `agy_guard.py canary <repo>`. `dispatcher.py` refuses to start `agy` if the free probe fails or the canary record is missing (unless `--skip-canary` or `--no-agy-sandbox` is passed).

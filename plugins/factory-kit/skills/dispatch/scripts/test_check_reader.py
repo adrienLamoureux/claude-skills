@@ -256,14 +256,14 @@ class Reading(_Reader):
 
     def test_only_checks_that_cannot_be_restored_stop_the_step(self) -> None:
         p = self.ready(vibe={"text": DOUBT}, fix={**CORRECTS, "exit": 1})
-        real = check_reader._copy
+        real = check_reader.check_files.copy
 
         def cannot(src: Path, dest: Path) -> None:
             if dest == p.sroot / "m1":
                 raise OSError("cannot")
             real(src, dest)
 
-        with mock.patch.object(check_reader, "_copy", cannot):
+        with mock.patch.object(check_reader.check_files, "copy", cannot):
             self.go(p, code=1)
         self.assertEqual(p.milestone()["state"], "scenarios")
         self.tools(p, vibe={"text": DOUBT}, fix={})
@@ -335,17 +335,17 @@ class Restarts(_Reader):
         half = {"files": {"s.py": "assert half", "scenarios.json": "{", "extra.py": "x\n"}}
         cases = (  # where the dispatcher dies; then the Vibe and correction sessions paid in all
             ("while reading", check_reader, "_judge", 2, 1),
-            ("while correcting", check_reader, "_accepted", 1, 2),
+            ("while correcting", check_reader.check_files, "accepted", 1, 2),
             ("before the handoff", handoff.MilestoneStore, "prepare_handoff", 1, 1),
         )
         for name, owner, function, readings, corrections in cases:
             with self.subTest(name):
-                p = self.ready(vibe={"text": DOUBT}, fix=half if function == "_accepted" else CORRECTS)
+                p = self.ready(vibe={"text": DOUBT}, fix=half if function == "accepted" else CORRECTS)
                 self.dies(p, owner, function)
-                self.tools(p, vibe={"text": DOUBT}, fix={"text": "dismissed"} if function == "_accepted" else CORRECTS)
+                self.tools(p, vibe={"text": DOUBT}, fix={"text": "dismissed"} if function == "accepted" else CORRECTS)
                 self.go(p)
                 self.assert_handed_over(p)
-                self.assert_checks(p, CHECKS if function == "_accepted" else {**CHECKS, "s.py": RIGHT})
+                self.assert_checks(p, CHECKS if function == "accepted" else {**CHECKS, "s.py": RIGHT})
                 self.assertEqual((self.writers(p), len(p.calls("vibe")), len(self.fixers(p))),
                                  (1, readings, corrections))
                 self.assertEqual([line[0] for line in self.lines(p)], [READ, FIX])  # a session that died left none
@@ -355,13 +355,14 @@ class Restarts(_Reader):
         half = {"files": {"s.py": "assert half"}}
         cases = (
             ("reading", "_judge", 2, 0, "the checks were not read ({}); going on without it"),
-            ("correction", "_accepted", 1, 2, "the correction was not kept ({}); the checks are as they were"),
+            ("correction", "accepted", 1, 2, "the correction was not kept ({}); the checks are as they were"),
         )
         for name, function, readings, corrections, said in cases:
             with self.subTest(name):
                 p = self.ready(vibe={"text": DOUBT}, fix=half)
-                self.dies(p, check_reader, function)
-                self.dies(p, check_reader, function)
+                owner = check_reader.check_files if function == "accepted" else check_reader
+                self.dies(p, owner, function)
+                self.dies(p, owner, function)
                 self.go(p)
                 self.assert_handed_over(p)
                 self.assert_checks(p, CHECKS)
@@ -371,7 +372,7 @@ class Restarts(_Reader):
 
     def test_a_cut_correction_is_undone_also_when_the_reader_was_switched_off(self) -> None:
         p = self.ready(vibe={"text": DOUBT}, fix={"files": {"s.py": "assert half"}})
-        self.dies(p, check_reader, "_accepted")
+        self.dies(p, check_reader.check_files, "accepted")
         staffing.set_switch(p.repo, "check_reader", False)
         self.go(p)
         self.assert_handed_over(p)

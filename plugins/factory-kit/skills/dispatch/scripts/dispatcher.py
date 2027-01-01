@@ -38,9 +38,14 @@ import agy_jobs
 import autonomy
 import capacity  # noqa: E402
 import check_reader  # noqa: E402
+import check_session
+import check_trial
+import check_twice
+import client_prompts
 import claude_review
 import client_verdict
 import contractor  # noqa: E402
+import fix_milestone
 import hold  # noqa: E402
 import less_agy
 import readings
@@ -48,13 +53,12 @@ import pause
 import screen_review  # noqa: E402
 import staffing  # noqa: E402
 import vibe_signin  # noqa: E402
-from factory_tool import GIT_ID, accept_delivery, run_verify_checks  # noqa: E402
+from factory_tool import accept_delivery, commit_docs, run_verify_checks  # noqa: E402
 from handoff import (  # noqa: E402
     ANSWERS_FILE,
     BRIEF_FILE,
     CHARTER_PATH,
     HANDOFF_DIR,
-    MAP_PATH,
     MILESTONE_FILE,
     QUESTIONS_FILE,
     RESEARCH_BRIEF_FILE,
@@ -624,6 +628,20 @@ def _product_lock(a: argparse.Namespace, repo: Path, fdir: Path, sroot: Path) ->
     return agy_guard.product_lock(repo, state_dir=fdir, scenarios_dir=sroot)
 
 
+def _checker(a: argparse.Namespace, repo: Path) -> check_session.Ask:
+    """The session that looks at hidden checks: it writes only in their folders, reads them and what it is given, and is
+    supervised like their writer."""
+    def ask(prompt: str, cwd: Path, write: Sequence[Path], read: Sequence[Path]) -> Tuple[bool, str, dict]:
+        cfg = _policy(a, repo)["checks"]
+        folders = [f"{p.resolve()}/**" for p in write]
+        return _run_claude(
+            _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude"), prompt, cfg["model"], cfg["effort"], cwd, a.step_timeout_s,
+            write=folders, read=[*folders, *read], prefix=hold.supervised(contractor.box.checks_root(repo) / hold.STOP_FLAG),
+        )
+
+    return ask
+
+
 def _run_agy(
     agy_bin: str,
     prompt: str,
@@ -755,43 +773,6 @@ def _end_agy(
     return m, gone
 
 
-def _spec_prompt(repo: Path, m: Dict[str, object], *, has_research: bool = False) -> str:
-    extra = f" Read {HANDOFF_DIR}/{RESEARCH_FILE} first and ground requirements in verified findings." if has_research else ""
-    return (
-        f"You are the Client PM/BA for {repo}. "
-        f"Read {CHARTER_PATH} and {MAP_PATH} (if present).{extra} "
-        f"Write {SPEC_PATH} for milestone {m['id']}: {m['outcome']}. "
-        "Use numbered behavioral requirements (R1, R2, ...), public interfaces, edge cases, and non-goals. "
-        "For UI milestones, include observable UX journeys and loading/empty/error states. "
-        "Do NOT prescribe internal architecture, tickets, roles, or file ownership."
-    )
-
-
-def _clarify_prompt(repo: Path, m: Dict[str, object]) -> str:
-    return (
-        f"You are the Client PM/BA for {repo}. "
-        f"Read {HANDOFF_DIR}/{QUESTIONS_FILE}, {CHARTER_PATH}, and {SPEC_PATH} (if present). "
-        f"Write clear product/spec resolutions to {HANDOFF_DIR}/{ANSWERS_FILE} (and amend {SPEC_PATH} if needed). "
-        f"If a human decision (budget, credentials, legal/ToS, or major scope change) is required, start {HANDOFF_DIR}/{ANSWERS_FILE} with 'NEEDS-USER:' and list the options. "
-        "Do NOT prescribe internal Engineering architecture, roles, or models."
-    )
-
-
-def _scenarios_prompt(repo: Path, mdir: Path, m: Dict[str, object]) -> str:
-    return (
-        f"You are independent Client QA. Read ONLY {repo / CHARTER_PATH} and {repo / SPEC_PATH} (never source code). "
-        f"Write black-box stdlib Python checks and scenarios.json (version 1) into {mdir} "
-        f"for milestone {m['id']}: {m['outcome']}. "
-        f"scenarios.json holds at most {MAX_SCENARIOS} scenarios: cover several requirements in one where needed. "
-        'scenarios.json is exactly {"version": 1, "scenarios": [{"id": "greets-by-name", "title": "one line", '
-        '"run": "python3 check_greets.py"}]}: lower-case kebab ids, each script directly in that folder. '
-        "Scripts must reach the app ONLY through the environment: FACTORY_APP_URL (an app with a server) and FACTORY_APP_CLI "
-        "(an app with a command: split it on spaces, add arguments to, and run with cwd=os.environ['FACTORY_REPO']). "
-        "Never start the app's own files: that would run them outside their lock. "
-        "Exit 0 on success; on failure print one `SCENARIO: ...` line on what was seen and exit 1, never source or tracebacks."
-    )
-
-
 def _check_same_repo(repo: Path, fdir: Path, lock, store: MilestoneStore) -> None:
     """Raise RepoChanged unless the folder and the record are still the ones this dispatcher opened. The lock file is
     held open, so no new file can take its identity."""
@@ -901,8 +882,8 @@ def _step_once(
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
         has_research = (handoff_dir(repo) / RESEARCH_FILE).is_file()
         ok, out, figures = _run_claude(
-            claude_bin, _spec_prompt(repo, m, has_research=has_research), "opus", "high", repo, a.step_timeout_s,
-            write=[str(repo / SPEC_PATH)],
+            claude_bin, client_prompts.spec(repo, m, has_research=has_research), "opus", "high", repo, a.step_timeout_s,
+            write=[str(repo / SPEC_PATH)], read=fix_milestone.reads(repo, m),
         )
         guard()
         _append_jsonl(fdir / "runs.jsonl", {
@@ -928,6 +909,7 @@ def _step_once(
         started = time.time()
         mdir = sroot / mid
         mdir.mkdir(parents=True, exist_ok=True)
+        check_session.recover(repo, mid, sroot)  # first: `resume` removes what a killed session left
         resumed = check_reader.resume(repo, mid, mdir)  # written by an earlier run of this step
         if not resumed:
             _write_state(
@@ -936,7 +918,7 @@ def _step_once(
                       "effort": "medium", "attempt": rnd, "started": started},
             )
         claude_bin = _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude")
-        prompt = _scenarios_prompt(repo, mdir, m)
+        prompt = client_prompts.scenarios(repo, mdir, m)
 
         def qa(text: str) -> Tuple[bool, str, dict]:
             # Supervised: what outlives a killed dispatcher could still change the checks after the next run handed
@@ -970,17 +952,15 @@ def _step_once(
             if last_try:
                 raise invalid
             _notify(fdir, slug, "scenarios-retry", f"{key}: {str(invalid)[:160]}")
-            prompt = (f"{_scenarios_prompt(repo, mdir, m)} Your files already in that folder were refused: "
+            prompt = (f"{client_prompts.scenarios(repo, mdir, m)} Your files already in that folder were refused: "
                       f"{str(invalid)[:400]}. Fix them.")
             started = time.time()
         ctx = _contractor_ctx(a, repo, fdir, store, sroot, guard)  # only now: the consent as it is after the writing
-        if check_reader.check(ctx, m, mdir, qa) == "interrupted":
+        if check_reader.check(ctx, m, mdir, qa) or check_trial.check(  # each: "" or "interrupted"
+                ctx, m, mdir, _checker(a, repo), lambda: _product_lock(a, repo, fdir, sroot)):
             return "interrupted"
         guard()
-        changed = [p for p in git_changed(repo) if p.startswith("docs/")]
-        if changed:
-            git(repo, "add", *changed)
-            git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec", "-m", f"Factory-Spec: {mid}")
+        commit_docs(repo, f"{mid}: client spec", f"Factory-Spec: {mid}")
         reqs = extract_requirements((repo / SPEC_PATH).read_text(encoding="utf-8"))
         store.prepare_handoff(reqs, snapshot_baseline(repo))
         return "continue"
@@ -1045,7 +1025,7 @@ def _step_once(
             "key": key, "kind": "clarify", "ticket": mid, "role": "client-pm", "model": "opus",
             "effort": "high", "attempt": rnd, "started": started})
         ok, out, figures = _run_claude(
-            _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude"), _clarify_prompt(repo, m), "opus", "high", repo,
+            _resolve_bin(a.claude, "FACTORY_CLAUDE", "claude"), client_prompts.clarify(repo, m), "opus", "high", repo,
             a.step_timeout_s, write=[str(handoff_dir(repo) / ANSWERS_FILE), str(repo / SPEC_PATH)])
         guard()
         _append_jsonl(fdir / "runs.jsonl", {"key": key, "ticket": mid, "role": "client-pm", "backend": "claude",
@@ -1065,10 +1045,7 @@ def _step_once(
             _write_state(fdir, slug, "needs-user", msg)
             _notify(fdir, slug, "needs-user", msg)
             return "needs-user"
-        changed = [p for p in git_changed(repo) if p.startswith("docs/")]
-        if changed:
-            git(repo, "add", *changed)
-            git(repo, *GIT_ID, "commit", "-q", "-m", f"{mid}: client spec clarification", "-m", f"Factory-Spec-Clarification: {mid}")
+        commit_docs(repo, f"{mid}: client spec clarification", f"Factory-Spec-Clarification: {mid}")
         spec_file = repo / SPEC_PATH
         reqs, next_state = ((extract_requirements(spec_file.read_text(encoding="utf-8")), "ready-for-engineering")
                             if spec_file.is_file() else (None, "research"))
@@ -1081,6 +1058,7 @@ def _step_once(
             return held
         key = f"{mid}:verify:{rnd}"
         _write_state(fdir, slug, "running", f"verifying {mid} (round {rnd})")
+        check_session.recover(repo, mid, sroot)  # a killed check-twice session may have left them half corrected
         summary = run_verify_checks(repo, store, sroot, _product_lock(a, repo, fdir, sroot))
         guard()
         sc = summary.get("scenarios", {}) if isinstance(summary.get("scenarios"), dict) else {}
@@ -1088,7 +1066,7 @@ def _step_once(
         failed_lines = sc.get("failed_lines", []) if isinstance(sc.get("failed_lines"), list) else []
         _append_jsonl(fdir / "verify.jsonl", {
             "t": time.time(), "key": key, "milestone": mid, "ok": bool(summary["ok"] and not summary["dirty"]),
-            "passed": len(passed), "failed": failed_lines,
+            "passed": len(passed), "failed": failed_lines, "head": summary["head"],
         })
         if summary["ok"] and not summary["dirty"]:
             if held := claude_review.final(ctx, m):  # the suite can remove what made the tree dirty before it ran
@@ -1100,7 +1078,9 @@ def _step_once(
             accept_delivery(repo, store, summary, "Automated Client verify passed all checks.")
             print(f"factory: accepted {mid} (round {rnd})")
             return "continue"
-        updated = store.reject(client_verdict.verdict_text(mid, rnd, summary, failed_lines))
+        if (twice := check_twice.step(ctx, m, _checker(a, repo))).go:  # before a round is spent
+            return twice.go
+        updated = store.reject(client_verdict.verdict_text(mid, rnd, summary, failed_lines, twice.lines))
         if updated["state"] == "needs-user":
             msg = f"{mid} reached max rounds ({updated['max_rounds']}); needs-user"
             _write_state(fdir, slug, "needs-user", msg)

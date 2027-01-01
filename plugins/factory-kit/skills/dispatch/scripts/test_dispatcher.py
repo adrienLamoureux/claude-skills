@@ -524,7 +524,7 @@ class DispatcherTests(unittest.TestCase):
 
     def test_scenarios_prompt_shows_a_format_that_loads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            prompt = dispatcher._scenarios_prompt(Path(tmp), Path(tmp), {"id": "m1", "outcome": "Greet"})
+            prompt = dispatcher.client_prompts.scenarios(Path(tmp), Path(tmp), {"id": "m1", "outcome": "Greet"})
             sample = prompt[prompt.index('{"version"'):prompt.index("}]}") + 3]
             (Path(tmp) / "scenarios.json").write_text(sample, encoding="utf-8")
             (Path(tmp) / "check_greets.py").write_text("", encoding="utf-8")
@@ -540,7 +540,7 @@ class DispatcherTests(unittest.TestCase):
         return json.dumps({"version": 1, "scenarios": [{"id": f"s{i}", "title": "t", "run": "python3 s.py"} for i in range(n)]})
 
     def test_scenarios_prompt_states_the_limit(self) -> None:
-        prompt = dispatcher._scenarios_prompt(Path("/r"), Path("/s"), {"id": "m1", "outcome": "Greet"})
+        prompt = dispatcher.client_prompts.scenarios(Path("/r"), Path("/s"), {"id": "m1", "outcome": "Greet"})
         self.assertIn(f"at most {dispatcher.MAX_SCENARIOS} scenarios", prompt)
 
     def test_an_invalid_manifest_is_retried_once_with_the_error(self) -> None:
