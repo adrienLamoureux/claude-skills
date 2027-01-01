@@ -448,6 +448,29 @@ recommended; 6 of 8 failed Vibe tries on code rules; one round lost on one code 
       session (`rules_found`) and their minutes and tokens, rounds used, AGY Gemini points against 35, faults
       a partial review missed, notes still written by hand.
 
+## The Factory works alone and asks later: factory-kit 1.11.0
+
+The user works like a CEO who is often away: one principle instead of a list of cases (undoable and on this
+machine: decide; functionality: default now, question later; critical, hosted or restricted: park it).
+
+- [x] Playbook text: the principle, tested hidden checks, a separate checker after a repeated failure, the return
+  page (written, not released; the version is bumped with the scripts below).
+- [ ] Scripts: the run tests new hidden checks before Engineering starts, and starts the separate checker by itself
+  when a check fails twice (Bridge milestone 7: 3 of 4 failing checks were faulty, and AGY spent a round on them).
+- [ ] Scripts: assumptions, parked pieces and questions as records, and a command that writes the return page.
+- [ ] Scripts: a standing go for an unattended run, with what it covers, instead of quoting a word per command.
+- [ ] Scripts: a queue over several milestones: park one, go on with the next that does not depend on it, and turn
+  the user's answers into one fix milestone.
+- [x] Playbook text: heal what you can yourself, also after an acceptance and when the kit has no path for it
+  (Bridge milestone 8: six small faults waited for the user twice, once to start the fix and once because the kit
+  cannot add a milestone after an accepted one).
+- [ ] Scripts: a fix milestone can be added after an accepted one, with its own hidden checks, so that open small
+  faults are repaired inside the kit without the user.
+- [ ] Skills `verify`, `spec` and `scenarios` say the same as the playbook.
+- [x] The session that runs the Factory is on Sonnet, to use less of Claude Code's week: an Opus `factory-advisor`
+  agent, a "Models" table in the playbook (fixes and check testing on Opus) and a check at the start of a run
+  (written, not released, ships with 1.11.0). Unproven: one week of Opus share and reversed decisions decides.
+
 ## Factory — still open (0.4.x and later)
 
 - [ ] First real `launchd.py install` and tracker run.
